@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -21,11 +22,12 @@ usage:
   oas-eval replay --target http://HOST[:PORT] --cases FILE --out REPORT.json
                   [--connections 1] [--block-status 403] [--source-header NAME]
   oas-eval import --set NAME --class CLASS [--first-id 1] IN.json OUT.jsonl
-  oas-eval compare --oracle ANSWERS.jsonl --cases CASES.jsonl --allow DIFFERENCES.md
+  oas-eval compare --oracle ANSWERS.jsonl --cases CASES.jsonl --allow DIFFERENCES
   oas-eval decoder-cases [--limit N] CASES.jsonl OUT.jsonl
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
-            3 a difference that is not listed
+            3 a difference that is not listed,
+            4 a listed difference waits for a consent
 ";
 
 /// An empty input can be right, but is often the wrong file.
@@ -255,9 +257,7 @@ fn run_compare(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let allow = arguments.required("allow")?;
     let [] = arguments.others("only options")?;
 
-    let document =
-        fs::read_to_string(&allow).map_err(|error| format!("cannot read {allow}: {error}"))?;
-    let allowed = Allowed::parse(&document).map_err(|error| format!("{allow}: {error}"))?;
+    let allowed = Allowed::read(Path::new(&allow))?;
     let result = compare(open(&cases)?, open(&oracle)?, &allowed);
     if let Some(stop) = &result.stopped {
         writeln!(io::stderr(), "The run ended early: {stop}")?;
@@ -267,6 +267,8 @@ fn run_compare(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
         ExitCode::from(2)
     } else if result.unexplained > 0 {
         ExitCode::from(3)
+    } else if result.consent_open > 0 {
+        ExitCode::from(4)
     } else {
         ExitCode::SUCCESS
     })

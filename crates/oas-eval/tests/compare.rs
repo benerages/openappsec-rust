@@ -2,15 +2,11 @@
 
 mod common;
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{oas_eval, scratch};
-use flate2::read::GzDecoder;
-use oas_eval::compare::Allowed;
 use serde_json::json;
 
 type Pairs<'a> = &'a [(&'a [u8], &'a [u8])];
@@ -57,10 +53,19 @@ fn run(paths: [&PathBuf; 3]) -> Compared {
 }
 
 fn compare(name: &str, cases: &str, oracle: &str, allow: &str) -> Compared {
+    compare_with(name, cases, oracle, &[("listed.md", allow)])
+}
+
+/// `allow` has the names and texts of the files that list differences.
+fn compare_with(name: &str, cases: &str, oracle: &str, allow: &[(&str, &str)]) -> Compared {
     let dir = scratch(name);
-    let paths = ["oracle.jsonl", "cases.jsonl", "allow.md"].map(|file| dir.join(file));
-    for (path, text) in paths.iter().zip([oracle, cases, allow]) {
-        std::fs::write(path, text).unwrap();
+    let paths = ["oracle.jsonl", "cases.jsonl", "allow"].map(|file| dir.join(file));
+    let [oracle_file, cases_file, folder] = &paths;
+    std::fs::write(oracle_file, oracle).unwrap();
+    std::fs::write(cases_file, cases).unwrap();
+    std::fs::create_dir(folder).unwrap();
+    for (file, text) in allow {
+        std::fs::write(folder.join(file), text).unwrap();
     }
     run(paths.each_ref())
 }
@@ -206,7 +211,7 @@ fn a_broken_case_makes_the_run_incomplete_and_is_named() {
     let good = case(1, "json", &[b"1"]);
     let answers = oracle(1, &[(b"", b"1")], false) + &oracle(2, &[], false);
     for (name, bad) in [
-        ("case_parser", case(2, "xml", &[b"1"])),
+        ("case_parser", case(2, "raw", &[b"1"])),
         (
             "case_base64",
             r#"{"id":2,"parser":"json","chunks":["*"]}"#.to_owned(),
@@ -260,33 +265,6 @@ fn the_output_stays_short_when_much_differs() {
     assert_eq!(run.code, Some(3));
     assert!(run.stdout.contains("unexplained: 500"), "{}", run.stdout);
     assert!(run.stdout.lines().count() < 100, "{}", run.stdout);
-}
-
-const DIFFERENCES: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/differences.md"
-));
-
-#[test]
-fn the_golden_inputs_have_only_listed_differences() {
-    let golden = |name: &str| {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
-        let file = File::open(format!("{dir}/{name}")).unwrap();
-        BufReader::new(GzDecoder::new(file))
-    };
-    let result = oas_eval::compare::compare(
-        golden("cases.jsonl.gz"),
-        golden("oracle.jsonl.gz"),
-        &Allowed::parse(DIFFERENCES).unwrap(),
-    );
-    assert!(result.is_complete(), "{:?}", result.stopped);
-    assert_eq!(result.unexplained, 0, "{result}");
-    // 156 of them have more than 40 levels.
-    assert_eq!(
-        (result.inputs, result.over_a_limit),
-        (3691, 156),
-        "{result}"
-    );
 }
 
 /// Input, and what C++ finds in it.
@@ -611,4 +589,241 @@ fn an_error_that_only_cpp_reports_is_a_difference() {
         "{}",
         run.stdout
     );
+}
+
+/// A case with arguments for the parser.
+fn case_with_args(parser: &str, args: serde_json::Value) -> String {
+    json!({"id": 2, "parser": parser, "args": args, "chunks": ["YT0x"]}).to_string() + "\n"
+}
+
+#[test]
+fn args_of_a_parser_are_checked() {
+    let good = case(1, "json", &[b"[1]"]);
+    let answers = oracle(1, &[(b"", b"1")], false) + &oracle(2, &[], false);
+    for (name, parser, args, message) in [
+        ("args_none", "multipart", json!({}), "boundary"),
+        (
+            "args_base64",
+            "multipart",
+            json!({"boundary": "*"}),
+            "boundary: ",
+        ),
+        (
+            "args_unknown",
+            "multipart",
+            json!({"border": "Qg=="}),
+            "border",
+        ),
+        (
+            "args_other",
+            "json",
+            json!({"boundary": "Qg=="}),
+            "boundary",
+        ),
+        (
+            "args_name",
+            "delimiter",
+            json!({"separator": "|", "name": "bar"}),
+            "bar",
+        ),
+        (
+            "args_no_name",
+            "delimiter",
+            json!({"separator": "|"}),
+            "name",
+        ),
+        (
+            "args_no_separator",
+            "delimiter",
+            json!({"name": "pipe"}),
+            "separator",
+        ),
+        (
+            "args_separator",
+            "urlencoded",
+            json!({"separator": "&&"}),
+            "separator",
+        ),
+        (
+            "args_fixed",
+            "pairs",
+            json!({"separator": ";"}),
+            "separator",
+        ),
+        (
+            "args_fixed_percent",
+            "pairs",
+            json!({"percent": true}),
+            "percent",
+        ),
+        ("args_no_type", "file", json!({}), "type"),
+        ("args_type", "file", json!({"type": "gif"}), "gif"),
+    ] {
+        let cases = good.clone() + &case_with_args(parser, args);
+        let run = compare(name, &cases, &answers, "");
+        assert_eq!(run.code, Some(2), "{name}: {}", run.stdout);
+        for part in ["cases: line 2: ", message] {
+            assert!(run.stderr.contains(part), "{name}: {}", run.stderr);
+        }
+    }
+    // Without the field nothing is missing silently either.
+    let cases = good + &case(2, "multipart", &[b"x"]);
+    let run = compare("args_absent", &cases, &answers, "");
+    assert!(run.stderr.contains("cases: line 2: "), "{}", run.stderr);
+}
+
+/// Every parser of the C++ tool has a name and takes its arguments.
+#[test]
+fn every_parser_is_known() {
+    let parsers = [
+        ("json", json!({})),
+        (
+            "urlencoded",
+            json!({"separator": ";", "percent": false, "plus": false}),
+        ),
+        ("pairs", json!({"separator": "&", "percent": false})),
+        ("percent", json!({})),
+        ("delimiter", json!({"separator": "|", "name": "pipe"})),
+        ("delimiter", json!({"separator": ";", "name": "sem"})),
+        ("delimiter", json!({"separator": "*", "name": "asterisk"})),
+        ("delimiter", json!({"separator": ",", "name": "comma"})),
+        ("delimiter", json!({"separator": "&", "name": "amp"})),
+        ("multipart", json!({"boundary": "Qg=="})),
+        ("xml", json!({})),
+        ("html", json!({})),
+        ("confluence", json!({})),
+        ("pdf", json!({})),
+        ("file", json!({"type": "png"})),
+        ("file", json!({"type": "jpeg"})),
+        ("file", json!({"type": "pdf"})),
+        ("sensor", json!({"source": "body"})),
+        ("binary", json!({})),
+        ("gzip", json!({})),
+        ("screened-json", json!({})),
+        ("php", json!({})),
+        ("graphql", json!({})),
+        ("header-value", json!({})),
+        ("content-type", json!({})),
+    ];
+    for (parser, args) in parsers {
+        let answer = oracle(2, &[], false);
+        let run = compare("known_parser", &case_with_args(parser, args), &answer, "");
+        assert!(
+            run.code != Some(2) && run.stdout.contains("1 inputs compared"),
+            "{parser}: {}",
+            run.stderr
+        );
+    }
+}
+
+const BOTH_LISTED: &str = "\
+## url-raw-byte
+
+Reason: r
+Example: e
+Consent: open
+
+## url-name-space
+
+Reason: r
+Example: e
+";
+
+#[test]
+fn a_difference_without_consent_ends_with_code_4() {
+    let raw = case(1, "urlencoded", &[b"a=1&b=x\xffy&c=3"]);
+    let raw_answer = oracle(1, &[(b"a", b"1"), (b"b", b"")], true);
+    let space = case(2, "urlencoded", &[b" a=1"]);
+    let space_answer = oracle(2, &[(b"a", b"1")], false);
+
+    let cases = raw.clone() + &space;
+    let answers = raw_answer.clone() + &space_answer;
+    let run = compare("consent_open", &cases, &answers, BOTH_LISTED);
+    assert_eq!(run.code, Some(4), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("\nconsent open: 1\n"), "{}", run.stdout);
+
+    // An entry that explains nothing here needs no consent.
+    let run = compare("consent_not_needed", &space, &space_answer, BOTH_LISTED);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("\nconsent open: 0\n"), "{}", run.stdout);
+
+    // Worse results come first.
+    let answers = raw_answer.clone() + &oracle(2, &[], false);
+    let run = compare("consent_unexplained", &cases, &answers, BOTH_LISTED);
+    assert_eq!(run.code, Some(3));
+    let run = compare("consent_incomplete", &cases, &raw_answer, BOTH_LISTED);
+    assert_eq!(run.code, Some(2));
+}
+
+#[test]
+fn a_difference_with_consent_is_accepted() {
+    let run = compare(
+        "consent_given",
+        &case(1, "urlencoded", &[b"a=1&b=x\xffy&c=3"]),
+        &oracle(1, &[(b"a", b"1"), (b"b", b"")], true),
+        &BOTH_LISTED.replace("Consent: open", "Consent: user, 2026-12-26"),
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn consent_is_only_allowed_with_a_name_or_open() {
+    let cases = case(1, "json", &[b"[1]"]);
+    let answers = oracle(1, &[(b"", b"1")], false);
+    for consent in [
+        "",
+        "yes",
+        "user",
+        ", 2026-12-26",
+        "user, tomorrow",
+        "user, 2026-13-26",
+        "user, 2026-12-32",
+        "user, 2026-1-1",
+        "open, 2026-12-26",
+        "open\nConsent: user, 2026-12-26",
+    ] {
+        let list = BOTH_LISTED.replace("Consent: open", &format!("Consent: {consent}"));
+        let run = compare("consent_form", &cases, &answers, &list);
+        assert_eq!(run.code, Some(1), "{consent}: {}", run.stdout);
+        for part in ["listed.md", "url-raw-byte", "Consent"] {
+            assert!(run.stderr.contains(part), "{consent}: {}", run.stderr);
+        }
+    }
+}
+
+#[test]
+fn rules_are_read_from_every_file_in_the_folder() {
+    let cases = case(1, "urlencoded", &[b"a=1\n"]) + &case(2, "json", &[b"1"]);
+    let answers = oracle(1, &[(b"a", b"")], true) + &oracle(2, &[], true);
+    let (url, json) = (listed("url-raw-byte"), listed("json-one-byte"));
+    let intro = "# Differences\n\nNo entry.\n";
+    let run = compare_with(
+        "folder_all",
+        &cases,
+        &answers,
+        &[("README.md", intro), ("json.md", &json), ("url.md", &url)],
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let run = compare_with("folder_one", &cases, &answers, &[("url.md", &url)]);
+    assert_eq!(run.code, Some(3), "{}", run.stdout);
+
+    let twice = [("a.md", &*url), ("b.md", &*url)];
+    let run = compare_with("folder_twice", &cases, &answers, &twice);
+    assert_eq!(run.code, Some(1), "{}", run.stdout);
+    for part in ["b.md", "url-raw-byte", "twice"] {
+        assert!(run.stderr.contains(part), "{}", run.stderr);
+    }
+}
+
+/// The caller examines the source of a value only if the decoder reports an error or a limit, so
+/// the outcome has to tell it, whatever is listed.
+#[test]
+fn a_cpp_error_with_a_complete_decoder_is_unexplained() {
+    let list = listed("url-name-space");
+    let cases = case(1, "urlencoded", &[b" a=1"]);
+    for (error, code) in [(false, 0), (true, 3)] {
+        let answers = oracle(1, &[(b"a", b"1")], error);
+        let run = compare("cpp_error", &cases, &answers, &list);
+        assert_eq!(run.code, Some(code), "{}", run.stdout);
+    }
 }

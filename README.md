@@ -65,7 +65,7 @@ The block status counts as blocked, whatever it is. Every other answer counts as
 `compare` decodes inputs and compares the fields with the ones the C++ agent found in the same inputs:
 
 ```sh
-oas-eval compare --oracle oracle.jsonl --cases cases.jsonl --allow docs/differences.md
+oas-eval compare --oracle oracle.jsonl --cases cases.jsonl --allow docs/differences
 ```
 
 Both files have one JSON object per line, in the same order:
@@ -75,7 +75,7 @@ Both files have one JSON object per line, in the same order:
 {"id":1,"fields":[["YQ==","MQ=="],["Yg==","Mg=="]],"error":false}
 ```
 
-The first line is a case, the parser is `json` or `urlencoded`. The second one is the answer, with path and value of each field. The tool `parser_oracle` in the agent's repository writes the answers.
+The first line is a case. The second one is the answer, with path and value of each field. The parsers have the names of the tool in the agent's repository that writes the answers. Some need arguments, such as `"args":{"boundary":"Qg=="}` for `multipart`. So far only `json` and `urlencoded` have a decoder here, the others report every input as malformed.
 
 `decoder-cases` makes such cases from the requests that `import` writes:
 
@@ -85,17 +85,17 @@ oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
 
 It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
 
-[docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
+The files in [docs/differences](docs/differences/README.md) list the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. If the only thing left is that somebody has to agree to a listed difference, the exit code is 4. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
 
 ## Fuzz the decoders
 
-The targets `json` and `urlencoded` cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
+The targets of the decoders cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 
 ```sh
 cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
 ```
 
-CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test in `crates/oas-decode/tests`.
+`cargo +nightly fuzz list` names all targets; those for the engine do nothing until there is a model in `testdata`. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
 
 ## Measure the decoders
 

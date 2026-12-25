@@ -1,23 +1,29 @@
 //! Compares the decoders with what the parsers of the C++ agent found in the same input.
 //!
 //! Both files have one JSON object per line, in the same order. A case is
-//! `{"id":1,"parser":"json","chunks":["<base64>"]}`, the parser is `json` or `urlencoded`. An
-//! answer is `{"id":1,"fields":[["<base64 path>","<base64 value>"]],"error":false}`.
+//! `{"id":1,"parser":"json","chunks":["<base64>"]}`, for some parsers also with `args`. An answer
+//! is `{"id":1,"fields":[["<base64 path>","<base64 value>"]],"error":false}`.
 
+mod args;
 mod rules;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufRead};
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use oas_decode::{
-    Budget, Decoder, Json, LimitKind, Limits, Outcome, Sink, Skipped, UrlEncoded, ValueKind,
+    BinaryText, Budget, Confluence, ContentType, ContentTypeHeader, Decoder, Delimited, FileTail,
+    GraphQl, Gzip, HeaderValue, Html, Json, LimitKind, Limits, Multipart, Outcome, Pairs, PdfTail,
+    Percent, Php, ScreenedJson, SensorData, Sink, Skipped, UrlEncoded, ValueKind, Xml,
 };
 use serde::{Deserialize, Serialize};
 
-use rules::Match;
+use crate::request_rules;
+
+pub(crate) use args::Args;
 
 /// So many differences without an explanation are kept, the others are only counted.
 const KEPT: usize = 20;
@@ -26,22 +32,76 @@ const PRINTED_FIELDS: usize = 3;
 /// So many bytes of a path or value are printed.
 const PRINTED_BYTES: usize = 80;
 
-type Field = (Vec<u8>, Vec<u8>);
+/// The value that C++ reports for an external entity.
+const CPP_EXTERNAL_ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
 
+/// Path and value.
+pub(crate) type Field = (Vec<u8>, Vec<u8>);
+
+/// The names of the tool of the C++ agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum Parser {
     Json,
     Urlencoded,
+    Pairs,
+    Percent,
+    Delimiter,
+    Multipart,
+    Xml,
+    Html,
+    Confluence,
+    Pdf,
+    File,
+    Sensor,
+    Binary,
+    Gzip,
+    ScreenedJson,
+    Php,
+    Graphql,
+    HeaderValue,
+    /// The answer has the field `type` with the media type, and `boundary` if there is one.
+    ContentType,
+}
+
+impl fmt::Display for Parser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CaseLine {
+    id: u64,
+    parser: Parser,
+    #[serde(default)]
+    args: Args,
+    #[serde(deserialize_with = "base64_list")]
+    chunks: Vec<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "CaseLine")]
 struct Case {
     id: u64,
     parser: Parser,
-    #[serde(deserialize_with = "base64_list")]
+    args: Args,
     chunks: Vec<Vec<u8>>,
+}
+
+impl TryFrom<CaseLine> for Case {
+    type Error = String;
+
+    fn try_from(line: CaseLine) -> Result<Self, String> {
+        line.args.check(line.parser)?;
+        Ok(Self {
+            id: line.id,
+            parser: line.parser,
+            args: line.args,
+            chunks: line.chunks,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,46 +113,31 @@ struct Answer {
     error: bool,
 }
 
-fn decode<E: serde::de::Error>(text: &str) -> Result<Vec<u8>, E> {
+fn from_base64<E: serde::de::Error>(text: &str) -> Result<Vec<u8>, E> {
     STANDARD.decode(text).map_err(E::custom)
 }
 
 fn base64_list<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Vec<u8>>, D::Error> {
     let texts = Vec::<String>::deserialize(from)?;
-    texts.iter().map(|text| decode(text)).collect()
+    texts.iter().map(|text| from_base64(text)).collect()
 }
 
 fn base64_pairs<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Field>, D::Error> {
     let texts = Vec::<(String, String)>::deserialize(from)?;
     texts
         .iter()
-        .map(|(path, value)| Ok((decode(path)?, decode(value)?)))
+        .map(|(path, value)| Ok((from_base64(path)?, from_base64(value)?)))
         .collect()
 }
 
-/// Names the listed rules that explain the result, or none.
-fn explain(case: &Case, answer: &Answer, allowed: &Allowed) -> BTreeSet<&'static str> {
-    let input = case.chunks.concat();
-    let rewritten = match case.parser {
-        Parser::Json => rules::json(&input, answer.error, &allowed.0),
-        Parser::Urlencoded => rules::urlencoded(&input, &allowed.0),
-    };
-    let mut used = rewritten.used;
-    let expected = decode_chunks(case.parser, &[&rewritten.input]).fields;
-    let mut fields = answer.fields.clone();
-    if matches!(case.parser, Parser::Json) && allowed.0.contains(&rules::JSON_EMPTY_NAME) {
-        for ((path, _), (expected, _)) in fields.iter_mut().zip(&expected) {
-            if path.strip_prefix(b".") == Some(expected) {
-                path.remove(0);
-                used.insert(rules::JSON_EMPTY_NAME);
-            }
-        }
-    }
-    let explained = match rewritten.matches {
-        Match::Equal => fields == expected,
-        Match::LastIsCut => is_cut(&fields, &expected),
-    };
-    if explained { used } else { BTreeSet::new() }
+/// An input with a difference, for the rules.
+pub(crate) struct Compared<'a> {
+    pub input: &'a [u8],
+    pub args: &'a Args,
+    pub cpp: &'a [Field],
+    pub cpp_error: bool,
+    #[allow(dead_code)] // Stub: task 05
+    pub ours: &'a Decoded,
 }
 
 /// Whether `fields` are the `expected` ones up to the last, and of that at least the beginning.
@@ -110,34 +155,111 @@ fn is_cut(fields: &[Field], expected: &[Field]) -> bool {
         })
 }
 
-/// The ids of the differences that are listed in a document.
+/// The differences that are listed in documents.
 ///
 /// An entry begins with a heading `## id` and has a line that starts with `Reason:` and one that
-/// starts with `Example:`.
+/// starts with `Example:`. A line that starts with `Consent:` says `open`, or who agreed and when:
+/// `name, 2026-12-31`.
 #[derive(Debug, Default)]
-pub struct Allowed(Vec<&'static str>);
+pub struct Allowed(BTreeMap<&'static str, Consent>);
+
+/// Whether someone has to agree to a difference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Consent {
+    NotNeeded,
+    Open,
+    Given,
+}
 
 impl Allowed {
-    pub fn parse(document: &str) -> Result<Self, String> {
-        let mut ids = Vec::new();
+    /// Reads every file `*.md` in a folder.
+    pub fn read(folder: &Path) -> Result<Self, String> {
+        let read = || -> io::Result<Vec<_>> {
+            let mut files = Vec::new();
+            for entry in folder.read_dir()? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|extension| extension == "md") {
+                    files.push(path);
+                }
+            }
+            files.sort();
+            Ok(files)
+        };
+        let files = read().map_err(|error| format!("cannot read {}: {error}", folder.display()))?;
+        let mut allowed = Self::default();
+        for file in files {
+            std::fs::read_to_string(&file)
+                .map_err(|error| error.to_string())
+                .and_then(|document| allowed.add(&document))
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+        }
+        Ok(allowed)
+    }
+
+    /// Adds the entries of a document.
+    fn add(&mut self, document: &str) -> Result<(), String> {
         for entry in format!("\n{document}").split("\n## ").skip(1) {
             let heading = entry.lines().next().unwrap_or_default().trim();
-            let Some(id) = rules::IDS.iter().find(|id| **id == heading) else {
+            let mut ids = rules::ids().chain(request_rules::ids());
+            let Some(id) = ids.find(|id| *id == heading) else {
                 return Err(format!("{heading}: no difference has this id"));
             };
             for label in ["Reason:", "Example:"] {
-                let mut lines = entry.lines().filter_map(|line| line.strip_prefix(label));
-                if !lines.any(|text| !text.trim().is_empty()) {
+                if !texts(entry, label).any(|text| !text.is_empty()) {
                     return Err(format!("{heading}: a line with \"{label}\" is missing"));
                 }
             }
-            if ids.contains(id) {
+            let consent: Vec<_> = texts(entry, "Consent:").collect();
+            let consent = match *consent {
+                [] => Consent::NotNeeded,
+                ["open"] => Consent::Open,
+                [text] if is_name_and_date(text) => Consent::Given,
+                _ => {
+                    return Err(format!(
+                        "{heading}: one line \"Consent: open\" or \"Consent: name, 2026-12-31\" is allowed"
+                    ));
+                }
+            };
+            if self.0.insert(id, consent).is_some() {
                 return Err(format!("{heading} is listed twice"));
             }
-            ids.push(*id);
         }
-        Ok(Self(ids))
+        Ok(())
     }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
+    fn is_open(&self, id: &str) -> bool {
+        self.0.get(id) == Some(&Consent::Open)
+    }
+}
+
+/// What follows the label in each line that starts with it.
+fn texts<'a>(entry: &'a str, label: &str) -> impl Iterator<Item = &'a str> {
+    entry
+        .lines()
+        .filter_map(move |line| Some(line.strip_prefix(label)?.trim()))
+}
+
+fn is_name_and_date(text: &str) -> bool {
+    let Some((name, date)) = text.rsplit_once(',') else {
+        return false;
+    };
+    let number = |text: &str, len| {
+        let is_number = text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit());
+        is_number.then(|| text.parse::<u16>().ok()).flatten()
+    };
+    let parts: Vec<_> = date.trim().split('-').collect();
+    let [year, month, day] = *parts else {
+        return false;
+    };
+    !name.trim().is_empty()
+        && name.trim() != "open"
+        && number(year, 4).is_some()
+        && number(month, 2).is_some_and(|month| (1..=12).contains(&month))
+        && number(day, 2).is_some_and(|day| (1..=31).contains(&day))
 }
 
 /// The result for one input that nothing explains.
@@ -151,8 +273,8 @@ struct Difference {
     extra: Vec<Field>,
     /// The limit that stopped the decoder.
     limit: Option<LimitKind>,
-    /// The fields are equal, but C++ reports an error and the decoder does not.
-    same_fields: bool,
+    /// C++ reports an error and the decoder does not. The fields can be equal.
+    only_cpp_error: bool,
 }
 
 /// The result for all inputs.
@@ -164,6 +286,8 @@ pub struct Comparison {
     pub fields: u64,
     /// How many inputs without a limit each listed difference explains. An input can show several.
     pub explained: BTreeMap<&'static str, u64>,
+    /// Inputs with an explained difference that nobody has agreed to yet.
+    pub consent_open: u64,
     /// Inputs with the same result as C++.
     pub equal: u64,
     /// Inputs that hit a limit, with the same fields as C++ up to there.
@@ -224,28 +348,41 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
     result.fields = result.fields.saturating_add(fields);
 
     let chunks: Vec<_> = case.chunks.iter().map(Vec::as_slice).collect();
-    let decoded = decode_chunks(case.parser, &chunks);
+    let decoded = decode(case.parser, &case.args, &chunks);
     let found = &decoded.fields;
+    let cpp = &comparable(case.parser, &answer.fields);
     let limit = match decoded.outcome {
         Outcome::Incomplete(kind) => Some(kind),
         Outcome::Complete | Outcome::Malformed { .. } => None,
     };
+    // An error tells the caller to examine the source too. No listed difference excuses that it
+    // is missing.
+    let only_cpp_error = answer.error && decoded.outcome == Outcome::Complete;
     if limit.is_some() {
         // Never equal, and no listed difference applies: nobody compared the rest.
-        if decoded.is_beginning_of(&answer.fields) {
+        if decoded.is_beginning_of(cpp) {
             result.over_a_limit = result.over_a_limit.saturating_add(1);
             return;
         }
-    } else {
-        let only_cpp_error = answer.error && decoded.outcome == Outcome::Complete;
-        if *found == answer.fields && !only_cpp_error {
+    } else if !only_cpp_error {
+        if found == cpp {
             result.equal = result.equal.saturating_add(1);
             return;
         }
-        let rules = explain(case, answer, allowed);
+        let compared = Compared {
+            input: &case.chunks.concat(),
+            args: &case.args,
+            cpp,
+            cpp_error: answer.error,
+            ours: &decoded,
+        };
+        let rules = rules::explain(case.parser, &compared, allowed);
         for id in &rules {
             let count = result.explained.entry(id).or_default();
             *count = count.saturating_add(1);
+        }
+        if rules.iter().any(|id| allowed.is_open(id)) {
+            result.consent_open = result.consent_open.saturating_add(1);
         }
         if !rules.is_empty() {
             return;
@@ -256,12 +393,28 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
         result.differences.push(Difference {
             id: case.id,
             parser: case.parser,
-            missing: without(&answer.fields, found),
-            extra: without(found, &answer.fields),
+            missing: without(cpp, found),
+            extra: without(found, cpp),
             limit,
-            same_fields: *found == answer.fields,
+            only_cpp_error,
         });
     }
+}
+
+/// The fields of an answer in the form in which the decoder reports them.
+fn comparable(parser: Parser, fields: &[Field]) -> Vec<Field> {
+    let mut fields = fields.to_vec();
+    if parser == Parser::ContentType {
+        // The decoder keeps only the kind.
+        for (_, value) in fields.iter_mut().filter(|(path, _)| path == b"type") {
+            *value = kind_name(ContentType::detect(value));
+        }
+    }
+    fields
+}
+
+fn kind_name(kind: ContentType) -> Vec<u8> {
+    format!("{kind:?}").into_bytes()
 }
 
 /// The fields of `all` that are not in `others`. Every occurrence counts.
@@ -291,18 +444,27 @@ impl Sink for Collect {
         self.0.push((path.to_vec(), value.to_vec()));
     }
 
-    /// The decoders that are compared so far never call the other two.
-    fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+    /// C++ reports an empty field with a name for it.
+    fn skipped(&mut self, what: Skipped, _bytes: u64) {
+        let name = match what {
+            Skipped::Pdf => "PDF",
+            Skipped::File(_) => "BinaryFileSkip",
+            Skipped::SensorData => "SENSOR_DATA",
+        };
+        self.0.push((name.into(), Vec::new()));
+    }
 
-    fn external_entity(&mut self, _path: &[u8]) {}
+    fn external_entity(&mut self, path: &[u8]) {
+        self.0.push((path.to_vec(), CPP_EXTERNAL_ENTITY.to_vec()));
+    }
 }
 
 /// What a decoder reported.
-struct Decoded {
-    fields: Vec<Field>,
+pub(crate) struct Decoded {
+    pub fields: Vec<Field>,
     /// How many of them were reported before the end of the input.
     before_end: usize,
-    outcome: Outcome,
+    pub outcome: Outcome,
     /// The decoder stopped at a byte that does not fit, before any limit.
     is_malformed: bool,
 }
@@ -323,36 +485,84 @@ impl Decoded {
     }
 }
 
-fn decode_chunks(parser: Parser, chunks: &[&[u8]]) -> Decoded {
+/// Decodes with the decoder that belongs to the parser. The arguments were checked before.
+pub(crate) fn decode(parser: Parser, args: &Args, chunks: &[&[u8]]) -> Decoded {
+    match parser {
+        // C++ reports the path without its root.
+        Parser::Json => run_decoder(Json::new(b""), chunks, |json| json.stopped_at().is_some()),
+        Parser::Urlencoded => {
+            let (separator, percent, plus) = args.url_encoded();
+            run_simple(UrlEncoded::with_decoding(separator, percent, plus), chunks)
+        }
+        Parser::Pairs => run_simple(Pairs::new(), chunks),
+        Parser::Percent => run_simple(Percent::new(), chunks),
+        Parser::Delimiter => {
+            let (separator, name) = args.delimiter();
+            run_simple(Delimited::new(separator, name), chunks)
+        }
+        Parser::Multipart => run_simple(Multipart::new(args.boundary()), chunks),
+        Parser::Xml => run_simple(Xml::new(), chunks),
+        Parser::Html => run_simple(Html::new(), chunks),
+        Parser::Confluence => run_simple(Confluence::new(), chunks),
+        Parser::Pdf => run_simple(PdfTail::new(), chunks),
+        Parser::File => run_simple(FileTail::new(args.file_type()), chunks),
+        Parser::Sensor => run_simple(SensorData::new(), chunks),
+        Parser::Binary => run_simple(BinaryText::new(), chunks),
+        Parser::Gzip => run_simple(Gzip::new(), chunks),
+        Parser::ScreenedJson => run_simple(ScreenedJson::new(), chunks),
+        Parser::Php => run_simple(Php::new(), chunks),
+        Parser::Graphql => run_simple(GraphQl::new(), chunks),
+        Parser::HeaderValue => run_simple(HeaderValue::new(), chunks),
+        Parser::ContentType => content_type(&chunks.concat()),
+    }
+}
+
+fn run_simple(decoder: impl Decoder, chunks: &[&[u8]]) -> Decoded {
+    run_decoder(decoder, chunks, |_| false)
+}
+
+/// `stopped` tells before the end whether the decoder stopped at a byte that does not fit.
+fn run_decoder<D: Decoder>(
+    mut decoder: D,
+    chunks: &[&[u8]],
+    stopped: impl Fn(&D) -> bool,
+) -> Decoded {
     let mut budget = Budget::new(Limits::default());
     let mut sink = Collect::default();
-    // `finish` names the limit again if `push` hits one.
-    let (before_end, is_malformed, outcome) = match parser {
-        Parser::Json => {
-            // C++ reports the path without its root.
-            let mut decoder = Json::new(b"");
-            for chunk in chunks {
-                let _ = decoder.push(chunk, &mut budget, &mut sink);
-            }
-            let is_malformed = decoder.stopped_at().is_some();
-            let before_end = sink.0.len();
-            let outcome = decoder.finish(&mut budget, &mut sink);
-            (before_end, is_malformed, outcome)
-        }
-        Parser::Urlencoded => {
-            let mut decoder = UrlEncoded::new(b'&');
-            for chunk in chunks {
-                let _ = decoder.push(chunk, &mut budget, &mut sink);
-            }
-            let before_end = sink.0.len();
-            (before_end, false, decoder.finish(&mut budget, &mut sink))
-        }
-    };
+    for chunk in chunks {
+        // `finish` names the limit again if `push` hits one.
+        let _ = decoder.push(chunk, &mut budget, &mut sink);
+    }
+    let before_end = sink.0.len();
+    let is_malformed = stopped(&decoder);
+    let outcome = decoder.finish(&mut budget, &mut sink);
     Decoded {
         fields: sink.0,
         before_end,
         outcome,
         is_malformed,
+    }
+}
+
+fn content_type(value: &[u8]) -> Decoded {
+    let header = ContentTypeHeader::parse(value, &mut Budget::new(Limits::default()));
+    let (fields, outcome) = match header {
+        Ok(header) => {
+            let boundary = header.boundary.filter(|boundary| !boundary.is_empty());
+            let boundary = boundary.map(|boundary| (b"boundary".to_vec(), boundary));
+            let kind = (b"type".to_vec(), kind_name(header.kind));
+            (
+                [kind].into_iter().chain(boundary).collect(),
+                Outcome::Complete,
+            )
+        }
+        Err(kind) => (Vec::new(), Outcome::Incomplete(kind)),
+    };
+    Decoded {
+        before_end: fields.len(),
+        fields,
+        outcome,
+        is_malformed: false,
     }
 }
 
@@ -401,15 +611,11 @@ impl fmt::Display for Short<'_> {
 
 impl fmt::Display for Difference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parser = match self.parser {
-            Parser::Json => "json",
-            Parser::Urlencoded => "urlencoded",
-        };
-        let start = format!("id {} {parser}:", self.id);
+        let start = format!("id {} {}:", self.id, self.parser);
         if let Some(kind) = self.limit {
             writeln!(f, "{start} the decoder stopped at a limit: {kind:?}")?;
         }
-        if self.same_fields {
+        if self.only_cpp_error {
             return writeln!(f, "{start} only C++ reports an error");
         }
         if self.missing.is_empty() && self.extra.is_empty() {
@@ -445,6 +651,7 @@ impl fmt::Display for Comparison {
         for (id, count) in &self.explained {
             writeln!(f, "{id}: {count}")?;
         }
+        writeln!(f, "consent open: {}", self.consent_open)?;
         writeln!(f, "over a limit: {}", self.over_a_limit)?;
         writeln!(f, "unexplained: {}", self.unexplained)?;
         for difference in &self.differences {
