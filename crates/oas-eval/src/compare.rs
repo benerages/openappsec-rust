@@ -706,6 +706,8 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // Confluence.
+        (Parser::Confluence, &[b"{a:b}x"], &[(b"a.b", b"")], false),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
