@@ -1,0 +1,11 @@
+# The default rules, without two artificial values in the texts and tests.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "\"hello world\" in Base64, and the hex digits twice"
+regexTarget = "secret"
+regexes = [
+    '''^aGVsbG8gd29ybGQ=$''',
+    '''^0123456789abcdef0123456789abcdef$''',
+]
