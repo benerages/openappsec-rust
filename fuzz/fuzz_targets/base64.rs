@@ -8,6 +8,8 @@ fuzz_target!(|data: &[u8]| {
     for offset in [0, 1] {
         let _ = base64::test(data, offset, &mut budget);
     }
-    let _ = base64::replace(data, &mut budget);
+    if let Ok(replaced) = base64::replace(data, &mut budget) {
+        assert!(replaced.text.len() <= data.len());
+    }
     let _ = base64::align(data);
 });
