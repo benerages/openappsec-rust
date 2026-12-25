@@ -706,6 +706,17 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // Percent, pairs and screened.
+        (Parser::Percent, &[b"a%41", b"%4"], &[(b"", b"a")], false),
+        (Parser::Percent, &[b"a\nb"], &[(b"", b"")], true),
+        (Parser::Pairs, &[b"a b=1"], &[(b"b", b"1")], false),
+        (Parser::Pairs, &[b"a=x\x01y", b"&b=2"], &[(b"a", b"")], true),
+        (
+            Parser::ScreenedJson,
+            &[b"\"", &[b'a'; 4095], b"\""],
+            &[(b"json_unscreenedjson_unscreened", &[b'a'; 4095])],
+            false,
+        ),
         (Parser::Gzip, &[HELLO, HELLO], &[(b"gzip", b"hello")], false),
         // The checksum has a wrong last byte, because one is missing.
         (
