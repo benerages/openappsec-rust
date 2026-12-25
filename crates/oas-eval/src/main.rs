@@ -4,18 +4,29 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
 
+use flate2::read::GzDecoder;
+use oas_engine::{Confidence, Learned, Model, NothingLearned, Switches};
 use oas_eval::compare::{Allowed, compare};
+use oas_eval::compare_requests::{
+    Level, Setup, Summary, compare_all, compare_request_with, open_consents, replay_request,
+};
 use oas_eval::corpus::read_cases;
 use oas_eval::decoder_cases::decoder_cases;
 use oas_eval::import::import;
+use oas_eval::judge::{self, StateMode, judge, parse_switch};
+use oas_eval::learned::TestLearned;
+use oas_eval::oracle::read_answers;
+use oas_eval::policy::TestPolicy;
 use oas_eval::replay::{Options, Target, is_source_header, replay};
 use oas_eval::report::Report;
+use oas_eval::requests::{apply_cases, request_cases};
+use sha2::{Digest, Sha256};
 
 const USAGE: &str = "\
 usage:
@@ -24,6 +35,13 @@ usage:
   oas-eval import --set NAME --class CLASS [--first-id 1] IN.json OUT.jsonl
   oas-eval compare --oracle ANSWERS.jsonl --cases CASES.jsonl --allow DIFFERENCES
   oas-eval decoder-cases [--limit N] CASES.jsonl OUT.jsonl
+  oas-eval request-cases [--held-out FILE] CASES.jsonl OUT.jsonl
+  oas-eval compare-requests --oracle ANSWERS.jsonl --cases REQUESTS.jsonl --allow DIFFERENCES
+                  --model WAAP.DATA [--policy FILE] [--learned FILE] [--classes CASES.jsonl]
+                  [--stage all|values|scans|scores|stage2] [--replay scans|scores]
+  oas-eval apply-cases ANSWERS.jsonl OUT.jsonl
+  oas-eval judge --cases CASES.jsonl --model WAAP.DATA --switch NAME=VALUE
+                  --confidence critical|high|medium --state fresh|sequence
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed,
@@ -83,6 +101,20 @@ impl Arguments {
             Some(text) => text
                 .parse()
                 .map_err(|_| format!("--{name} {text} is not a valid number").into()),
+        }
+    }
+
+    /// One of the known words, if the option is there.
+    fn choice<T: Copy>(&mut self, name: &str, known: &[(&str, T)]) -> Result<Option<T>> {
+        let Some(text) = self.options.remove(name) else {
+            return Ok(None);
+        };
+        match known.iter().find(|(word, _)| *word == text) {
+            Some((_, value)) => Ok(Some(*value)),
+            None => {
+                let words: Vec<_> = known.iter().map(|(word, _)| *word).collect();
+                Err(format!("--{name} {text} is not one of: {}", words.join(", ")).into())
+            }
         }
     }
 
@@ -275,6 +307,209 @@ fn run_compare(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     })
 }
 
+fn run_request_cases(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let mut arguments = Arguments::parse(arguments, &["held-out"])?;
+    let held_out = arguments.options.remove("held-out");
+    let [input, output] = arguments.others("CASES.jsonl and OUT.jsonl")?;
+
+    let prepared = match &held_out {
+        None => write_whole(&input, &output, |reader, out| {
+            request_cases(reader, out, None)
+        })?,
+        Some(held_out) => {
+            let partial = format!("{held_out}.partial");
+            for path in [held_out, &partial] {
+                let outputs = [output.clone(), format!("{output}.partial")];
+                if is_same_file(&input, path)
+                    || outputs.contains(path)
+                    || is_same_file(&output, path)
+                {
+                    return Err(format!("cannot write {path}: it has another use").into());
+                }
+            }
+            let result = write_whole(&input, &output, |reader, out| {
+                let mut rest = BufWriter::new(File::create(&partial)?);
+                let prepared = request_cases(reader, out, Some(&mut rest))?;
+                rest.flush()?;
+                fs::rename(&partial, held_out)?;
+                Ok(prepared)
+            });
+            if result.is_err() {
+                let _ = fs::remove_file(&partial);
+            }
+            result?
+        }
+    };
+    warn_if_none(prepared.cases())?;
+    let mut out = io::stdout().lock();
+    writeln!(out, "requests: {}", prepared.written)?;
+    if held_out.is_some() {
+        writeln!(out, "held out: {}", prepared.held_out)?;
+    }
+    writeln!(out, "repeated: {}", prepared.repeated)?;
+    writeln!(out, "URI too long: {}", prepared.long_uri)?;
+    writeln!(out, "headers too long: {}", prepared.long_headers)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_apply_cases(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let arguments = Arguments::parse(arguments, &[])?;
+    let [input, output] = arguments.others("ANSWERS.jsonl and OUT.jsonl")?;
+
+    let count = write_whole(&input, &output, |reader, out| apply_cases(reader, out))?;
+    warn_if_none(count)?;
+    writeln!(io::stdout(), "{count} inputs")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read(path: &str) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|error| format!("cannot read {path}: {error}").into())
+}
+
+/// Reads `waap.data`, also if it is compressed with gzip.
+fn read_model(path: &str) -> Result<Vec<u8>> {
+    let data = read(path)?;
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Ok(data);
+    }
+    let mut unpacked = Vec::new();
+    match GzDecoder::new(&data[..]).read_to_end(&mut unpacked) {
+        Ok(_) => Ok(unpacked),
+        Err(error) => Err(format!("cannot read {path}: {error}").into()),
+    }
+}
+
+fn load_model(path: &str, data: &[u8]) -> Result<Model> {
+    Model::load(data).map_err(|error| format!("cannot load the model {path}: {error}").into())
+}
+
+fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let mut arguments = Arguments::parse(
+        arguments,
+        &[
+            "oracle", "cases", "allow", "model", "policy", "learned", "classes", "stage", "replay",
+        ],
+    )?;
+    let oracle = arguments.required("oracle")?;
+    let cases = arguments.required("cases")?;
+    let allow = arguments.required("allow")?;
+    let model = arguments.required("model")?;
+    let policy = arguments.options.remove("policy");
+    let learned = arguments.options.remove("learned");
+    let classes = arguments.options.remove("classes");
+    let stages = [
+        ("all", Level::Verdict),
+        ("values", Level::Values),
+        ("scans", Level::Scans),
+        ("scores", Level::Scores),
+        ("stage2", Level::Stage2),
+    ];
+    let stage = arguments.choice("stage", &stages)?;
+    let steps = [("scans", Level::Scans), ("scores", Level::Scores)];
+    let step = arguments.choice("replay", &steps)?;
+    if stage.is_some() && step.is_some() {
+        return Err("--stage and --replay cannot be used together".into());
+    }
+    let stage = stage.unwrap_or(Level::Verdict);
+    let [] = arguments.others("only options")?;
+
+    let allowed = Allowed::read(Path::new(&allow))?;
+    let open_entries = open_consents(Path::new(&allow))?;
+    let named = |path: &str, error: String| format!("{path}: {error}");
+    let policy = match &policy {
+        Some(path) => {
+            Some(TestPolicy::from_json(&read(path)?).map_err(|error| named(path, error))?)
+        }
+        None => None,
+    };
+    let learned: Box<dyn Learned> = match &learned {
+        Some(path) => {
+            Box::new(TestLearned::from_json(&read(path)?).map_err(|error| named(path, error))?)
+        }
+        None => Box::new(NothingLearned),
+    };
+    let mut names = BTreeMap::new();
+    if let Some(path) = &classes {
+        for case in read_cases(open(path)?) {
+            let case = case.map_err(|error| named(path, error.to_string()))?;
+            names.insert(case.id, case.class);
+        }
+    }
+
+    let data = read_model(&model)?;
+    let hash = Sha256::digest(&data);
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let cases = open(&cases)?;
+    let answers = read_answers(open(&oracle)?)?;
+    answers
+        .header()
+        .ok_or_else(|| format!("{oracle}: the first line has no \"tool\""))?
+        .check(&hash)
+        .map_err(|error| named(&oracle, error))?;
+    let model = load_model(&model, &data)?;
+    let setup = Setup {
+        model: &model,
+        learned: &*learned,
+        policy: policy.as_ref(),
+    };
+
+    let mut summary = Summary::default();
+    compare_all(cases, answers, &mut summary, |summary, case, cpp| {
+        let (result, verdicts) = match step {
+            Some(step) => (replay_request(case, cpp, &setup, step), None),
+            None => {
+                let (result, verdicts) = compare_request_with(case, cpp, &allowed, &setup, stage);
+                (result, (stage == Level::Verdict).then_some(verdicts))
+            }
+        };
+        let class = names.get(&case.id).map_or("", String::as_str);
+        let new = verdicts.as_ref();
+        summary.add(case.id, class, &result, &cpp.verdict, new, &open_entries);
+    });
+    if let Some(stop) = &summary.stopped {
+        writeln!(io::stderr(), "The run ended early: {stop}")?;
+    }
+    write!(io::stdout(), "{summary}")?;
+    Ok(ExitCode::from(summary.exit_code()))
+}
+
+fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let known = ["cases", "model", "switch", "confidence", "state"];
+    let mut arguments = Arguments::parse(arguments, &known)?;
+    let cases = arguments.required("cases")?;
+    let model = arguments.required("model")?;
+    let switched = parse_switch(&arguments.required("switch")?, Switches::ACCEPTED)?;
+    let confidences = [
+        ("critical", Confidence::Critical),
+        ("high", Confidence::High),
+        ("medium", Confidence::Medium),
+    ];
+    let confidence = arguments.choice("confidence", &confidences)?;
+    let confidence = confidence.ok_or("--confidence is missing")?;
+    let states = [
+        ("fresh", StateMode::Fresh),
+        ("sequence", StateMode::Sequence),
+    ];
+    let state = arguments.choice("state", &states)?;
+    let state = state.ok_or("--state is missing")?;
+    let [] = arguments.others("only options")?;
+
+    let reader = open(&cases)?;
+    let model = load_model(&model, &read_model(&model)?)?;
+    let options = judge::Options {
+        model: &model,
+        switches: [Switches::ACCEPTED, switched],
+        confidence,
+        state,
+    };
+    let judgement = judge(reader, &options).map_err(|error| format!("{cases}: {error}"))?;
+    if judgement.counts.classes.is_empty() {
+        return Err(NO_INPUTS.into());
+    }
+    write!(io::stdout(), "{judgement}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments.next().unwrap_or_default();
@@ -283,6 +518,10 @@ fn main() -> ExitCode {
         Some("import") => run_import(arguments),
         Some("compare") => run_compare(arguments),
         Some("decoder-cases") => run_decoder_cases(arguments),
+        Some("request-cases") => run_request_cases(arguments),
+        Some("compare-requests") => run_compare_requests(arguments),
+        Some("apply-cases") => run_apply_cases(arguments),
+        Some("judge") => run_judge(arguments),
         _ => Err(USAGE.into()),
     };
     result.unwrap_or_else(|error| {

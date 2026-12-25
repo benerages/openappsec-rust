@@ -3,6 +3,11 @@
 //! Each file of `docs/differences` that does not belong to a decoder has a module with its ids
 //! here.
 
+use std::collections::BTreeSet;
+
+use crate::compare::Allowed;
+use crate::compare_requests::RequestDifference;
+
 pub(crate) mod clean_headers;
 pub(crate) mod deep;
 pub(crate) mod request;
@@ -21,4 +26,14 @@ pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
         verdict::IDS,
     ];
     all.into_iter().flatten().copied()
+}
+
+/// The listed differences that account for all differences in the values of a request.
+pub(crate) fn explain(
+    difference: &RequestDifference<'_>,
+    allowed: &Allowed,
+) -> BTreeSet<&'static str> {
+    let mut ids = deep::explain(difference, allowed);
+    ids.extend(request::explain(difference, allowed));
+    ids
 }
