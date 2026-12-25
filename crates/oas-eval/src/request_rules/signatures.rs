@@ -1,4 +1,6 @@
 //! Differences in the patterns.
 
-// Stub: task 14. No difference is known.
-pub(crate) const IDS: &[&str] = &[];
+/// `tests/golden_gate.rs` explains it.
+const REPEATED_WORD: &str = "gate-repeated-word";
+
+pub(crate) const IDS: &[&str] = &[REPEATED_WORD];

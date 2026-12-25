@@ -97,6 +97,7 @@ Bytes are in Base64, except the words in `active` of `gate`, which are plain tex
 | `score` | "Collecting the scores" and "Result" in [score](../docs/behaviour/score.md) | `keywords`, `pool` | `score`; `parts` and `coefs`: score and coefficient of each part, in order; `pairs`: the names of the pairs and links |
 | `stage2` | [verdict](../docs/behaviour/verdict.md) | `events`, one after the other on a new state. `repeat` says how often an event comes, once if it is missing | a list with the standing after each event, after its last repeat: `final` (final score), `reputation` (`relative`), `absolute`, `fp_factor`, `class` (0 unknown, 1 false positive, 3 true positive), `mean`, `variance` |
 
+- `gate`: C++ also lists the groups without a name inside a pattern, as pairs with an empty name. The test leaves these pairs out.
 - `gate`: `active` has the active words. A word with a suffix such as `_napost` stands there as its base word, so a word can come several times. The empty word is one of them. `specific`, `words` and `patterns` have the matches of `specific_acuracy_keywords_regex_list`, `words_regex_list` and `pattern_regex_list`, as pairs of the name of the group and the text.
 - `score` takes `keywords` **as the scored list**. The steps in "The scored list", which drop keywords inside of others, are not done. For keywords with a NUL, see "Keys with a NUL byte" in the same text.
 - Lists of keywords, matches and words are sorted by bytes and keep repeats.

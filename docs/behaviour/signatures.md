@@ -182,6 +182,8 @@ The words to search for are `precondition_keys` without the empty one: 1624 word
 | other key, occurrence 3 | yes | true |
 | other key, later | no |  |
 
+One occurrence never counts more than once. Entry `gate-repeated-word`.
+
 For each occurrence that counts:
 
 ```text
@@ -206,7 +208,10 @@ After that, for each active word and each of its `and_condition` groups, the gro
 | Maximum | **5 matches for a pattern** |
 | Next search | It starts at the end of the last match, on the whole value, so conditions on the text before see it |
 | Literal pattern (`_noregex`) | The pattern itself does not run. There is one match with the name of its group, and its value is the word in lower case without suffix |
-| Work | The length of the value once for a pass, whatever the number of lists and patterns |
+| Lists for responses | They ignore a gate |
+| Literal pattern without a gate | It matches if its word is active. The search finds the words itself |
+| Work | A pass is one run of the gate, or one search of a list without a gate. Each counts the length of the value once, whatever the number of patterns. A search with a gate counts nothing more |
+| Limit | If the limit was hit before or in the pass, the search finds nothing and is `Incomplete`. The same holds for a gate that has seen no value or did not get through |
 
 There are 433 literal patterns, 412 of them in the request lists. A literal pattern matches in any case, and its value is the word in lower case.
 
