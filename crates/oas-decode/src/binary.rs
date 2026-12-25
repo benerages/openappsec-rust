@@ -46,10 +46,10 @@ impl Decoder for BinaryText {
         budget: &mut Budget,
         _sink: &mut dyn Sink,
     ) -> Result<(), LimitKind> {
+        self.has_input |= !data.is_empty();
         if let Some(kind) = self.hit {
             return Err(kind);
         }
-        self.has_input |= !data.is_empty();
         let (data, accepted) = budget.accept(data);
         let runs = data.split(|byte| !(b' '..=b'~').contains(byte));
         for (at, run) in runs.enumerate() {

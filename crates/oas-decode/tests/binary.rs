@@ -114,6 +114,28 @@ fn every_split_hits_a_limit_at_the_same_place() {
     }
 }
 
+/// The budget can be over a limit before the first byte, then already an empty piece hits it.
+#[test]
+fn an_empty_piece_changes_nothing_in_a_used_budget() {
+    let input = &b"abcdefghijkl"[..];
+    for pieces in [&[input][..], &[b"", input], &[b"", b"", input, b""]] {
+        let mut budget = Budget::new(Limits {
+            body_bytes: 4,
+            ..Limits::default()
+        });
+        assert_eq!(budget.input(5), Err(LimitKind::Body));
+        let mut sink = Collect::default();
+        let mut decoder = BinaryText::new();
+        for piece in pieces {
+            let pushed = decoder.push(piece, &mut budget, &mut sink);
+            assert_eq!(pushed, Err(LimitKind::Body));
+        }
+        let outcome = decoder.finish(&mut budget, &mut sink);
+        assert_eq!(outcome, Outcome::Incomplete(LimitKind::Body));
+        assert_eq!(sink.fields, text(""), "{pieces:?}");
+    }
+}
+
 /// `depth` and `layers` are never charged: there are no levels, and only nested decoding uses
 /// layers.
 #[test]
