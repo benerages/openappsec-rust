@@ -270,6 +270,24 @@ fn the_eighth_layer_is_too_much() {
 }
 
 #[test]
+fn asking_for_a_layer_does_not_hit_the_limit() {
+    let mut b = Budget::new(Limits {
+        layers: 1,
+        ..Limits::default()
+    });
+    assert!(b.has_layer_left());
+    assert_eq!(b.enter_layer(), Ok(()));
+    assert!(!b.has_layer_left());
+    b.leave_layer();
+    assert!(b.has_layer_left());
+    assert_eq!(b.enter_layer(), Ok(()));
+    assert_eq!(b.enter_layer(), Err(LimitKind::Layers));
+    b.leave_layer();
+    // The limit stays hit.
+    assert!(!b.has_layer_left());
+}
+
+#[test]
 fn a_layer_that_was_left_can_be_entered_again() {
     let mut b = Budget::new(Limits {
         layers: 1,

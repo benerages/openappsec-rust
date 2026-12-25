@@ -21,7 +21,7 @@ The result depends on nothing else. Learning acts only before the scan, on the c
 | `keywords` | words, each once except where a step says otherwise |
 | `regexes` | texts that `pattern_regex_list` matched |
 | `patterns` | name of a pattern to the texts it matched |
-| `unescaped` | `U`, see below |
+| `unescaped` | `U`, see below. Only a suspicious value has it. The golden answers have an empty text for the others |
 
 The stage chooses some lists of the model:
 
@@ -42,6 +42,17 @@ The stage chooses some lists of the model:
 | `ignored_for_nospace_long_value` | `--` `=` `;` `&` `/` |
 
 The numbers and lists are those of the model of the tag. The patterns are searched in bytes. `$` in the pattern for early exit also fits before a LF at the end.
+
+These patterns are constants of the code and not in the model:
+
+| Pattern | Use |
+|---|---|
+| `nospaces_long_value_re` | `filter_long` |
+| `evasion_hex_regex` | `hex_near_path`, steps 19 a and b |
+| `evasion_bad_hex_regex` | `bad_hex`, steps 19 c and d |
+| `utf_evasion_for_dot` | `utf_dot`, steps 19 e and f |
+| `BAD`, `DOT` | what steps 19 c to f replace, without `P` |
+| `"\s*,\s*"` | step 18 |
 
 ## One pass
 
@@ -121,6 +132,8 @@ if condition:
 
 A condition "has pattern" looks at everything found up to this step. So the pass of an earlier step can enable a later one, never the other way.
 
+`Scratch::steps` gives the steps of the last value whose condition held, in order, also if the text was equal and there was no pass. The names are those of this table with their number, such as `8 split` and `19 a hex`; step 17 is `17 %c0`. Steps 2 to 7 and 23 are not in the list.
+
 `decoded` has only one effect: step 22 is left out.
 
 ### Step 8, split
@@ -158,7 +171,7 @@ After the pass, whether it found something or not, and also if `binary`: `decode
 
 ### Step 20, caret
 
-1. Copy keywords, regexes and patterns, and make the pass over `T` into the copy.
+1. Copy keywords, regexes and patterns, and make the pass over `T` into the copy. The code makes no copy: it remembers the lengths of the lists and cuts them back to discard.
 2. If the copy has as many keywords as before: discard it.
 3. The copy counts if it has a pattern `os_commands`, or if **any** of its keywords, also an old one, has less than 2 bytes or contains `cmd`, `command`, `os_` or `exec`. Otherwise discard it.
 4. If it counts, it takes the place of the three lists, and `recount(T)` follows, **also if `binary`**. `decoded` stays as it is.
@@ -201,6 +214,13 @@ The flags stay when their keywords are removed. So a value can be suspicious wit
 
 Each pass counts the length of its text as work once, whatever the number of its lists. If the limit is hit, the other steps are left out, but step 23 and the decision still run, and the result is `Incomplete`. The findings up to there stay.
 
+- `unescape` counts the length of the value that it gets, also in a step. The other transformations and the tests of the conditions count nothing. Their number is fixed and each one is linear.
+- A step whose text is equal has no pass and counts none.
+- If the value is equal to `U`, step 19 b would search the text of step 19 a again and find nothing new. It is in the list of steps, but it has no pass and counts none.
+- If the limit is hit in the pass of a step, this pass finds nothing. The step then drops nothing and does not count words.
+- After a limit, step 5 of the decision adds no regexes, because `find` returns at once. The decision uses what was found before.
+- An early exit counts no work and is `Complete`.
+
 ## Responses
 
 `scan_response` for a header value or the first 2048 bytes of the body of a response:
@@ -213,3 +233,4 @@ Each pass counts the length of its text as work once, whatever the number of its
 | Flags | `long` and `binary` are false |
 | Result | the matches of **both** lists give keywords. `regexes` and `unescaped` stay empty |
 | Suspicious | at least one keyword |
+| Work | the length of the value twice, once for each list. After a limit, what the first list found stays |

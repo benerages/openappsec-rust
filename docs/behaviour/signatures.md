@@ -36,6 +36,7 @@ The file is JSON. The object `waap_signatures` has these entries:
 - Each alternative of a list pattern must take at least one byte. The translator checks this from the items of the pattern and not with values: `^`, `$` and the conditions on a boundary take no byte, an item with `*`, `?` or `{0,…}` can take none, and a group takes one only if all its alternatives do. So a pattern such as `(?P<x>a|\b)` or `(?P<x>a*$)` is an error. A text written by hand is not checked again.
 - Names are not unique: `xss_html_special` stands at `words_regex_list` 56 to 60. A pattern is identified by its list and its index from 0.
 - An empty list of patterns is a load error. The same holds for `precondition_keys`, `headers_re`, `format_types_regex_list` and `attack_types_map`.
+- A name in `format_types_regex_list` that is not in the table of "Types of a sample" is a load error, because nothing would use its pattern.
 - Every request pattern has an entry in `preconditions`. Its word must be able to become active: as the empty word or a form of a key, by a `set` of such a word, or by an `and_condition` with enough of these words. Anything else is a load error.
 - There are 1576 patterns for requests, 364 for responses and 65 single ones.
 
@@ -48,6 +49,9 @@ long value, no space   ^[^\s]{16,}$
 PHP serialize start    ^(N;)|^([ibdsOoCcRra]:\d+)
 URI parser             (http|https)://([^/ :]+):?([^/ ]*)(/?[^ #?]*)
 confluence macro       {[^"]+:(?>.+\|)+.+}
+evasion_hex_regex      (?:(?<!(?<!0x|%u)[0-9a-f][0-9a-f])|(?<!(?<!%)[0-9a-f][0-9a-f]))(0x[0-9a-f][0-9a-f])[\w.%?*\/\\]|[\w.%?*\/\\](?:(?<!(?<!0x|%u)[0-9a-f][0-9a-f])|(?<!(?<!%)[0-9a-f][0-9a-f]))(0x[0-9a-f][0-9a-f])
+evasion_bad_hex_regex  (%[cC]1%(([19][cC])|([pP][cC])|(8[sS])))[\w.%?*\/\\]|[\w.%?*\/\\](%[cC]1%(([19][cC])|([pP][cC])|(8[sS])))
+utf_evasion_for_dot    (%[cC]0%[562aAfFeE][eE])[\w.%?*\/\\]|[\w.%?*\/\\](%[cC]0%[562aAfFeE][eE])
 ```
 
 The confluence macro must match the whole text. Its `.` includes LF.
