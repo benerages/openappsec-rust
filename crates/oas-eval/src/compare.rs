@@ -69,36 +69,101 @@ fn base64_pairs<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Field>,
 }
 
 /// Names the listed rules that explain the result, or none.
-fn explain(case: &Case, answer: &Answer, allowed: &Allowed) -> BTreeSet<&'static str> {
-    let input = case.chunks.concat();
-    let rewritten = match case.parser {
-        Parser::Json => rules::json(&input, answer.error, &allowed.0),
-        Parser::Urlencoded => rules::urlencoded(&input, &allowed.0),
-    };
-    let mut used = rewritten.used;
-    let expected = decode_chunks(case.parser, &[&rewritten.input]).fields;
-    let mut fields = answer.fields.clone();
-    if matches!(case.parser, Parser::Json) && allowed.0.contains(&rules::JSON_EMPTY_NAME) {
-        for ((path, _), (expected, _)) in fields.iter_mut().zip(&expected) {
-            if path.strip_prefix(b".") == Some(expected) {
-                path.remove(0);
-                used.insert(rules::JSON_EMPTY_NAME);
-            }
-        }
+///
+/// Both sides must be accounted for. What the decoder found must be right for the input, and what
+/// C++ found must be exactly what the rules make of it.
+fn explain(
+    case: &Case,
+    answer: &Answer,
+    decoded: &Decoded,
+    allowed: &Allowed,
+) -> BTreeSet<&'static str> {
+    let none = BTreeSet::new();
+    if !is_right(case, decoded) {
+        return none;
     }
-    if matches!(case.parser, Parser::Urlencoded) && allowed.0.contains(&rules::URL_LONG_NAME) {
-        for ((name, _), (expected, _)) in fields.iter_mut().zip(&expected) {
-            if rules::is_kept_of_long_name(name, expected) {
-                name.clone_from(expected);
-                used.insert(rules::URL_LONG_NAME);
-            }
-        }
+    let rewritten = match case.parser {
+        Parser::Json => rules::json(&case.chunks.concat(), answer.error, &allowed.0),
+        Parser::Urlencoded => rules::urlencoded(&case.chunks, &allowed.0),
+    };
+    let Some(expected) = decode_long(case.parser, &rewritten.input) else {
+        return none;
+    };
+    let has_reason = match case.parser {
+        Parser::Json => !answer.error || expected.outcome != Outcome::Complete,
+        Parser::Urlencoded => answer.error == rewritten.used.contains(rules::URL_RAW_BYTE),
+    };
+    if !has_reason {
+        return none;
+    }
+    let mut expected = expected.fields;
+    for (at, (name, _)) in expected.iter_mut().enumerate() {
+        rewritten.restore_name(at, name);
     }
     let explained = match rewritten.matches {
-        Match::Equal => fields == expected,
-        Match::LastIsCut => is_cut(&fields, &expected),
+        Match::Equal => answer.fields == expected,
+        Match::LastIsCut => is_cut(&answer.fields, &expected),
     };
-    if explained { used } else { BTreeSet::new() }
+    let explained = explained
+        && match case.parser {
+            Parser::Json => are_forms_of(&answer.fields, &decoded.fields, &rewritten.used),
+            // `is_right` has compared these with fields that are found without the decoder.
+            Parser::Urlencoded => true,
+        };
+    if explained { rewritten.used } else { none }
+}
+
+/// Whether the decoder found in the pieces of the input what is in the whole.
+fn is_right(case: &Case, decoded: &Decoded) -> bool {
+    let input = case.chunks.concat();
+    let whole = decode_chunks(case.parser, &[&input], Limits::default());
+    if decoded.fields != whole.fields || decoded.outcome != whole.outcome {
+        return false;
+    }
+    match case.parser {
+        Parser::Json => decode_long(case.parser, &rules::plain_json(&input)).is_some_and(|plain| {
+            let is_complete = |found: &Decoded| found.outcome == Outcome::Complete;
+            plain.fields == whole.fields && is_complete(&plain) == is_complete(&whole)
+        }),
+        Parser::Urlencoded => {
+            whole.outcome == Outcome::Complete && whole.fields == rules::urlencoded_fields(&input)
+        }
+    }
+}
+
+/// Decodes an input that a rule can have made longer than the limits allow. `None` if it is over
+/// a limit all the same.
+fn decode_long(parser: Parser, input: &[u8]) -> Option<Decoded> {
+    let len = u64::try_from(input.len()).ok()?;
+    let limits = Limits::default();
+    let limits = Limits {
+        body_bytes: limits.body_bytes.max(len),
+        output_bytes: limits.output_bytes.saturating_add(len),
+        work_bytes: limits.work_bytes.max(len),
+        ..limits
+    };
+    let decoded = decode_chunks(parser, &[input], limits);
+    (!matches!(decoded.outcome, Outcome::Incomplete(_))).then_some(decoded)
+}
+
+/// Whether each JSON field of C++ has its own of the decoder at the same place, equal or in the
+/// form of a used rule. Only a rule by which C++ stops explains that the decoder found more.
+fn are_forms_of(cpp: &[Field], found: &[Field], used: &BTreeSet<&str>) -> bool {
+    let stops = used.contains(rules::JSON_CONTROL_BYTE) || used.contains(rules::JSON_ONE_BYTE);
+    let is_form = |cpp: &[u8], found: &[u8]| {
+        cpp == found
+            || (used.contains(rules::JSON_SURROGATE)
+                && String::from_utf8_lossy(found).contains(char::REPLACEMENT_CHARACTER))
+    };
+    let is_path = |cpp: &[u8], found: &[u8]| {
+        is_form(cpp, found)
+            || (used.contains(rules::JSON_EMPTY_NAME) && cpp.strip_prefix(b".") == Some(found))
+    };
+    (cpp.len() == found.len() || (stops && cpp.len() < found.len()))
+        && cpp
+            .iter()
+            .zip(found)
+            .all(|(cpp, found)| is_path(&cpp.0, &found.0) && is_form(&cpp.1, &found.1))
 }
 
 /// Whether `fields` are the `expected` ones up to the last, and of that at least the beginning.
@@ -230,7 +295,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
     result.fields = result.fields.saturating_add(fields);
 
     let chunks: Vec<_> = case.chunks.iter().map(Vec::as_slice).collect();
-    let decoded = decode_chunks(case.parser, &chunks);
+    let decoded = decode_chunks(case.parser, &chunks, Limits::default());
     let found = &decoded.fields;
     let limit = match decoded.outcome {
         Outcome::Incomplete(kind) => Some(kind),
@@ -248,7 +313,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
             result.equal = result.equal.saturating_add(1);
             return;
         }
-        let rules = explain(case, answer, allowed);
+        let rules = explain(case, answer, &decoded, allowed);
         for id in &rules {
             let count = result.explained.entry(id).or_default();
             *count = count.saturating_add(1);
@@ -324,8 +389,8 @@ impl Decoded {
     }
 }
 
-fn decode_chunks(parser: Parser, chunks: &[&[u8]]) -> Decoded {
-    let mut budget = Budget::new(Limits::default());
+fn decode_chunks(parser: Parser, chunks: &[&[u8]], limits: Limits) -> Decoded {
+    let mut budget = Budget::new(limits);
     let mut sink = Collect::default();
     // `finish` names the limit again if `push` hits one.
     let (before_end, is_malformed, outcome) = match parser {
@@ -452,5 +517,116 @@ impl fmt::Display for Comparison {
             write!(f, "{difference}")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inputs in pieces, and what C++ finds in them.
+    type Known<'a> = (Parser, &'a [&'a [u8]], &'a [(&'a [u8], &'a [u8])], bool);
+
+    const KNOWN: &[Known] = &[
+        (
+            Parser::Urlencoded,
+            &[b"a=%&b=2&c=3", b"&d=4\n&e=5"],
+            &[(b"a", b"%&b=2"), (b"c", b"3"), (b"d", b"")],
+            true,
+        ),
+        (
+            Parser::Urlencoded,
+            &[b"a=1& b=2&c=3%4"],
+            &[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")],
+            false,
+        ),
+        (
+            Parser::Json,
+            &[b"[1,\"\\ud8", b"00x\",2,\"x\ny\",3,4]"],
+            &[(b"", b"1"), (b"", b"?"), (b"", b"2")],
+            true,
+        ),
+        (
+            Parser::Json,
+            &[br#"{"":{"a":1,"\udc00":2},"b":"x\ud800"}"#],
+            &[(b".a", b"1"), (b".\xed\xb0\x80", b"2"), (b"b", b"x?")],
+            false,
+        ),
+    ];
+
+    fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
+        fields
+            .iter()
+            .map(|(path, value)| (path.to_vec(), value.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_fault_of_the_decoder_is_not_explained() {
+        let allowed = Allowed(rules::IDS.to_vec());
+        for (parser, chunks, fields, error) in KNOWN {
+            let case = Case {
+                id: 1,
+                parser: *parser,
+                chunks: chunks.iter().map(|chunk| chunk.to_vec()).collect(),
+            };
+            let answer = Answer {
+                id: 1,
+                fields: owned(fields),
+                error: *error,
+            };
+            let decoded = || decode_chunks(*parser, chunks, Limits::default());
+            assert!(
+                !explain(&case, &answer, &decoded(), &allowed).is_empty(),
+                "{fields:?}"
+            );
+            let count = decoded().fields.len();
+            for at in 0..count {
+                let faults: [fn(&mut Vec<Field>, usize); 4] = [
+                    |fields, at| drop(fields.remove(at)),
+                    |fields, at| fields.insert(at, (b"z".to_vec(), b"9".to_vec())),
+                    |fields, at| fields[at].0.push(b'z'),
+                    |fields, at| fields[at].1.push(b'z'),
+                ];
+                for (fault, change) in faults.iter().enumerate() {
+                    let mut decoded = decoded();
+                    change(&mut decoded.fields, at);
+                    let rules = explain(&case, &answer, &decoded, &allowed);
+                    assert!(rules.is_empty(), "{fields:?}: fault {fault} at {at}");
+                }
+            }
+            let mut decoded = decoded();
+            decoded.outcome = Outcome::Incomplete(LimitKind::Work);
+            assert!(explain(&case, &answer, &decoded, &allowed).is_empty());
+        }
+    }
+
+    #[test]
+    fn each_json_field_of_cpp_needs_its_own_of_the_decoder() {
+        let lone = "x\u{fffd}".as_bytes();
+        let stop = rules::JSON_CONTROL_BYTE;
+        let (text, name) = (rules::JSON_SURROGATE, rules::JSON_EMPTY_NAME);
+        for (cpp, found, rule, expected) in [
+            (
+                &[(&b"a"[..], &b"1"[..])][..],
+                &[(&b"a"[..], &b"1"[..])][..],
+                stop,
+                true,
+            ),
+            (&[(b"a", b"x?")], &[(b"a", lone)], text, true),
+            (&[(b"x?", b"1")], &[(lone, b"1")], text, true),
+            (&[(b"a", b"x?")], &[(b"a", lone)], name, false),
+            (&[(b"a", b"x?")], &[(b"a", b"x")], text, false),
+            (&[(b"a", b"x?")], &[(b"b", lone)], text, false),
+            (&[(b".a", b"1")], &[(b"a", b"1")], name, true),
+            (&[(b".a", b"1")], &[(b"a", b"1")], text, false),
+            (&[(b"a", b"1")], &[(b"a", b"1"), (b"b", b"2")], stop, true),
+            (&[(b"a", b"1")], &[(b"a", b"1"), (b"b", b"2")], text, false),
+            (&[(b"b", b"2")], &[(b"a", b"1"), (b"b", b"2")], stop, false),
+            (&[(b"a", b"1"), (b"b", b"2")], &[(b"a", b"1")], stop, false),
+        ] {
+            let result = are_forms_of(&owned(cpp), &owned(found), &BTreeSet::from([rule]));
+            assert_eq!(result, expected, "{cpp:?} {found:?} {rule}");
+        }
     }
 }

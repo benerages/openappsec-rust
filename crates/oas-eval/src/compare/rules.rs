@@ -3,8 +3,12 @@
 //! Each rule rewrites the input so that the decoder finds in it what C++ finds in the original.
 //! A difference is explained only if the decoder then finds the same fields as C++, so a field
 //! that is missing for another reason is never explained.
+//!
+//! `urlencoded_fields` and `plain_json` do not follow C++. They show that the decoder is right about
+//! the original input.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::{iter, mem};
 
 pub const URL_RAW_BYTE: &str = "url-raw-byte";
 pub const URL_CUT_ESCAPE: &str = "url-cut-escape";
@@ -36,32 +40,179 @@ pub enum Match {
     LastIsCut,
 }
 
+#[derive(Debug)]
 pub struct Rewritten {
     pub input: Vec<u8>,
     pub matches: Match,
     /// The rules that changed something.
     pub used: BTreeSet<&'static str>,
+    /// What C++ keeps of the names that are too long for it, by the place of the field.
+    long_names: BTreeMap<usize, Vec<u8>>,
+    /// Every outermost JSON name begins with a byte that does not belong to it.
+    has_marks: bool,
+}
+
+/// Goes before the outermost JSON names. An empty name is then in the path like any other.
+const MARK: u8 = b'x';
+
+impl Rewritten {
+    fn new(len: usize) -> Self {
+        Self {
+            input: Vec::with_capacity(len),
+            matches: Match::Equal,
+            used: BTreeSet::new(),
+            long_names: BTreeMap::new(),
+            has_marks: false,
+        }
+    }
+
+    fn uses(&mut self, id: &'static str, listed: &[&'static str]) -> bool {
+        let is_listed = listed.contains(&id);
+        if is_listed {
+            self.used.insert(id);
+        }
+        is_listed
+    }
+
+    /// Makes the name or path of the field at this place in the rewritten input the one of C++.
+    pub fn restore_name(&self, at: usize, name: &mut Vec<u8>) {
+        if self.has_marks && !name.is_empty() {
+            name.remove(0);
+        }
+        if let Some(kept) = self.long_names.get(&at) {
+            name.clone_from(kept);
+        }
+    }
+
+    fn field_ended(&mut self, at: usize, name: &mut Name, listed: &[&'static str]) {
+        name.end_piece();
+        let name = mem::take(name);
+        if name.is_shorter && self.uses(URL_LONG_NAME, listed) {
+            self.long_names.insert(at, name.kept);
+        }
+    }
+}
+
+/// C++ drops each piece of a name that would bring it to this length.
+const CPP_NAME_BYTES: usize = 64 * 1024;
+/// So many bytes from escapes are one piece at most.
+const CPP_ESCAPED_BYTES: usize = 16;
+
+/// A name as C++ collects it. A piece is what stands between escapes in one chunk, the bytes of
+/// escapes in a row, or a byte that C++ took for a part of an escape.
+#[derive(Default)]
+struct Name {
+    kept: Vec<u8>,
+    piece: Vec<u8>,
+    is_escaped: bool,
+    is_shorter: bool,
+    /// The value has begun. Its bytes do not count.
+    has_ended: bool,
+}
+
+impl Name {
+    fn push(&mut self, byte: u8, is_escaped: bool) {
+        if self.has_ended {
+            return;
+        }
+        if self.is_escaped != is_escaped || (is_escaped && self.piece.len() >= CPP_ESCAPED_BYTES) {
+            self.end_piece();
+        }
+        self.is_escaped = is_escaped;
+        self.piece.push(byte);
+    }
+
+    fn push_alone(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.end_piece();
+            self.push(byte, false);
+        }
+        self.end_piece();
+    }
+
+    fn end_piece(&mut self) {
+        if self.kept.len().saturating_add(self.piece.len()) < CPP_NAME_BYTES {
+            self.kept.append(&mut self.piece);
+        } else {
+            self.is_shorter = true;
+            self.piece.clear();
+        }
+    }
+
+    fn chunk_ended(&mut self) {
+        // Escapes are collected across chunks.
+        if !self.is_escaped {
+            self.end_piece();
+        }
+    }
+}
+
+/// The byte of an escape with these digits.
+fn escaped_byte(high: u8, low: u8) -> Option<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let byte = digit(high)?.checked_mul(16)?.checked_add(digit(low)?)?;
+    u8::try_from(byte).ok()
+}
+
+/// The fields of URL-encoded input, found without the decoder.
+pub fn urlencoded_fields(input: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let unescape = |mut text: &[u8]| {
+        let mut out = Vec::new();
+        while let Some((&byte, after)) = text.split_first() {
+            let escaped = match text {
+                [b'%', high, low, after @ ..] => escaped_byte(*high, *low).map(|b| (b, after)),
+                _ => None,
+            };
+            let (byte, after) = match byte {
+                b'+' => (b' ', after),
+                _ => escaped.unwrap_or((byte, after)),
+            };
+            out.push(byte);
+            text = after;
+        }
+        out
+    };
+    input
+        .split(|byte| *byte == b'&')
+        .map(|field| {
+            let mut parts = field.splitn(2, |byte| *byte == b'=').map(unescape);
+            (
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
 /// Rewrites URL-encoded input by the listed rules.
-pub fn urlencoded(input: &[u8], listed: &[&'static str]) -> Rewritten {
-    let mut out = Rewritten {
-        input: Vec::with_capacity(input.len()),
-        matches: Match::Equal,
-        used: BTreeSet::new(),
-    };
-    let mut in_name = true;
+pub fn urlencoded(chunks: &[Vec<u8>], listed: &[&'static str]) -> Rewritten {
+    let input = chunks.concat();
+    let mut out = Rewritten::new(input.len());
+    // How much is left after each chunk.
+    let mut left = input.len();
+    let mut ends = chunks
+        .iter()
+        .map(|chunk| {
+            left = left.saturating_sub(chunk.len());
+            left
+        })
+        .peekable();
+    let mut fields = 0_usize;
+    let mut name = Name::default();
     // C++ skips spaces at the start of a name, and also after each decoded byte in it.
     let mut skips_spaces = true;
-    let mut rest = input;
+    let mut rest = &input[..];
     while let [byte, after @ ..] = rest {
+        while ends.next_if(|left| *left >= rest.len()).is_some() {
+            name.chunk_ended();
+        }
         rest = after;
         if !(b' '..=b'~').contains(byte) && out.uses(URL_RAW_BYTE, listed) {
             out.matches = Match::LastIsCut;
             break;
         }
         match (byte, after) {
-            (b' ', _) if in_name && skips_spaces && out.uses(URL_NAME_SPACE, listed) => {
+            (b' ', _) if !name.has_ended && skips_spaces && out.uses(URL_NAME_SPACE, listed) => {
                 continue;
             }
             (b'%', [] | [b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'])
@@ -71,13 +222,14 @@ pub fn urlencoded(input: &[u8], listed: &[&'static str]) -> Rewritten {
                 break;
             }
             (b'%', [sign @ (b'&' | b'+' | b'='), after @ ..])
-                if (in_name || *sign != b'=') && out.uses(URL_PERCENT_SIGN, listed) =>
+                if (!name.has_ended || *sign != b'=') && out.uses(URL_PERCENT_SIGN, listed) =>
             {
                 out.input.extend_from_slice(match sign {
                     b'&' => b"%25%26",
                     b'+' => b"%25%2B",
                     _ => b"%25%3D",
                 });
+                name.push_alone(&[b'%', *sign]);
                 skips_spaces = true;
                 rest = after;
                 continue;
@@ -86,66 +238,64 @@ pub fn urlencoded(input: &[u8], listed: &[&'static str]) -> Rewritten {
                 if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() =>
             {
                 out.input.extend_from_slice(&[b'%', *high, *low]);
+                name.push(escaped_byte(*high, *low).unwrap_or_default(), true);
                 skips_spaces = true;
                 rest = after;
                 continue;
             }
             // A sign that begins no escape. The rewritten input must not make one of it.
-            (b'%', [next, after @ ..]) if (b' '..=b'~').contains(next) && *next != b'%' => {
-                out.input.extend_from_slice(&[b'%', b'2', b'5', *next]);
-                (in_name, skips_spaces) = match next {
-                    b'&' => (true, true),
-                    b'=' => (false, false),
-                    _ => (in_name, true),
-                };
-                rest = after;
-                continue;
-            }
             (b'%', _) => {
                 out.input.extend_from_slice(b"%25");
+                name.push_alone(b"%");
+                // C++ takes the next byte for a part of the escape.
+                if let [next @ b' '..=b'~', after @ ..] = after
+                    && !b"%&+=".contains(next)
+                {
+                    out.input.push(*next);
+                    name.push_alone(&[*next]);
+                    skips_spaces = true;
+                    rest = after;
+                }
                 continue;
             }
-            (b'&', _) => (in_name, skips_spaces) = (true, true),
-            (b'=', _) => in_name = false,
-            (b'+', _) => skips_spaces = true,
-            _ => skips_spaces = false,
+            (b'&', _) => {
+                out.field_ended(fields, &mut name, listed);
+                fields = fields.saturating_add(1);
+                skips_spaces = true;
+            }
+            (b'=', _) if !name.has_ended => {
+                name.end_piece();
+                name.has_ended = true;
+            }
+            (b'+', _) => {
+                name.push(b' ', true);
+                skips_spaces = true;
+            }
+            _ => {
+                name.push(*byte, false);
+                skips_spaces = false;
+            }
         }
         out.input.push(*byte);
     }
+    out.field_ended(fields, &mut name, listed);
     out
-}
-
-/// C++ drops each piece of a name that would bring it to this length.
-const CPP_NAME_BYTES: usize = 64 * 1024;
-
-/// Whether `found` is what C++ can keep of the longer `name`.
-pub fn is_kept_of_long_name(found: &[u8], name: &[u8]) -> bool {
-    let mut left = name.iter();
-    name.len() >= CPP_NAME_BYTES
-        && found.len() < CPP_NAME_BYTES
-        && found.iter().all(|byte| left.any(|other| other == byte))
 }
 
 /// Rewrites JSON by the listed rules. `stopped` tells that C++ reported an error.
 pub fn json(input: &[u8], stopped: bool, listed: &[&'static str]) -> Rewritten {
-    let mut out = Rewritten {
-        input: Vec::with_capacity(input.len()),
-        matches: Match::Equal,
-        used: BTreeSet::new(),
-    };
+    let mut out = Rewritten::new(input.len());
     if stopped && input.len() == 1 && out.uses(JSON_ONE_BYTE, listed) {
         return out;
     }
-    let mut rest = input;
-    while let Some((_, after)) = rest.split_first() {
-        let len = match rest {
-            [b'"', ..] => string_len(after).saturating_add(2),
-            [b'/', b'/', ..] => find(rest, b"\n"),
-            [b'/', b'*', body @ ..] => find(body, b"*/").saturating_add(4),
-            _ => 1,
-        };
-        let (token, after) = rest.split_at_checked(len).unwrap_or((rest, &[]));
-        rest = after;
+    out.has_marks = listed.contains(&JSON_EMPTY_NAME);
+    let mut names = Names::default();
+    for token in tokens(input) {
+        let place = names.next(token);
+        if place == Place::BelowEmpty {
+            out.uses(JSON_EMPTY_NAME, listed);
+        }
+        let start = out.input.len();
         let control = token
             .iter()
             .position(|byte| *byte < b' ')
@@ -157,35 +307,114 @@ pub fn json(input: &[u8], stopped: bool, listed: &[&'static str]) -> Rewritten {
             out.input.extend(token.iter().take(at));
             break;
         }
-        // A string without its end is no value.
-        let text = (token.len() == len)
-            .then_some(token)
-            .and_then(|token| token.strip_prefix(b"\"")?.strip_suffix(b"\""))
-            .filter(|text| has_lone_surrogate(text));
+        let text = string_text(token).filter(|text| has_lone_surrogate(text));
         match text.and_then(cpp_text) {
-            Some(text) if out.uses(JSON_SURROGATE, listed) => {
-                out.input.push(b'"');
-                for byte in text {
-                    if matches!(byte, b'"' | b'\\') {
-                        out.input.push(b'\\');
-                    }
-                    out.input.push(byte);
-                }
-                out.input.push(b'"');
-            }
+            Some(text) if out.uses(JSON_SURROGATE, listed) => out.input.extend(quoted(&text)),
             _ => out.input.extend_from_slice(token),
+        }
+        if place == Place::Outermost && out.has_marks {
+            out.input.insert(start.saturating_add(1), MARK);
         }
     }
     out
 }
 
-impl Rewritten {
-    fn uses(&mut self, id: &'static str, listed: &[&'static str]) -> bool {
-        let is_listed = listed.contains(&id);
-        if is_listed {
-            self.used.insert(id);
+/// The same JSON with every string decoded and written in a form that needs little decoding. The
+/// decoder must find the same in both.
+pub fn plain_json(input: &[u8]) -> Vec<u8> {
+    let plain = |token| match string_text(token).and_then(text) {
+        Some(text) => quoted(&text),
+        None => token.to_vec(),
+    };
+    tokens(input).flat_map(plain).collect()
+}
+
+/// Splits JSON into strings, comments and single bytes.
+fn tokens(mut rest: &[u8]) -> impl Iterator<Item = &[u8]> {
+    iter::from_fn(move || {
+        let (_, after) = rest.split_first()?;
+        let len = match rest {
+            [b'"', ..] => string_len(after).saturating_add(2),
+            [b'/', b'/', ..] => find(rest, b"\n"),
+            [b'/', b'*', body @ ..] => find(body, b"*/").saturating_add(4),
+            _ => 1,
+        };
+        let (token, after) = rest.split_at_checked(len).unwrap_or((rest, &[]));
+        rest = after;
+        Some(token)
+    })
+}
+
+/// What is between the quotes of a string. `None` for other tokens and without its end.
+fn string_text(token: &[u8]) -> Option<&[u8]> {
+    let after = token.strip_prefix(b"\"")?;
+    let (text, end) = after.split_at_checked(string_len(after))?;
+    (!end.is_empty()).then_some(text)
+}
+
+fn quoted(text: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'"'];
+    for &byte in text {
+        match byte {
+            b'"' | b'\\' => out.extend([b'\\', byte]),
+            ..b' ' => out.extend(format!("\\u{byte:04x}").bytes()),
+            _ => out.push(byte),
         }
-        is_listed
+    }
+    out.push(b'"');
+    out
+}
+
+/// Follows the names in JSON up to the first byte that does not fit.
+#[derive(Default)]
+struct Names {
+    /// The open objects and arrays, `true` for an object.
+    levels: Vec<bool>,
+    /// A string that comes next is a name.
+    is_next: bool,
+    /// The last outermost name is empty.
+    is_empty: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A name that begins a path.
+    Outermost,
+    /// A name that is not empty, somewhere below an outermost one that is.
+    BelowEmpty,
+    Other,
+}
+
+impl Names {
+    fn next(&mut self, token: &[u8]) -> Place {
+        match token {
+            [b'{'] => {
+                self.levels.push(true);
+                self.is_next = true;
+            }
+            [b'['] => {
+                self.levels.push(false);
+                self.is_next = false;
+            }
+            [b'}' | b']'] => {
+                self.levels.pop();
+                self.is_next = false;
+            }
+            [b','] => self.is_next = self.levels.last() == Some(&true),
+            [b':'] => self.is_next = false,
+            [b'"', text @ ..] if self.is_next => {
+                let is_empty = text == b"\"";
+                if self.levels.iter().filter(|is_object| **is_object).count() == 1 {
+                    self.is_empty = is_empty;
+                    return Place::Outermost;
+                }
+                if self.is_empty && !is_empty {
+                    return Place::BelowEmpty;
+                }
+            }
+            _ => {}
+        }
+        Place::Other
     }
 }
 
@@ -218,6 +447,45 @@ fn escaped_unit(data: &[u8]) -> Option<(u16, &[u8])> {
     Some((u16::from_str_radix(digits, 16).ok()?, after))
 }
 
+/// The byte that a backslash and `name` stand for.
+fn escaped_name(name: u8) -> Option<u8> {
+    match name {
+        b'"' | b'\\' | b'/' => Some(name),
+        b'b' => Some(0x08),
+        b'f' => Some(0x0c),
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        _ => None,
+    }
+}
+
+/// Decodes a string. `None` if an escape is not valid.
+fn text(mut text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut units = Vec::new();
+    loop {
+        if let Some((unit, after)) = escaped_unit(text) {
+            units.push(unit);
+            text = after;
+            continue;
+        }
+        out.extend(String::from_utf16_lossy(&units).bytes());
+        units.clear();
+        let Some((&byte, after)) = text.split_first() else {
+            return Some(out);
+        };
+        text = after;
+        if byte == b'\\' {
+            let (&name, after) = after.split_first()?;
+            out.push(escaped_name(name)?);
+            text = after;
+        } else {
+            out.push(byte);
+        }
+    }
+}
+
 /// Whether the string has a surrogate without its partner. `false` also if an escape is not valid:
 /// neither side goes on after it.
 fn has_lone_surrogate(mut text: &[u8]) -> bool {
@@ -235,7 +503,7 @@ fn has_lone_surrogate(mut text: &[u8]) -> bool {
                 is_lone |= (0xdc00..=0xdfff).contains(&unit);
                 after
             }
-            (None, [b'\\', name, after @ ..]) if b"\"\\/bfnrt".contains(name) => after,
+            (None, [b'\\', name, after @ ..]) if escaped_name(*name).is_some() => after,
             (None, [b'\\', ..]) => return false,
             _ => after,
         };
@@ -256,16 +524,10 @@ fn cpp_text(mut text: &[u8]) -> Option<Vec<u8>> {
         let Some((unit, after)) = escaped_unit(text) else {
             // After a shift the string can end here, then C++ reads its closing quote.
             let (&name, after) = after.split_first().unwrap_or((&b'"', &[]));
-            out.push(match name {
-                b'"' | b'\\' | b'/' => name,
-                b'b' => 0x08,
-                b'f' => 0x0c,
-                b'n' => b'\n',
-                b'r' => b'\r',
-                b't' => b'\t',
-                b'u' => return None,
-                _ => b'?',
-            });
+            if name == b'u' {
+                return None;
+            }
+            out.push(escaped_name(name).unwrap_or(b'?'));
             text = after;
             continue;
         };
