@@ -717,6 +717,36 @@ mod tests {
             &[(b"json_unscreenedjson_unscreened", &[b'a'; 4095])],
             false,
         ),
+        // Header value and content type.
+        (
+            Parser::HeaderValue,
+            &[b"form-data; name=\"a\"; filename=\"b.txt\""],
+            &[
+                (b"form-data", b""),
+                (b"name", b"a"),
+                (b"filename", b"b.txt"),
+                (b"", b""),
+            ],
+            false,
+        ),
+        (
+            Parser::HeaderValue,
+            &[b"a=\"b;c\""],
+            &[(b"a", b"b"), (b"c\"", b"")],
+            false,
+        ),
+        (
+            Parser::HeaderValue,
+            &[b"ab%zcd=1"],
+            &[(b"ab%zab%zcd", b"1")],
+            false,
+        ),
+        (
+            Parser::ContentType,
+            &[b"multipart/form-data; boundary=+%41b"],
+            &[(b"type", b"Multipart"), (b"boundary", b" Ab")],
+            false,
+        ),
         (Parser::Gzip, &[HELLO, HELLO], &[(b"gzip", b"hello")], false),
         // The checksum has a wrong last byte, because one is missing.
         (

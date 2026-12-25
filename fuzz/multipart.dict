@@ -1,0 +1,12 @@
+# Parts of a body with the boundary B that the fuzzer would need long to find.
+"--B\x0d\x0a"
+"\x0d\x0a--B\x0d\x0a"
+"\x0d\x0a--B--"
+"\x0d\x0a\x0d\x0a"
+"\x0d\x0a--"
+"Content-Disposition:"
+"content-disposition: form-data"
+"; name="
+"; name=\""
+"filename="
+"%41"

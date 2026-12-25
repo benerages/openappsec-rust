@@ -1,0 +1,11 @@
+# Parts of header values that the fuzzer would need long to find.
+"=\""
+"\";"
+"; "
+"%41"
+"%3b"
+"%4"
+"%%"
+"name="
+"boundary="
+"form-data"
