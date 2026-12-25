@@ -176,11 +176,11 @@ fn units(value: &[u8], endian: Endian) -> Vec<[u8; 2]> {
     units.skip(mark).collect()
 }
 
-/// What C++ makes of the units: it takes both bytes as signed numbers.
-fn with_signed_bytes(units: &[[u8; 2]]) -> Vec<u8> {
+/// The text of the units if `number` says which number a byte is.
+fn text_of(units: &[[u8; 2]], number: impl Fn(u8) -> i32) -> Vec<u8> {
     let mut out = Vec::new();
     for unit in units {
-        let [high, low] = unit.map(|byte| i32::from(byte.cast_signed()));
+        let [high, low] = unit.map(&number);
         let code = high.wrapping_mul(256).wrapping_add(low);
         let bits = code.cast_unsigned();
         let tail = (bits & 0x3F) | 0x80;
@@ -205,11 +205,15 @@ fn utf16() {
     };
     assert!(is_listed("utf16-high-byte"));
     let different = differences("utf16", ours);
+    // C++ takes both bytes of a unit as signed numbers, we take them as unsigned ones.
+    let signed = |byte: u8| i32::from(byte.cast_signed());
     for (case, value, cpp) in &different {
         let endian = Stats::of(value).utf16.unwrap();
         let units = units(value, endian);
         assert!(units.iter().flatten().any(|byte| *byte >= 0x80), "{case}");
-        assert_eq!(from_base64(cpp), with_signed_bytes(&units), "{case}");
+        assert_eq!(from_base64(cpp), text_of(&units, signed), "{case}");
+        let ours = from_base64(&ours(case, value));
+        assert_eq!(ours, text_of(&units, i32::from), "{case}");
     }
     assert_eq!(different.len(), 216);
 }
