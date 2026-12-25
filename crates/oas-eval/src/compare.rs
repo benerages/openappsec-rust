@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::request_rules;
 
 pub(crate) use args::Args;
+pub(crate) use rules::confluence::without_trailing_byte;
+pub(crate) use rules::json::without_open_end;
 
 /// So many differences without an explanation are kept, the others are only counted.
 const KEPT: usize = 20;

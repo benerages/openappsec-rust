@@ -475,15 +475,30 @@ mod tests {
         ("query-nul", 3059),
     ];
 
+    /// The same for the golden file `request_pieces`.
+    const KNOWN_IN_PIECES: [(&str, u64); 8] = [
+        ("confluence-trailing-byte", 1),
+        ("json-cut-end", 2),
+        ("empty-part", 5),
+        ("url-raw-byte", 8),
+        ("empty-part", 9),
+        ("long-value-parts", 13),
+        ("long-value-parts", 14),
+        ("long-value-parts", 15),
+    ];
+
     #[test]
     fn a_rule_explains_only_its_own_difference() {
-        assert_eq!(
-            KNOWN.map(|(id, _)| id).into_iter().collect::<BTreeSet<_>>(),
-            all_ids()
-        );
-        let cases: Vec<RequestCase> = read_lines("request.cases");
-        let answers: Vec<OracleRequest> = read_lines("request.oracle");
-        for (id, number) in KNOWN {
+        let ids = KNOWN.iter().chain(&KNOWN_IN_PIECES).map(|(id, _)| *id);
+        assert_eq!(ids.collect::<BTreeSet<_>>(), all_ids());
+        only_its_own("request", &KNOWN);
+        only_its_own("request_pieces", &KNOWN_IN_PIECES);
+    }
+
+    fn only_its_own(file: &str, known: &[(&str, u64)]) {
+        let cases: Vec<RequestCase> = read_lines(&format!("{file}.cases"));
+        let answers: Vec<OracleRequest> = read_lines(&format!("{file}.oracle"));
+        for (id, number) in known.iter().copied() {
             let at = usize::try_from(number).unwrap() - 1;
             let (case, cpp) = (&cases[at], &answers[at]);
             assert_eq!((case.id, cpp.id), (number, number));

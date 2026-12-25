@@ -18,11 +18,17 @@ Reason: A value from 65,537 bytes on is examined in parts of 65,536 bytes. The b
 
 Example: a value of 70,000 bytes gives a part with 65,536 and one with 4,464 bytes. C++ has parts of 16,384 to 65,536 bytes for the same bytes, or one part with all of them.
 
+Each part is tested for Base64 alone. In a JSON string of 65,536 commas and `YWJjZA==`, the second part gives `abcd`. C++ tests the whole string, which is no Base64.
+
+A shorter value is one part. A percent-encoded form value of 20,000 bytes with a key and a JSON document in Base64 gives all fields of the document. C++ decodes only its first part and has the second one as it is.
+
 ## empty-part
 
 Reason: An empty piece of input is not the end of a value. Only the end of the input is.
 
 Example: the pieces `a=1`, an empty one and `&b=2` give `a` = `1` and `b` = `2`.
+
+A value has one leaf for each part and none for its end. A file of 20,000 bytes in a multipart body gives one leaf. C++ can have one more leaf with an empty value for the end.
 
 ## value-not-lost
 

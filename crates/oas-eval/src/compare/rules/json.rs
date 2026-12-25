@@ -59,6 +59,11 @@ const MARK: u8 = b'x';
 /// Rewrites the input by the listed rules. `stopped` tells that C++ reported an error.
 fn rewrite(input: &[u8], stopped: bool, allowed: &Allowed) -> Rewritten {
     let mut out = Rewritten::with_capacity(input.len());
+    let cut = without_open_end(input).filter(|_| !stopped);
+    let input = match &cut {
+        Some(before) if out.uses(CUT_END, allowed) => before,
+        _ => input,
+    };
     if stopped && input.len() == 1 && out.uses(ONE_BYTE, allowed) {
         return out;
     }
@@ -68,11 +73,6 @@ fn rewrite(input: &[u8], stopped: bool, allowed: &Allowed) -> Rewritten {
         let place = names.next(token);
         if place == Place::BelowEmpty {
             out.uses(EMPTY_NAME, allowed);
-        }
-        if !stopped && has_no_end(token) && out.uses(CUT_END, allowed) {
-            // Only after a complete value the rest is then complete too.
-            out.input.push(b' ');
-            break;
         }
         let start = out.input.len();
         let control = token
@@ -118,13 +118,18 @@ pub(crate) fn next_token(rest: &[u8]) -> Option<(&[u8], &[u8])> {
     Some(rest.split_at_checked(len).unwrap_or((rest, &[])))
 }
 
-/// Whether the end of the input cuts a comment or a string.
-pub(crate) fn has_no_end(token: &[u8]) -> bool {
-    match token {
-        [b'"', ..] => string_text(token).is_none(),
+/// The input without the comment or the string that its end cuts. A space stands for it, because
+/// input of one byte has a rule of its own. The rest is complete only if this came after a complete
+/// value.
+pub(crate) fn without_open_end(input: &[u8]) -> Option<Vec<u8>> {
+    let last = tokens(input).last()?;
+    let is_open = match last {
+        [b'"', ..] => string_text(last).is_none(),
         [b'/', b'*', body @ ..] => !body.ends_with(b"*/"),
         _ => false,
-    }
+    };
+    let before = input.strip_suffix(last).filter(|_| is_open)?;
+    Some([before, b" "].concat())
 }
 
 /// What is between the quotes of a string. `None` for other tokens and without its end.

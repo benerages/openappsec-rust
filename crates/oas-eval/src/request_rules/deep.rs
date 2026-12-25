@@ -15,10 +15,12 @@ use std::collections::BTreeSet;
 use oas_decode::base64::{self, Finding};
 use oas_decode::{
     BinaryText, Budget, Confluence, ContentType, Context, Decoder, Delimited, Endian, FileTail,
-    Format, GraphQl, Gzip, Html, Json, LearnedTypes, Limits, Location, LongValues, Multipart,
-    Outcome, Pairs, PdfTail, Percent, Php, Place, Samples, ScreenedJson, SensorData, Sink, Skipped,
-    Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
+    Format, GraphQl, Gzip, Html, Json, LearnedTypes, LimitKind, Limits, Location, LongValues,
+    Multipart, Outcome, Pairs, PdfTail, Percent, Php, Place, Samples, ScreenedJson, SensorData,
+    Sink, Skipped, Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
 };
+
+use crate::compare::{without_open_end, without_trailing_byte};
 
 const DEPTH_LOST: &str = "depth-lost";
 const EMPTY_PART: &str = "empty-part";
@@ -39,6 +41,8 @@ pub(crate) const IDS: &[&str] = &[
 ];
 
 // Entries of decoders. Their differences show inside requests too.
+const CONFLUENCE_TRAILING_BYTE: &str = "confluence-trailing-byte";
+const JSON_CUT_END: &str = "json-cut-end";
 const JSON_EMPTY_NAME: &str = "json-empty-name";
 const PERCENT_CUT_ESCAPE: &str = "percent-cut-escape";
 const PERCENT_RAW_BYTE: &str = "percent-raw-byte";
@@ -49,7 +53,7 @@ const XML_AFTER_ERROR: &str = "xml-after-error";
 const XML_REFERENCE_KEPT: &str = "xml-reference-kept";
 
 /// All ids that a request can show.
-pub(super) const OF_VALUES: [&str; 15] = [
+pub(super) const OF_VALUES: [&str; 17] = [
     DEPTH_LOST,
     EMPTY_PART,
     LONG_NAME,
@@ -57,6 +61,8 @@ pub(super) const OF_VALUES: [&str; 15] = [
     NAME_RESTORED,
     NOSQL_PREFIX,
     VALUE_NOT_LOST,
+    CONFLUENCE_TRAILING_BYTE,
+    JSON_CUT_END,
     JSON_EMPTY_NAME,
     PERCENT_CUT_ESCAPE,
     PERCENT_RAW_BYTE,
@@ -76,6 +82,8 @@ const LEVELS: usize = 7;
 pub(super) const PART_BYTES: usize = 65_536;
 /// C++ examines a part as soon as it has so many bytes.
 pub(super) const CPP_PART_BYTES: usize = 16_384;
+/// No part of C++ is longer, unless it gets the value at once.
+const CPP_BUFFER_BYTES: usize = 65_536;
 /// C++ leaves out each piece of a name that would bring it to this length.
 const CPP_NAME_BYTES: usize = 65_536;
 /// So many bytes from escapes are one piece at most.
@@ -153,6 +161,32 @@ pub(super) struct About<'a> {
     pub(super) learned: &'a dyn LearnedTypes,
 }
 
+/// In which pieces C++ gets a value.
+#[derive(Clone, Copy)]
+enum Pieces<'a> {
+    /// Nothing here tells it. Then the value must be one that needs no decoding.
+    Unknown,
+    /// At once, whatever its length is.
+    One,
+    /// They end here.
+    Ends(&'a [usize]),
+}
+
+/// Whether the last of these pieces is so long that C++ examines it at once. The end of the value
+/// is then an empty piece of its own.
+fn has_empty_end(ends: &[usize]) -> bool {
+    let (last, before) = ends.split_last().unwrap_or((&0, &[]));
+    let start = before.last().copied().unwrap_or_default();
+    last.saturating_sub(start) >= CPP_PART_BYTES
+}
+
+/// Cuts at the ends of the pieces.
+fn cut<'a>(bytes: &'a [u8], ends: &[usize]) -> Vec<&'a [u8]> {
+    let starts = [0].into_iter().chain(ends.iter().copied());
+    let pieces = starts.zip(ends).map(|(start, end)| bytes.get(start..*end));
+    pieces.map(Option::unwrap_or_default).collect()
+}
+
 /// A value and where it stands.
 #[derive(Clone, Copy)]
 pub(super) struct Value<'a> {
@@ -166,8 +200,12 @@ pub(super) struct Value<'a> {
     in_binary: bool,
     split: Option<Split>,
     below_multipart: bool,
-    /// Where the pieces end in which C++ got it. Only the body has more than one.
-    ends: &'a [usize],
+    pieces: Pieces<'a>,
+    /// See [`has_empty_end`].
+    has_empty_end: bool,
+    /// The next piece, if this value is Base64 in the first piece of another one. The decoder gets
+    /// it as it is.
+    after: Option<&'a [u8]>,
 }
 
 impl<'a> Value<'a> {
@@ -181,14 +219,25 @@ impl<'a> Value<'a> {
             in_binary: false,
             split: None,
             below_multipart: false,
-            ends: &[],
+            pieces: Pieces::Unknown,
+            has_empty_end: false,
+            after: None,
         }
     }
 
     pub(super) fn body(bytes: &'a [u8], ends: &'a [usize]) -> Self {
         Self {
-            ends,
+            pieces: Pieces::Ends(ends),
+            has_empty_end: has_empty_end(ends),
             ..Self::new(Location::Body, None, bytes)
+        }
+    }
+
+    /// Where its pieces end, if this is known.
+    fn ends(&self) -> &'a [usize] {
+        match self.pieces {
+            Pieces::Ends(ends) => ends,
+            Pieces::Unknown | Pieces::One => &[],
         }
     }
 
@@ -202,7 +251,9 @@ impl<'a> Value<'a> {
             in_binary: self.in_binary,
             split: None,
             below_multipart: self.below_multipart,
-            ends: &[],
+            pieces: Pieces::Unknown,
+            has_empty_end: false,
+            after: None,
         }
     }
 }
@@ -226,7 +277,8 @@ pub(super) struct Walk<'a> {
 
 /// What a decoder reports.
 enum Item {
-    Field(Vec<u8>, Vec<u8>),
+    /// Name, value, and where the pieces end in which C++ gets the value. No end: it is not known.
+    Field(Vec<u8>, Vec<u8>, Vec<usize>),
     Skipped(Skipped),
     Entity(Vec<u8>),
 }
@@ -236,7 +288,8 @@ struct Items(Vec<Item>);
 
 impl Sink for Items {
     fn field(&mut self, path: &[u8], value: &[u8], _kind: ValueKind) {
-        self.0.push(Item::Field(path.to_vec(), value.to_vec()));
+        self.0
+            .push(Item::Field(path.to_vec(), value.to_vec(), Vec::new()));
     }
 
     fn skipped(&mut self, what: Skipped, _bytes: u64) {
@@ -355,12 +408,12 @@ impl<'a> Walk<'a> {
     ) -> Vec<(Vec<u8>, Vec<u8>)> {
         let options = (separator, percent, false);
         let decoded = match self.rules {
-            Some(rules) => Some(pairs_of_cpp(text, options, &[], rules)),
+            Some(rules) => Some(pairs_of_cpp(text, options, (&[], false), rules)),
             None => run(UrlEncoded::with_decoding(separator, percent, false), text),
         };
         let items = decoded.map(|decoded| decoded.items).unwrap_or_default();
         let pairs = items.into_iter().filter_map(|item| match item {
-            Item::Field(name, value) => Some((name, value)),
+            Item::Field(name, value, _) => Some((name, value)),
             Item::Skipped(_) | Item::Entity(_) => None,
         });
         pairs.collect()
@@ -465,24 +518,44 @@ impl<'a> Walk<'a> {
             bytes = own;
         }
         let is_path = depth == 1 && location == Location::Url && bytes.starts_with(b"/");
+        let mut value = value;
         let mut file = None;
-        let text_of_base64;
+        let (text_of_base64, end_of_text);
         let mut is_decoded = false;
-        // The first and the last part of a long value are tested alone. This follows only values
-        // that have no Base64 there.
-        let is_long = bytes.len() > PART_BYTES;
-        let stays = |part: &[u8]| {
-            let test = base64::test(part, is_path.into(), &mut budget());
-            test.is_ok_and(|test| match test.finding {
-                Finding::AsIs => true,
-                Finding::Single { .. } => false,
-                Finding::KeyValue { value, .. } | Finding::Dual { value, .. } => value.is_empty(),
+        let is_cpp = self.rules.is_some();
+        let is_long = bytes.len() > PART_BYTES && !(is_cpp && matches!(value.pieces, Pieces::One));
+        // Rust tests each part of a long value, and C++ each of its pieces.
+        let is_kept = |parts: &[&[u8]]| {
+            let last = parts.len().saturating_sub(1);
+            parts.iter().enumerate().all(|(at, part)| {
+                let is_middle = at > 0 && at < last && value.level == 1 && value.key_depth == 1;
+                is_middle || is_as_is(part, is_path)
             })
         };
-        self.gave_up |= is_long && !bytes.chunks(PART_BYTES).all(stays);
-        if let Ok(test) = base64::test(bytes, is_path.into(), &mut budget())
-            && !is_long
-        {
+        let mut is_tested = !is_long;
+        match value.pieces {
+            Pieces::Ends(ends @ [_, _, ..]) if is_cpp => {
+                let pieces = cut(bytes, ends);
+                let is_kept = is_kept(&pieces);
+                let is_same = is_kept && (is_long || is_as_is(bytes, is_path));
+                if !is_same && self.uses(LONG_VALUE_PARTS) {
+                    if !is_kept {
+                        return self.first_piece(value, &pieces);
+                    }
+                    is_tested = false;
+                }
+            }
+            _ if is_long => {
+                let parts: Vec<_> = bytes.chunks(PART_BYTES).collect();
+                if !is_kept(&parts) {
+                    self.parts(value, own, &parts);
+                    return Some(());
+                }
+            }
+            _ => {}
+        }
+        if is_tested && let Ok(test) = base64::test(bytes, is_path.into(), &mut budget()) {
+            self.gave_up |= value.after.is_some() && !matches!(test.finding, Finding::AsIs);
             file = test.file;
             let slash: &[u8] = if is_path { b"/" } else { b"" };
             match test.finding {
@@ -490,6 +563,10 @@ impl<'a> Walk<'a> {
                     text_of_base64 = [slash, &text].concat();
                     bytes = &text_of_base64;
                     is_decoded = true;
+                    if let Pieces::Ends(_) = value.pieces {
+                        end_of_text = [bytes.len()];
+                        value.pieces = Pieces::Ends(&end_of_text);
+                    }
                     self.names.push(BASE64.into());
                 }
                 Finding::KeyValue { key, value: text } if !text.is_empty() => {
@@ -509,6 +586,73 @@ impl<'a> Walk<'a> {
         is_closed
     }
 
+    /// Examines a long value of Rust of which a part is Base64, the first one not. Each part is
+    /// examined alone.
+    fn parts(&mut self, value: Value<'_>, own: &[u8], parts: &[&[u8]]) {
+        // This follows only what a field of a document can be.
+        self.gave_up |= self.rules.is_some() || value.level == 1;
+        for (at, part) in parts.iter().enumerate() {
+            let Ok(test) = test(part, false) else {
+                self.gave_up = true;
+                return;
+            };
+            let first = stats(part);
+            let name = self.name();
+            let place = place(value, own, &name, value.level, true);
+            let context = self.context(value.location);
+            let choice = select(part, &first, &place, &context, &mut budget());
+            self.gave_up |= at == 0 && !matches!(choice, Ok(None));
+            let text = match test.finding {
+                Finding::Single { value: text } if at > 0 => Some(text),
+                Finding::KeyValue { key, value: text } if !text.is_empty() => {
+                    self.gave_up |= at == 0;
+                    self.value(value.inner(key, &text));
+                    continue;
+                }
+                Finding::Dual { value: text, .. } if !text.is_empty() => {
+                    self.value(value.inner(BASE64, &text));
+                    None
+                }
+                Finding::Single { .. } => {
+                    self.gave_up = true;
+                    return;
+                }
+                _ => None,
+            };
+            let bytes = text.as_deref().unwrap_or(part);
+            let stats = stats(bytes);
+            self.gave_up |= stats.utf16.is_some();
+            self.names.extend(text.is_some().then(|| BASE64.to_vec()));
+            let _ = self.itself(value, bytes, &stats, bytes);
+            if text.is_some() {
+                self.names.pop();
+            }
+        }
+    }
+
+    /// C++ got a value in two pieces, and only the first one is Base64 with a key. So the decoder of
+    /// the text in it gets the second piece as it is, and this piece is examined as well.
+    fn first_piece(&mut self, value: Value<'_>, pieces: &[&[u8]]) -> Option<()> {
+        let test = pieces.first().map(|first| test(first, false));
+        let (
+            [_, second],
+            Some(Ok(base64::Test {
+                finding: Finding::KeyValue { key, value: text },
+                ..
+            })),
+        ) = (pieces, test)
+        else {
+            self.gave_up = true;
+            return Some(());
+        };
+        self.gave_up |= text.is_empty() || !is_as_is(second, false) || value.has_empty_end;
+        self.value(Value {
+            after: Some(second),
+            ..value.inner(key, &text)
+        });
+        self.itself(value, second, &stats(second), second)
+    }
+
     /// Steps 5 to 13.
     fn divide(
         &mut self,
@@ -521,8 +665,10 @@ impl<'a> Walk<'a> {
     ) -> Option<()> {
         let location = value.location;
         // The first part of a long value decides.
-        let first = bytes.get(..PART_BYTES).unwrap_or(bytes);
-        let is_long = bytes.len() > PART_BYTES;
+        let is_one = self.rules.is_some() && matches!(value.pieces, Pieces::One);
+        let is_long = bytes.len() > PART_BYTES && !is_one;
+        let first = bytes.get(..PART_BYTES).filter(|_| is_long);
+        let first = first.unwrap_or(bytes);
         let stats = stats(first);
         let mut text = match stats.utf16 {
             Some(endian) if !is_long => self.utf16(bytes, endian),
@@ -534,24 +680,10 @@ impl<'a> Walk<'a> {
         };
         let name = self.name();
         let place = Place {
-            depth: u8::try_from(depth).unwrap_or(u8::MAX),
-            key_depth: value.key_depth,
-            key: own,
-            name: &name,
-            whole: !is_long,
-            below_multipart: value.below_multipart,
-            in_binary: value.in_binary,
             file,
+            ..place(value, own, &name, depth, is_long)
         };
-        let context = Context {
-            // C++ reads it from the list of names too.
-            location: self.first_location().unwrap_or(location),
-            content_type: self.about.content_type,
-            boundary: self.about.boundary,
-            samples: self.about.samples,
-            learned: self.about.learned,
-            long_values: LongValues::Parts,
-        };
+        let context = self.context(location);
         let choose = |bytes: &[u8], context: &Context<'_>| {
             let choice = select(bytes, &stats, &place, context, &mut budget());
             choice.ok().flatten()
@@ -586,12 +718,24 @@ impl<'a> Walk<'a> {
 
         let mut start = 0;
         if let Some(choice) = choice {
-            let of_decoder = text.get(choice.offset..).unwrap_or_default();
+            let text_with_next;
+            let mut of_decoder = text.get(choice.offset..).unwrap_or_default();
+            let end = of_decoder.len();
+            if let Some(after) = value.after {
+                text_with_next = [of_decoder, after].concat();
+                of_decoder = &text_with_next;
+            }
             let Some(decoded) = self.decode(value, choice.format, of_decoder) else {
                 self.gave_up = true;
                 return Some(());
             };
             self.items(value, choice.format, decoded.items);
+            if value.after.is_some() {
+                // The error must be in the next piece, or C++ examines other texts.
+                let is_after = decoded.stopped_at.is_none_or(|at| at >= end);
+                self.gave_up |= has_operator || !decoded.has_error || !is_after;
+                return Some(());
+            }
             if !decoded.has_error {
                 return Some(());
             }
@@ -610,9 +754,9 @@ impl<'a> Walk<'a> {
                 && stats.amp
                 && stats.two_equal
                 && !detect::has_bare_utf8(first);
-            if value.ends.len() > 1 && self.uses(VALUE_NOT_LOST) {
+            if value.ends().len() > 1 && self.uses(VALUE_NOT_LOST) {
                 // C++ has forgotten the pieces before the one with the error.
-                start = piece_with(value.ends, decoded.stopped_at);
+                start = piece_with(value.ends(), decoded.stopped_at);
                 if choice.format == Format::Multipart {
                     self.open_part(value, &text, start);
                 }
@@ -635,7 +779,27 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.itself(value, bytes, &stats, text.get(start..).unwrap_or_default())
+        self.gave_up |= value.after.is_some();
+        self.itself(value, bytes, &stats, text.get(start..).unwrap_or_default())?;
+        if value.has_empty_end && !own.is_empty() && self.uses(EMPTY_PART) {
+            // The end has the name without what the text before it adds.
+            let of_text = is_decoded.then(|| self.names.pop()).flatten();
+            self.leaf(value, b"");
+            self.names.extend(of_text);
+        }
+        Some(())
+    }
+
+    fn context(&self, location: Location) -> Context<'a> {
+        Context {
+            // C++ reads it from the list of names too.
+            location: self.first_location().unwrap_or(location),
+            content_type: self.about.content_type,
+            boundary: self.about.boundary,
+            samples: self.about.samples,
+            learned: self.about.learned,
+            long_values: LongValues::Parts,
+        }
     }
 
     /// Steps 11 to 13.
@@ -699,7 +863,13 @@ impl<'a> Walk<'a> {
     fn items(&mut self, value: Value<'_>, format: Format, items: Vec<Item>) {
         for item in items {
             match item {
-                Item::Field(own, bytes) => self.value(Value {
+                Item::Field(own, bytes, ends) => self.value(Value {
+                    pieces: match format {
+                        Format::Json => Pieces::One,
+                        _ if ends.is_empty() => Pieces::Unknown,
+                        _ => Pieces::Ends(&ends),
+                    },
+                    has_empty_end: has_empty_end(&ends),
                     in_binary: value.in_binary || format == Format::Binary,
                     below_multipart: value.below_multipart
                         || (value.level == 1 && format == Format::Multipart),
@@ -746,11 +916,44 @@ impl<'a> Walk<'a> {
             } => Some(pairs_of_cpp(
                 text,
                 (separator, percent, plus),
-                value.ends,
+                (value.ends(), value.has_empty_end),
                 rules,
             )),
-            Format::Percent => Some(percent_of_cpp(text, rules)),
-            Format::Json => json_of_cpp(text, self.name().is_empty(), rules),
+            Format::Percent => Some(percent_of_cpp(
+                text,
+                (value.ends(), value.has_empty_end),
+                rules,
+            )),
+            Format::Json => {
+                let mut decoded = json_of_cpp(text, self.name().is_empty(), rules)?;
+                if decoded.has_error
+                    && let Some(before) = without_open_end(text)
+                    && !decode(format, &before, None)?.has_error
+                    && rules.uses(JSON_CUT_END)
+                {
+                    decoded.has_error = false;
+                }
+                Some(decoded)
+            }
+            Format::Confluence => {
+                let mut decoded = decode(format, text, None)?;
+                if without_trailing_byte(text).is_some() && rules.uses(CONFLUENCE_TRAILING_BYTE) {
+                    decoded.has_error = false;
+                }
+                Some(decoded)
+            }
+            Format::Multipart if value.ends().len() < 2 => {
+                let mut decoded = decode(format, text, boundary)?;
+                for item in &mut decoded.items {
+                    // C++ divides the data at each CR.
+                    if let Item::Field(_, data, ends) = item
+                        && !data.contains(&b'\r')
+                    {
+                        ends.push(data.len());
+                    }
+                }
+                Some(decoded)
+            }
             Format::Xml => xml_of_cpp(text, rules),
             _ => decode(format, text, boundary),
         }
@@ -770,7 +973,7 @@ impl<'a> Walk<'a> {
         let data = after(before, b"\r\n\r\n").unwrap_or_default();
         let name = after(before, b"name=\"").unwrap_or_default();
         let name = name.split(|byte| *byte == b'"').next().unwrap_or_default();
-        self.gave_up |= value.ends.len() != 2;
+        self.gave_up |= value.ends().len() != 2;
         if data.len() >= CPP_PART_BYTES {
             self.names.push(name.to_vec());
             self.leaf(value, &data);
@@ -784,6 +987,38 @@ impl<'a> Walk<'a> {
             return utf16_of_cpp(bytes, endian);
         }
         detect::utf16_to_utf8(bytes, endian, &mut budget()).unwrap_or_default()
+    }
+}
+
+fn test(part: &[u8], is_path: bool) -> Result<base64::Test<'_>, LimitKind> {
+    base64::test(part, is_path.into(), &mut budget())
+}
+
+/// Whether the test for Base64 leaves the text as it is.
+fn is_as_is(part: &[u8], is_path: bool) -> bool {
+    test(part, is_path).is_ok_and(|test| match test.finding {
+        Finding::AsIs => true,
+        Finding::Single { .. } => false,
+        Finding::KeyValue { value, .. } | Finding::Dual { value, .. } => value.is_empty(),
+    })
+}
+
+fn place<'a>(
+    value: Value<'_>,
+    key: &'a [u8],
+    name: &'a [u8],
+    depth: usize,
+    is_long: bool,
+) -> Place<'a> {
+    Place {
+        depth: u8::try_from(depth).unwrap_or(u8::MAX),
+        key_depth: value.key_depth,
+        key,
+        name,
+        whole: !is_long,
+        below_multipart: value.below_multipart,
+        in_binary: value.in_binary,
+        file: None,
     }
 }
 
@@ -843,15 +1078,19 @@ fn utf16_of_cpp(bytes: &[u8], endian: Endian) -> Vec<u8> {
 /// A text as C++ collects it. It writes a piece at its end, so it loses the last one if it stops.
 /// A piece is a run of plain bytes or of escapes.
 #[derive(Default)]
-struct Pieces {
+struct Collected {
     /// Without the pieces that are too long for a name.
     kept: Vec<u8>,
     all: Vec<u8>,
     piece: Vec<u8>,
     is_escaped: bool,
+    /// Where the parts end that are long enough to be examined at once.
+    ends: Vec<usize>,
+    /// So many bytes wait for more.
+    waiting: usize,
 }
 
-impl Pieces {
+impl Collected {
     fn push(&mut self, byte: u8, is_escaped: bool) {
         if self.is_escaped != is_escaped {
             self.end();
@@ -867,7 +1106,33 @@ impl Pieces {
         if self.kept.len().saturating_add(self.piece.len()) < CPP_NAME_BYTES {
             self.kept.extend_from_slice(&self.piece);
         }
+        let mut end = self.all.len();
+        let mut left = self.piece.len();
+        while left > 0 {
+            let fits = left.min(CPP_BUFFER_BYTES.saturating_sub(self.waiting));
+            left = left.saturating_sub(fits);
+            end = end.saturating_add(fits);
+            self.waiting = self.waiting.saturating_add(fits);
+            if self.waiting >= CPP_PART_BYTES {
+                self.ends.push(end);
+                self.waiting = 0;
+            }
+        }
         self.all.append(&mut self.piece);
+    }
+
+    /// The value and the ends of its parts.
+    fn value(mut self) -> (Vec<u8>, Vec<usize>) {
+        if self.waiting > 0 {
+            self.ends.push(self.all.len());
+        }
+        (self.all, self.ends)
+    }
+
+    /// What C++ has examined if the end never comes.
+    fn without_end(self) -> Option<(Vec<u8>, Vec<usize>)> {
+        let all = self.all.get(..*self.ends.last()?)?;
+        Some((all.to_vec(), Vec::new()))
     }
 
     fn end_plain(&mut self) {
@@ -904,25 +1169,31 @@ fn has_raw(rest: &[u8], is_raw: impl Fn(u8) -> bool) -> bool {
     }
 }
 
+/// Whether C++ stops in a piece that is not the last one. Then it never ends the open field.
+fn is_left_open(stopped_at: Option<usize>, ends: &[usize], has_empty_end: bool) -> bool {
+    let (_, before_last) = ends.split_last().unwrap_or((&0, &[]));
+    let is_before = |at| has_empty_end || before_last.last().is_some_and(|start| at < *start);
+    stopped_at.is_some_and(is_before)
+}
+
 /// Entries `url-raw-byte`, `url-cut-escape` and `long-name`.
 fn pairs_of_cpp(
     text: &[u8],
     (separator, percent, plus): (u8, bool, bool),
-    ends: &[usize],
+    (ends, has_empty_end): (&[usize], bool),
     rules: &Rules,
 ) -> Decoded {
     let is_raw = |byte: u8| !(b' '..=b'~').contains(&byte);
     let mut items = Vec::new();
-    let (mut name, mut value) = (Pieces::default(), Pieces::default());
-    let pair = |name: &mut Pieces, value: &mut Pieces| {
-        let (name, value) = (std::mem::take(name), std::mem::take(value));
+    let (mut name, mut value) = (Collected::default(), Collected::default());
+    let named = |name: &mut Collected| {
+        let name = std::mem::take(name);
         let is_shorter = name.kept.len() < name.all.len();
-        let name = if is_shorter && rules.uses(LONG_NAME) {
+        if is_shorter && rules.uses(LONG_NAME) {
             name.kept
         } else {
             name.all
-        };
-        Item::Field(name, value.all)
+        }
     };
     let (mut is_in_value, mut is_open) = (false, false);
     let mut stopped_at = None;
@@ -954,7 +1225,8 @@ fn pairs_of_cpp(
             length = 3;
         } else if *byte == separator {
             part.end();
-            items.push(pair(&mut name, &mut value));
+            let (value, ends) = std::mem::take(&mut value).value();
+            items.push(Item::Field(named(&mut name), value, ends));
             (is_in_value, is_open) = (false, false);
         } else if *byte == b'=' && !is_in_value {
             part.end();
@@ -970,8 +1242,13 @@ fn pairs_of_cpp(
         name.end();
         value.end();
     }
-    if is_open {
-        items.push(pair(&mut name, &mut value));
+    let last = if is_left_open(stopped_at, ends, has_empty_end) {
+        value.without_end()
+    } else {
+        is_open.then(|| value.value())
+    };
+    if let Some((value, ends)) = last {
+        items.push(Item::Field(named(&mut name), value, ends));
     }
     Decoded {
         items,
@@ -981,13 +1258,13 @@ fn pairs_of_cpp(
 }
 
 /// Entries `percent-raw-byte` and `percent-cut-escape`.
-fn percent_of_cpp(text: &[u8], rules: &Rules) -> Decoded {
+fn percent_of_cpp(text: &[u8], (ends, has_empty_end): (&[usize], bool), rules: &Rules) -> Decoded {
     let is_raw = |byte: u8| !(b' '..0x80).contains(&byte);
-    let mut out = Pieces::default();
+    let mut out = Collected::default();
     let mut stopped_at = None;
     let mut at = 0_usize;
     while let Some(rest @ [byte, ..]) = text.get(at..) {
-        if *byte == b'%' {
+        if *byte == b'%' || ends.contains(&at) {
             out.end_plain();
         }
         if (is_raw(*byte) || has_raw(rest, is_raw)) && rules.uses(PERCENT_RAW_BYTE) {
@@ -1004,8 +1281,14 @@ fn percent_of_cpp(text: &[u8], rules: &Rules) -> Decoded {
     if at >= text.len() {
         out.end();
     }
+    let text_of_all = if is_left_open(stopped_at, ends, has_empty_end) {
+        out.without_end()
+    } else {
+        Some(out.value())
+    };
+    let field = text_of_all.map(|(value, ends)| Item::Field(Vec::new(), value, ends));
     Decoded {
-        items: vec![Item::Field(Vec::new(), out.all)],
+        items: field.into_iter().collect(),
         has_error: text.iter().any(|byte| is_raw(*byte)),
         stopped_at,
     }
@@ -1058,7 +1341,7 @@ fn json_of_cpp(text: &[u8], is_outermost: bool, rules: &Rules) -> Option<Decoded
         return Some(decoded);
     }
     for (item, marked) in decoded.items.iter_mut().zip(with_mark.items) {
-        if let (Item::Field(name, _), Item::Field(marked, _)) = (item, marked)
+        if let (Item::Field(name, ..), Item::Field(marked, ..)) = (item, marked)
             && let Some(below) = marked.strip_prefix(MARK)
             && below.starts_with(b".")
             && is_outermost
