@@ -1,0 +1,929 @@
+//! Whole requests: order, the best finding, exceptions, events and limits.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use flate2::read::GzDecoder;
+use oas_decode::{FileType, Leaf, LimitKind, Limits, Location, SampleType, Skipped, TypeSet};
+use oas_engine::{
+    Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
+    NoExceptions, NoTrace, NothingLearned, Pool, Reason, Report, RequestHead, Scan, ScanEvent,
+    ScanOf, SkipReason, Switches, Trace, inspect,
+};
+
+const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR0123456789012345678901234567890123456789\
+                     0123456789012345678901234567890123456789IEND\xaeB`\x82";
+
+static MODEL: LazyLock<Model> = LazyLock::new(|| {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
+    let mut data = Vec::new();
+    let mut file = GzDecoder::new(File::open(path).unwrap());
+    file.read_to_end(&mut data).unwrap();
+    Model::load(&data).unwrap()
+});
+
+fn engine<'a>() -> Engine<'a> {
+    Engine {
+        model: &MODEL,
+        learned: &NothingLearned,
+        exceptions: &NoExceptions,
+        limits: Limits::default(),
+        switches: Switches::CPP,
+        any_score: false,
+    }
+}
+
+/// Everything that a trace is told.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Seen(Vec<Value>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Value {
+    location: Location,
+    name: Vec<u8>,
+    value: Vec<u8>,
+    rescan: bool,
+    skipped: Option<SkipReason>,
+    content: Option<Skipped>,
+    scans: Vec<(ScanOf, Vec<u8>, bool)>,
+    scored: Vec<(FieldScore, Option<bool>)>,
+}
+
+impl Trace for Seen {
+    fn value(&mut self, leaf: &Leaf<'_>, rescan: bool) {
+        self.0.push(Value {
+            location: leaf.location,
+            name: leaf.name.to_vec(),
+            value: leaf.value.to_vec(),
+            rescan,
+            skipped: None,
+            content: None,
+            scans: Vec::new(),
+            scored: Vec::new(),
+        });
+    }
+
+    fn content(&mut self, location: Location, name: &[u8], what: Skipped, rescan: bool) {
+        self.0.push(Value {
+            location,
+            name: name.to_vec(),
+            value: Vec::new(),
+            rescan,
+            skipped: None,
+            content: Some(what),
+            scans: Vec::new(),
+            scored: Vec::new(),
+        });
+    }
+
+    fn skipped(&mut self, why: SkipReason) {
+        self.0.last_mut().unwrap().skipped = Some(why);
+    }
+
+    fn scan(&mut self, of: ScanOf, input: &[u8], result: &Scan) {
+        let scan = (of, input.to_vec(), result.findings.is_some());
+        self.0.last_mut().unwrap().scans.push(scan);
+    }
+
+    fn scored(&mut self, score: &FieldScore, accepted: Option<bool>) {
+        let scored = (score.clone(), accepted);
+        self.0.last_mut().unwrap().scored.push(scored);
+    }
+}
+
+type Header<'a> = (&'a [u8], &'a [u8]);
+
+fn head<'a>(uri: &'a [u8], headers: &'a [Header<'a>]) -> RequestHead<'a> {
+    RequestHead {
+        method: b"POST",
+        uri,
+        headers,
+    }
+}
+
+fn trace(engine: &Engine<'_>, head: &RequestHead<'_>, parts: &[&[u8]]) -> (Vec<Value>, Report) {
+    let mut seen = Seen::default();
+    let mut inspection = Inspection::head(engine, head, &mut seen);
+    for part in parts {
+        inspection.body(part);
+    }
+    let report = inspection.finish();
+    (seen.0, report)
+}
+
+/// Without headers and with nothing learned.
+fn run(uri: &[u8], body: &[u8]) -> (Vec<Value>, Report) {
+    trace(&engine(), &head(uri, &[]), &[body])
+}
+
+fn best(uri: &[u8], body: &[u8]) -> Finding {
+    run(uri, body).1.best.unwrap()
+}
+
+/// Location, name and value of each value.
+fn rows(values: &[Value]) -> Vec<(&str, String, String)> {
+    let text = |bytes: &[u8]| bytes.escape_ascii().to_string();
+    let values = values.iter();
+    values
+        .map(|value| (value.location.name(), text(&value.name), text(&value.value)))
+        .collect()
+}
+
+fn row<'a>(location: &'a str, name: &str, value: &str) -> (&'a str, String, String) {
+    (location, name.to_owned(), value.to_owned())
+}
+
+fn words(words: &[&str]) -> Vec<Vec<u8>> {
+    words.iter().map(|word| word.as_bytes().to_vec()).collect()
+}
+
+fn types(finding: &Finding) -> Vec<&str> {
+    finding.attack_types.iter().map(String::as_str).collect()
+}
+
+// Order and pieces.
+
+#[test]
+fn values_come_in_the_order_of_the_text() {
+    let headers: [Header<'_>; 4] = [
+        (b"X-B", b"8"),
+        (b"Referer", b"http://a.example/r?s=7"),
+        (b"X<a", b"9"),
+        (b"Cookie", b"k=5; l=6"),
+    ];
+    let (values, report) = trace(
+        &engine(),
+        &head(b"/a?p=1&q=u%3D2%26v%3D3&f[$ne]=4", &headers),
+        &[b"{\"x\":10,\"y\":\"m=11&n=12\"}"],
+    );
+    let expected = [
+        row("url", "", "/a"),
+        row("url_param", "p", "1"),
+        row("url_param", "q.u", "2"),
+        row("url_param", "q.v", "3"),
+        row("url_param", "f[$ne]", "f[$ne]=4"),
+        row("cookie", "k", "5"),
+        row("cookie", "l", "6"),
+        row("referer", "", "http://a.example/r"),
+        row("referer_param", "s", "7"),
+        row("header", "x-b", "8"),
+        row("header", "x<a", "x<a"),
+        row("header", "x<a", "9"),
+        row("body", "x", "10"),
+        row("body", "y.m", "11"),
+        row("body", "y.n", "12"),
+    ];
+    assert_eq!(rows(&values), expected);
+    // The name is scanned before the value.
+    let kinds: Vec<_> = values[4].scans.iter().map(|(of, ..)| *of).collect();
+    assert_eq!(kinds, [ScanOf::Name, ScanOf::Value]);
+    // The events have the same order.
+    let keys = report.events.iter().filter_map(|event| match event {
+        ScanEvent::ParamHit { key } => Some(key.escape_ascii().to_string()),
+        _ => None,
+    });
+    let expected = [
+        "url#/a",
+        "url_param#p",
+        "url_param#q.u",
+        "url_param#q.v",
+        "url_param#f[$ne]",
+        "cookie#k",
+        "cookie#l",
+        "url#a.example/r",
+        "url_param#s",
+        "header#x-b",
+        "header#x<a",
+        "header#x<a",
+        "body#x",
+        "body#y.m",
+        "body#y.n",
+    ];
+    assert_eq!(keys.collect::<Vec<_>>(), expected);
+}
+
+/// Numbers with a fixed start.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from(self.0 >> 33).unwrap() % n
+    }
+}
+
+#[test]
+fn every_cut_of_the_body_gives_the_same_report() {
+    let bodies: [&[u8]; 9] = [
+        b"{\"a\":\"<script>\",\"b\":[1,\"x=1&y=select\"],\"c\":{\"d\":\"a;b;c\"}}",
+        b"a=1&b=%3Cscript%3E&c=aGVsbG8gd29ybGQ%3D",
+        b"<!DOCTYPE a [<!ENTITY b SYSTEM \"file:///c\">]><a k='1'>&b;</a>",
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n<script>\r\n--B--\r\n",
+        b"a=1&b=2&c=1 union select",
+        PNG,
+        b"\x03\x01j\0<script> ; ls a",
+        b"x-chkp-csrf-token=a%3Bb&c=1",
+        b"",
+    ];
+    let content = b"multipart/form-data; boundary=B";
+    let uri = b"/a?b=<b";
+    let headers: [Header<'_>; 1] = [(b"content-type", content)];
+    let head = head(uri, &headers);
+    let mut random = Random(23);
+    let mut incomplete = 0;
+    for round in 0..900 {
+        let body = bodies[round % bodies.len()];
+        let mut engine = engine();
+        engine.any_score = round % 2 == 0;
+        if round % 3 > 0 {
+            engine.limits = Limits {
+                body_bytes: random.below(200) as u64,
+                depth: random.below(4) as u16,
+                fields: random.below(12) as u32,
+                layers: random.below(5) as u8,
+                output_bytes: random.below(300) as u64,
+                ratio: 1 + random.below(3) as u32,
+                work_bytes: random.below(9000) as u64,
+            };
+        }
+        let whole = trace(&engine, &head, &[body]);
+        incomplete += usize::from(!whole.1.is_complete());
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut rest = body;
+        while !rest.is_empty() {
+            let (part, after) = rest.split_at(random.below(rest.len().min(20) + 1));
+            parts.push(part);
+            rest = after;
+        }
+        parts.push(b"");
+        assert_eq!(trace(&engine, &head, &parts), whole, "{round} {parts:?}");
+    }
+    assert!((200..600).contains(&incomplete), "{incomplete}");
+}
+
+#[test]
+fn a_trace_does_not_change_the_report() {
+    let headers: [Header<'_>; 2] = [(b"cookie", b"_ga=1; b=<b"), (b"x-a", b"1")];
+    let head = head(b"/<script>/b?a=select", &headers);
+    let body = b"{\"a\":\"<script>\"}";
+    let (values, report) = trace(&engine(), &head, &[body]);
+    assert!(!values.is_empty());
+    assert_eq!(inspect(&engine(), &head, body), report);
+    let mut none = NoTrace;
+    let engine = engine();
+    let mut inspection = Inspection::head(&engine, &head, &mut none);
+    assert_eq!(inspection.best(), report.best_after_head.as_ref());
+    assert_eq!(inspection.gaps(), []);
+    inspection.body(body);
+    assert_eq!(inspection.finish(), report);
+}
+
+#[test]
+fn an_empty_request_is_complete_and_clean() {
+    let empty = Report {
+        best_after_head: None,
+        best: None,
+        events: Vec::new(),
+        gaps: Vec::new(),
+    };
+    assert_eq!(run(b"", b""), (Vec::new(), empty));
+    // Also if there is no body at all.
+    let (values, report) = trace(&engine(), &head(b"/", &[]), &[]);
+    assert_eq!(rows(&values), [row("url", "", "/")]);
+    assert!(report.is_complete() && report.best.is_none());
+}
+
+#[test]
+fn a_name_with_nul_or_only_dots_is_kept_whole() {
+    let (values, _) = run(
+        b"/?a%00b=1&...=2&.=3",
+        b"{\"a\\u0000b\":1,\"..\":{\".\":2}}",
+    );
+    let expected = [
+        row("url", "", "/"),
+        row("url_param", "a\\x00b", "1"),
+        row("url_param", "...", "2"),
+        row("url_param", ".", "3"),
+        row("body", "a\\x00b", "1"),
+        row("body", "....", "2"),
+    ];
+    assert_eq!(rows(&values), expected);
+}
+
+/// Entry `query-nul`.
+#[test]
+fn a_rest_that_begins_with_a_nul_byte_is_examined() {
+    let (values, _) = run(b"/a?\0b=<script>", b"");
+    let expected = [row("url", "", "/a"), row("url_param", "\\x00b", "<script>")];
+    assert_eq!(rows(&values), expected);
+}
+
+#[test]
+fn plus_stays_in_the_uri_and_escapes_are_decoded() {
+    let (values, _) = run(b"/a?b=a+b&c=%41", b"");
+    assert_eq!(
+        rows(&values)[1..],
+        [row("url_param", "b", "a+b"), row("url_param", "c", "A")]
+    );
+    // With a wrong escape nothing is decoded here, but later in the value alone.
+    let (values, _) = run(b"/a?b=%zz&c=%41", b"");
+    assert_eq!(
+        rows(&values)[1..],
+        [row("url_param", "b", "%zz"), row("url_param", "c", "A")]
+    );
+}
+
+#[test]
+fn a_name_is_scanned_under_three_conditions() {
+    let scanned = |uri: &[u8], at: usize| {
+        let (values, _) = run(uri, b"");
+        let scans = values[at].scans.iter();
+        let names = scans.filter(|(of, ..)| *of == ScanOf::Name);
+        let names = names.map(|(_, input, _)| input.escape_ascii().to_string());
+        names.collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(scanned(b"/?a=1", 1), none);
+    assert_eq!(scanned(b"/?Page=1", 1), ["Page"]);
+    assert_eq!(scanned(b"/?a%20b=1", 1), ["a b"]);
+    // The key of the leaf, not its full name.
+    assert_eq!(scanned(b"/?q=aGVsbG8gd29ybGQ%3d", 1), none);
+    assert_eq!(scanned(b"/?Q=aGVsbG8gd29ybGQ%3d", 1), ["Q"]);
+    // Deeper values.
+    assert_eq!(scanned(b"/?A={%22b%22:%22cde%22}", 1), none);
+}
+
+// The best finding.
+
+#[test]
+fn of_two_equal_scores_the_first_is_best() {
+    let (values, report) = run(b"/?a=<script>&b=<script>", b"c=<script>&d=%3Cscript%3E");
+    assert_eq!(report.best_after_head.unwrap().name, b"a");
+    assert_eq!(report.best.unwrap().name, b"a");
+    let accepted = values.iter().flat_map(|value| &value.scored);
+    let accepted: Vec<_> = accepted.map(|(_, accepted)| *accepted).collect();
+    assert_eq!(
+        accepted,
+        [Some(true), Some(false), Some(false), Some(false)]
+    );
+}
+
+#[test]
+fn a_higher_score_takes_the_place_of_the_best() {
+    let (_, report) = run(b"/?a=<b", b"c=1&d=%3Cscript%3Ealert(1)%3C/script%3E");
+    let (first, last) = (report.best_after_head.unwrap(), report.best.unwrap());
+    assert_eq!((&*first.name, &*last.name), (&b"a"[..], &b"d"[..]));
+    assert!(first.score.score < last.score.score);
+}
+
+/// Only the keyword `repetition`, with the score 1.29.
+fn low_score() -> Vec<u8> {
+    let words = b"word ".repeat(30);
+    let repeated = b"a".repeat(150);
+    [words, repeated].concat()
+}
+
+#[test]
+fn a_score_below_1_4_is_no_finding() {
+    let body = low_score();
+    let (values, report) = run(b"/", &body);
+    let (score, accepted) = &values[1].scored[0];
+    assert_eq!((score.keywords.len(), *accepted), (1, Some(false)));
+    assert!(score.score > 1.0 && score.score < 1.4, "{}", score.score);
+    assert_eq!(report.best, None);
+    // It is still an event.
+    let is_detection = |event: &ScanEvent| matches!(event, ScanEvent::Detection { .. });
+    assert!(report.events.iter().any(is_detection));
+
+    let any = Engine {
+        any_score: true,
+        ..engine()
+    };
+    let (_, report) = trace(&any, &head(b"/", &[]), &[&body]);
+    assert_eq!(report.best.unwrap().score.score, score.score);
+}
+
+#[test]
+fn an_external_entity_scores_10() {
+    let body = b"<!DOCTYPE a [<!ENTITY b SYSTEM \"file:///c\">]><a>x</a>";
+    let (values, report) = run(b"/", body);
+    let entity = std::str::from_utf8(ENTITY).unwrap();
+    assert_eq!(
+        rows(&values)[1..],
+        [row("body", "", entity), row("body", "a", "x")]
+    );
+    assert_eq!(values[1].skipped, Some(SkipReason::FixedFinding));
+    assert!(values[1].scans.is_empty());
+    let found = report.best.unwrap();
+    assert_eq!((found.score.score, &*found.text), (10.0, &b"<!ENTITY"[..]));
+    assert_eq!(found.score.keywords, words(&["xml_entity"]));
+    assert_eq!(types(&found), ["XML External Entity"]);
+
+    // The text itself has the same meaning.
+    let found = best(&[b"/?q=", ENTITY].concat(), b"");
+    assert_eq!((found.score.score, &*found.name), (10.0, &b"q"[..]));
+    assert_eq!(found.text, b"<!ENTITY");
+}
+
+/// One type for one key.
+struct OneType(&'static [u8], SampleType);
+
+impl Learned for OneType {
+    fn types(&self, key: &[u8]) -> TypeSet {
+        let mut types = TypeSet::default();
+        if key == self.0 {
+            types.insert(self.1);
+        }
+        types
+    }
+
+    fn is_confident(&self, _key: &[u8], _keyword: &[u8]) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_url_in_a_learned_file_path_scores_10() {
+    let learned = OneType(b"url_param#file", SampleType::LocalFilePath);
+    let engine = Engine {
+        learned: &learned,
+        ..engine()
+    };
+    let with = |uri: &[u8]| trace(&engine, &head(uri, &[]), &[]);
+    for text in ["http://a.example/b", "https://a.example/b"] {
+        let (values, report) = with(format!("/?file={text}").as_bytes());
+        assert_eq!(values[1].skipped, Some(SkipReason::FixedFinding));
+        let found = report.best.unwrap();
+        assert_eq!((found.score.score, &*found.text), (10.0, text.as_bytes()));
+        assert_eq!(found.score.keywords, words(&["url_instead_of_file"]));
+        assert_eq!(types(&found), ["URL instead of file"]);
+    }
+    for uri in [
+        &b"/?file=HTTP://a.example/b"[..],
+        b"/?other=http://a.example/b",
+    ] {
+        let (values, _) = with(uri);
+        assert_eq!((values[1].skipped, values[1].scans.len()), (None, 1));
+    }
+}
+
+#[test]
+fn learned_types_choose_the_decoder() {
+    let learned = OneType(b"url_param#list", SampleType::CommaDelimiter);
+    let engine = Engine {
+        learned: &learned,
+        ..engine()
+    };
+    let (values, _) = trace(&engine, &head(b"/?list=a,b,c&rest=a,b,c", &[]), &[]);
+    let names: Vec<_> = rows(&values).into_iter().map(|row| row.1).collect();
+    assert_eq!(
+        names,
+        ["", "list.comma", "list.comma", "list.comma", "rest"]
+    );
+}
+
+#[test]
+fn a_find_in_name_and_value_is_merged_only_for_url_parameters() {
+    let found = best(b"/?%3Cscript%3E=1%20union%20select", b"");
+    assert_eq!(found.text, b"<script>?1 union select");
+    for word in ["<script", "union"] {
+        assert!(found.score.keywords.contains(&word.into()), "{word}");
+    }
+    let alone = best(b"/?a=1%20union%20select", b"");
+    assert_ne!(found.score.score, alone.score.score);
+
+    // In a cookie each is a finding of its own.
+    let headers: [Header<'_>; 1] = [(b"cookie", b"<script>=1 union select")];
+    let (values, report) = trace(&engine(), &head(b"", &headers), &[]);
+    assert_eq!(values[0].scored.len(), 2);
+    let found = report.best.unwrap();
+    assert!(!found.text.contains(&b'?'), "{}", found.text.escape_ascii());
+    // Without keywords in both there is nothing to merge.
+    assert_eq!(best(b"/?%3Cscript%3E=1", b"").text, b"<script>");
+}
+
+#[test]
+fn the_segments_of_the_url_can_confirm_or_drop_a_finding() {
+    let rescanned = |values: &[Value]| {
+        let values = values.iter().filter(|value| value.rescan);
+        let values = values.map(|value| value.value.escape_ascii().to_string());
+        values.collect::<Vec<_>>()
+    };
+    for (path, segments, kept) in [
+        (&b"/a/<script>/b"[..], &["a", "<script>", "b"][..], true),
+        (b"/a%2f%3Cscript%3E/b", &["a", "<script>", "b"], true),
+        (b"//<script>", &["", "<script>"], true),
+        // The finding needs two segments.
+        (b"/YT0xJmI9Mg==", &["1", "2"], false),
+        // There is none, or it is not divided.
+        (b"<script>", &[], true),
+        (b"/a/../../b", &[], true),
+    ] {
+        let (values, report) = run(path, b"");
+        let context = path.escape_ascii();
+        assert_eq!(rescanned(&values), segments, "{context}");
+        assert_eq!(report.best_after_head.is_some(), kept, "{context}");
+        // It is always the one of the whole path.
+        let found = report.best_after_head;
+        assert!(found.is_none_or(|found| found.name.is_empty()), "{context}");
+    }
+
+    let of_referer = |uri: &[u8], referer: &[u8]| {
+        let headers = [(&b"referer"[..], referer)];
+        trace(&engine(), &head(uri, &headers), &[])
+    };
+    let (values, report) = of_referer(b"/", b"https://a.example/<script>/b");
+    let expected = ["https:", "", "a.example", "<script>", "b"];
+    assert_eq!(rescanned(&values), expected);
+    assert!(
+        values
+            .iter()
+            .all(|value| !value.rescan || value.name == b"referer")
+    );
+    assert_eq!(report.best.unwrap().location, Location::Referer);
+    let (values, report) = of_referer(b"/", b"https://a.example/@/&");
+    assert_eq!(rescanned(&values), ["https:", "", "a.example", "@", "&"]);
+    assert_eq!(report.best, None);
+    // The best finding has another location.
+    let (values, _) = of_referer(b"/?q=<script>", b"https://a.example/<b/c");
+    assert_eq!(rescanned(&values), Vec::<String>::new());
+}
+
+#[test]
+fn a_limit_in_the_segments_does_not_drop_a_finding() {
+    // Without a limit there is no finding.
+    let head = head(b"/YT0xJmI9Mg==", &[]);
+    assert_eq!(trace(&engine(), &head, &[]).1.best, None);
+    let mut dropped = 0;
+    for work in 1..20_000 {
+        let mut engine = engine();
+        engine.limits.work_bytes = work;
+        let (values, report) = trace(&engine, &head, &[]);
+        if values.iter().any(|value| value.rescan) {
+            assert_eq!(report.best.is_some(), !report.is_complete(), "{work}");
+            dropped += 1;
+        }
+        if report.is_complete() {
+            break;
+        }
+    }
+    assert!(dropped > 1);
+}
+
+#[test]
+fn a_csp_report_below_8_is_no_finding() {
+    let report = |policy: &str| {
+        format!(
+            "{{\"csp-report\":{{\"blocked-uri\":\"https://a.example/<script>\",\
+             \"script-sample\":\"alert(1)\",\"original-policy\":\"{policy}\"}}}}"
+        )
+    };
+    let body = report("default-src 'self'; report-uri /a");
+    let (values, found) = run(b"/", body.as_bytes());
+    let scored: Vec<_> = values.iter().flat_map(|value| &value.scored).collect();
+    assert_eq!(scored.len(), 3);
+    for (score, accepted) in scored {
+        assert!(score.score > 1.4 && accepted.is_none());
+    }
+    assert_eq!(found.best, None);
+
+    // Another policy, a higher score, another format.
+    let (_, found) = run(b"/", report("<script>").as_bytes());
+    assert_eq!(found.best.unwrap().name, b"csp-report.original-policy");
+    let high = body.replace("alert(1)", "1 union select name from users");
+    let found = best(b"/", high.as_bytes());
+    assert!(found.score.score >= 8.0);
+    assert_eq!(found.name, b"csp-report.script-sample");
+    let found = best(b"/", b"csp-report.blocked-uri=%3Cscript&a=1");
+    assert_eq!(found.name, b"csp-report.blocked-uri");
+}
+
+#[test]
+fn general_is_dropped_if_there_is_another_attack_type() {
+    // `=` is only `General`.
+    assert_eq!(types(&best(b"/?q=%22", b"")), ["General"]);
+    let found = best(b"/?q=%22%3Cscript%3E", b"");
+    let general = found.patterns.keys();
+    let mut general = general.map(|name| MODEL.signatures.attack_types(name));
+    assert!(general.any(|types| types == ["General"]));
+    assert!(!types(&found).contains(&"General") && !types(&found).is_empty());
+}
+
+// Exceptions.
+
+/// Ignores the field `ignored`, some words in all fields, and skips nothing by itself.
+struct Rules {
+    /// `rule` ignores this field.
+    ignored: &'static [u8],
+    /// `skips` is true for this one.
+    skipped: &'static [u8],
+    words: &'static [&'static str],
+}
+
+const NOTHING: Rules = Rules {
+    ignored: b"-",
+    skipped: b"-",
+    words: &[],
+};
+
+impl FieldExceptions for Rules {
+    fn skips(&self, _location: Location, name: &[u8], _value: &[u8]) -> bool {
+        name == self.skipped
+    }
+
+    fn rule(&self, _location: Location, name: &[u8], _findings: &Findings) -> FieldRule {
+        FieldRule {
+            ignore: (name == self.ignored).then(|| "one".to_owned()),
+            ignored_indicators: self
+                .words
+                .iter()
+                .map(|word| word.as_bytes().into())
+                .collect(),
+        }
+    }
+}
+
+fn with_rules(rules: &Rules, uri: &[u8]) -> (Vec<Value>, Report) {
+    let engine = Engine {
+        exceptions: rules,
+        ..engine()
+    };
+    trace(&engine, &head(uri, &[]), &[])
+}
+
+#[test]
+fn an_exception_with_ignore_gives_no_finding_and_is_reported_as_used() {
+    let rules = Rules {
+        ignored: b"a",
+        ..NOTHING
+    };
+    let (values, report) = with_rules(&rules, b"/?a=<script>&b=<b");
+    assert_eq!(report.best.unwrap().name, b"b");
+    let (score, accepted) = &values[1].scored[0];
+    assert!(score.score > 6.0 && accepted.is_none());
+    let used = ScanEvent::ExceptionUsed {
+        id: "one".to_owned(),
+        score: score.score,
+        score_unfiltered: score.score_unfiltered,
+    };
+    assert!(report.events.contains(&used));
+    // It teaches no indicators. The other field does.
+    let indicators = report.events.iter().filter_map(|event| match event {
+        ScanEvent::Indicators { key, .. } => Some(&**key),
+        _ => None,
+    });
+    assert_eq!(indicators.collect::<Vec<_>>(), [b"url_param#b"]);
+}
+
+#[test]
+fn two_exceptions_on_one_field_both_count() {
+    // Entry `exception-union`. The policy unites the indicators, and all of them are left out.
+    let rules = Rules {
+        words: &["<script", ">"],
+        ..NOTHING
+    };
+    let uri = b"/?a=<script>";
+    let without = with_rules(&NOTHING, uri).1;
+    let (values, report) = with_rules(&rules, uri);
+    let (score, _) = &values[1].scored[0];
+    assert_eq!(score.filtered, words(&["<script", ">"]));
+    assert_eq!(score.keywords, words(&["<", "probing"]));
+    assert_eq!(score.score_unfiltered, without.best.unwrap().score.score);
+    assert!(score.score < score.score_unfiltered);
+    // The event has the words before anything is filtered, in both runs.
+    let indicators = ScanEvent::Indicators {
+        key: b"url_param#a".to_vec(),
+        keywords: words(&["<", "<script", ">", "probing"]),
+    };
+    assert!(report.events.contains(&indicators) && without.events.contains(&indicators));
+}
+
+#[test]
+fn a_skipped_field_is_scanned_but_gives_no_param_hit() {
+    let rules = Rules {
+        skipped: b"a",
+        ..NOTHING
+    };
+    let uri = b"/?a=1|<script>&b=1|2";
+    let (values, report) = with_rules(&rules, uri);
+    assert_eq!(values[1].scans.len(), 1);
+    let has = |key: &[u8]| {
+        let mut events = report.events.iter();
+        events.any(|event| match event {
+            ScanEvent::ParamHit { key: other } | ScanEvent::TypeSample { key: other, .. } => {
+                other == key
+            }
+            _ => false,
+        })
+    };
+    assert!(!has(b"url_param#a") && has(b"url_param#b.pipe"));
+    let (_, other) = with_rules(&NOTHING, uri);
+    assert!(other.events.len() > report.events.len());
+    // A fixed finding is left out too, so the text is scanned like any other.
+    let (values, _) = with_rules(&rules, &[b"/?a=", ENTITY].concat());
+    assert_eq!((values[1].skipped, values[1].scans.len()), (None, 1));
+}
+
+#[test]
+fn samples_and_tokens_are_events() {
+    let (values, report) = run(b"/?q=a|b", b"x-chkp-csrf-token=a%3Bb&c=1");
+    let sample = ScanEvent::TypeSample {
+        key: b"url_param#q".to_vec(),
+        value: b"a|b".to_vec(),
+    };
+    assert!(report.events.contains(&sample));
+    let token = ScanEvent::CsrfToken {
+        location: Location::Body,
+        value: b"a;b".to_vec(),
+    };
+    assert!(report.events.contains(&token));
+    // The token is scanned like any other value.
+    let token = values.iter().find(|value| value.value == b"a;b").unwrap();
+    assert_eq!(token.scans.len(), 1);
+}
+
+// Limits.
+
+#[test]
+fn a_skipped_file_is_a_gap_but_the_report_is_complete() {
+    let (values, report) = run(b"/", PNG);
+    let skipped = Skipped::File(FileType::Png);
+    assert_eq!(values.last().unwrap().content, Some(skipped));
+    let [gap] = &*report.gaps else { unreachable!() };
+    assert_eq!((gap.location, &*gap.name), (Location::Body, &b""[..]));
+    assert_eq!(gap.reason, Reason::SkippedContent(skipped));
+    assert!(report.is_complete());
+}
+
+#[test]
+fn each_limit_gives_a_gap_and_an_incomplete_report() {
+    let limits = Limits::default();
+    let text = "x".repeat(200);
+    let cases: [(LimitKind, Limits, String); 7] = [
+        (
+            LimitKind::Body,
+            Limits {
+                body_bytes: 10,
+                ..limits
+            },
+            "a=12345&b=<script>".to_owned(),
+        ),
+        (
+            LimitKind::Depth,
+            Limits { depth: 2, ..limits },
+            "{\"a\":{\"b\":{\"c\":\"<script>\"}}}".to_owned(),
+        ),
+        (
+            LimitKind::Fields,
+            Limits {
+                fields: 2,
+                ..limits
+            },
+            "a=1&b=2&c=<script>&d=4".to_owned(),
+        ),
+        (
+            LimitKind::Layers,
+            Limits {
+                layers: 2,
+                ..limits
+            },
+            "a=b%3Dc%253D%3Cscript%3E%2526d%253D1%26e%3D2&f=1".to_owned(),
+        ),
+        (
+            LimitKind::Output,
+            Limits {
+                output_bytes: 100,
+                ..limits
+            },
+            format!("a={text}&b=<script>"),
+        ),
+        (
+            LimitKind::Ratio,
+            Limits { ratio: 0, ..limits },
+            format!("a=1&b=<script>&c={}", text.repeat(400)),
+        ),
+        (
+            LimitKind::Work,
+            Limits {
+                work_bytes: 2_000,
+                ..limits
+            },
+            format!("a={text}&b=<script>&c={}", text.repeat(20)),
+        ),
+    ];
+    for (kind, limits, body) in cases {
+        let engine = Engine { limits, ..engine() };
+        let (_, report) = trace(&engine, &head(b"", &[]), &[body.as_bytes()]);
+        assert!(!report.is_complete(), "{kind:?}");
+        let gap = report.gaps.first().unwrap();
+        assert_eq!(gap.reason, Reason::Limit(kind));
+        assert_eq!((gap.location, &*gap.name), (Location::Body, &b""[..]));
+        // The body is examined as it is, unless nothing is left for that.
+        if kind != LimitKind::Work {
+            assert!(report.best.is_some(), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_limit_in_the_head_still_examines_what_the_budget_allows() {
+    let mut engine = engine();
+    engine.limits.fields = 2;
+    let headers: [Header<'_>; 2] = [(b"cookie", b"c=<b"), (b"x-a", b"1")];
+    let uri = b"/a?p=1&q=2&r=<script>&s=3";
+    let (values, report) = trace(&engine, &head(uri, &headers), &[b"body"]);
+    let expected = [
+        row("url", "", "/a"),
+        row("url_param", "p", "1"),
+        row("url_param", "q", "2"),
+        // What was not divided is examined as it is.
+        row("url_param", "", "p=1&q=2&r=<script>&s=3"),
+        row("cookie", "", "c=<b"),
+        row("header", "x-a", "1"),
+        row("body", "", "body"),
+    ];
+    assert_eq!(rows(&values), expected);
+    let found = report.best_after_head.unwrap();
+    assert!(found.score.keywords.contains(&b"<script".to_vec()));
+    let gaps = report.gaps.iter();
+    let gaps: Vec<_> = gaps.map(|gap| (gap.location.name(), gap.reason)).collect();
+    let limit = Reason::Limit(LimitKind::Fields);
+    assert_eq!(gaps, [("url_param", limit), ("cookie", limit)]);
+}
+
+#[test]
+fn a_limit_while_scoring_keeps_the_highest_single_score() {
+    let uri = b"/?q=<script>";
+    let head = head(uri, &[]);
+    let whole = trace(&engine(), &head, &[]).1.best.unwrap();
+    // The highest score that one of its keywords has alone.
+    let alone = whole.score.keywords.iter().map(|word| {
+        let list = std::slice::from_ref(word);
+        MODEL.scores.score(Pool::Base, list).score
+    });
+    let highest = alone.fold(0.0, f64::max);
+    assert!(highest < whole.score.score);
+    let mut seen = BTreeSet::new();
+    for work in (1..5_000).rev() {
+        let mut engine = engine();
+        engine.limits.work_bytes = work;
+        let (_, report) = trace(&engine, &head, &[]);
+        if report.is_complete() {
+            assert_eq!(report.best.as_ref(), Some(&whole));
+            continue;
+        }
+        let Some(found) = report.best else { break };
+        if found.score.keywords == whole.score.keywords && found.score.scored.is_empty() {
+            assert_eq!(found.score.score, highest);
+            let kinds = report.gaps.iter().map(|gap| gap.reason);
+            assert!(kinds.eq([Reason::Limit(LimitKind::Work)]));
+            seen.insert(work);
+        }
+    }
+    assert!(!seen.is_empty());
+}
+
+#[test]
+fn the_work_grows_with_the_number_of_headers() {
+    // Tiny values cost time too, so they end at a limit.
+    let names: Vec<Vec<u8>> = (0..100_000_u32)
+        .map(|number| format!("h{number}").into_bytes())
+        .collect();
+    let headers: Vec<Header<'_>> = names.iter().map(|name| (&**name, &b"1"[..])).collect();
+    let (values, report) = trace(&engine(), &head(b"/", &headers), &[]);
+    assert!(!report.is_complete());
+    assert!(values.len() < 20_000, "{}", values.len());
+    let (values, report) = trace(&engine(), &head(b"/", &headers[..1000]), &[]);
+    assert!(report.is_complete());
+    assert_eq!(values.len(), 1001);
+}
+
+#[test]
+fn a_long_key_is_not_copied_for_every_segment() {
+    // Each segment has the key of the whole path.
+    let uri = [b"/<script>".to_vec(), b"/a".repeat(200_000)].concat();
+    let (_, report) = run(&uri, b"");
+    assert!(!report.is_complete());
+    let keys = report.events.iter().map(|event| match event {
+        ScanEvent::Indicators { key, .. }
+        | ScanEvent::ParamHit { key }
+        | ScanEvent::TypeSample { key, .. } => key.len(),
+        _ => 0,
+    });
+    let most = usize::try_from(Limits::default().work_bytes).unwrap();
+    assert!(keys.sum::<usize>() <= most);
+    // The finding was not confirmed, and not refuted either.
+    assert!(report.best.is_some());
+}

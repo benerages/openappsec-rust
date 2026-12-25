@@ -32,7 +32,7 @@ The result is the same for every way of cutting the body into pieces. Empty piec
 
 ## URI
 
-`uri_parts(uri)` finds the first `?` or `;` at position `q`:
+`uri_parts(uri)` finds the first `?` or `;` at position `q`. It looks only up to the first NUL byte, so a URI with a NUL byte before both signs has no rest:
 
 | Case | Base | Rest | Separator |
 |---|---|---|---|
@@ -46,7 +46,7 @@ So `/a;b=1&c=2` has the base `/a`, the rest `b=1&c=2` and the separator `&`. `/a
 
 1. The base is a value with the location `url` and an empty name, unless it is empty.
 2. The segments are examined, if the conditions below hold.
-3. The rest goes to `UrlEncoded` with the separator, unless it is empty or begins with a NUL byte. The location is `url_param`. Percent escapes are decoded if `is_url_encoded(rest)` and not `has_bad_utf8(rest)`, and `+` is not decoded. The values can be decoded later, one by one, as `select.md` says.
+3. The rest goes to `UrlEncoded` with the separator, unless it is empty. The location is `url_param`. A rest that begins with a NUL byte is examined like any other, entry `query-nul`. Percent escapes are decoded if `is_url_encoded(rest)` and not `has_bad_utf8(rest)`, and `+` is not decoded. The values can be decoded later, one by one, as `select.md` says.
 
 ### Segments
 
@@ -54,9 +54,9 @@ This happens if there is a best finding, its score is not 0, its location is thi
 
 1. Put the best finding aside. From here on every score counts, as with `any_score`.
 2. Decode the percent escapes of the base if `is_url_encoded(base)`. `+` stays.
-3. The parts between `/` are values. Their location is the stage, and their name is the name of the stage, such as `url`.
+3. The parts between `/` are values. Their location is the stage, and their name is the name of the stage, such as `url`. One `/` at the start begins no segment: `/a/b` has the two segments `a` and `b`, and `//a` has an empty one and `a`.
 4. If there is no `/` or a segment gives a finding: the finding put aside is the best one again, and those of the segments are dropped.
-5. Otherwise there is no best finding.
+5. Otherwise there is no best finding. But if a limit was hit in the segments, the finding put aside stays: what was not examined does not refute it.
 
 ## Headers
 
@@ -80,7 +80,7 @@ The value of a header has the location `header` and the name of the header. An e
 | `x-newrelic-id`, `x-newrelic-transaction` | if `base64::replace` leaves no text, and exactly one run was decoded or deleted |
 | else | no |
 
-**`cookie`** goes to `UrlEncoded` with the separator `;`, without decoding. The location is `cookie`. An empty header gives no value.
+**`cookie`** goes to `UrlEncoded` with the separator `;`, without decoding. The location is `cookie`. An empty header gives no value. White space before the name of a cookie does not belong to the name, so `a=1; b=2` gives `a` and `b`.
 
 **`referer`** is handled like the URI, with the stage `referer`. The base includes scheme and host, and the parameters have the location `referer_param`.
 
@@ -96,9 +96,9 @@ The value of a header has the location `header` and the name of the header. An e
 | | else | the whole header value is examined |
 | else | | no value |
 
-The whole prefix `negotiate ` with its space is compared.
+The whole prefix `negotiate ` with its space is compared. Entry `negotiate-prefix`.
 
-**Fixed finding:** location `header`, name of the header, text `<name>: <decoded text>`, score 9.0, keyword `alg:none`, attack type `JWT`. It has no scan, no exceptions and no events. If there is no best finding, it becomes the best one. Otherwise it is merged into it, as below, and the score stays.
+**Fixed finding:** location `header`, name of the header, text `<name>: <decoded text>` with the decoded text in lower case, score 9.0, keyword `alg:none`, attack type `JWT`. It has no scan, no exceptions and no events. If there is no best finding, it becomes the best one. Otherwise it is merged into it, as below, and the score stays.
 
 ## Body
 
@@ -113,13 +113,15 @@ Each leaf of `deep.md` goes through these steps. `depth` is 0 for a value of the
 3. In `cookie` at depth 0: a pair of equal quotes `"` or `'` around the value is removed.
 4. Event `ParamHit`, unless an exception skips the field. The note `TypeSample` of the deep decoder becomes an event under the same condition.
 5. `local_file_path` is the only learned type, and the value begins with `http://` or `https://` in lower case: a finding with score 10 and the keyword `url_instead_of_file`. The value is done.
-6. The value is the text `08a80340-06d3-11ea-9f87-0242ac11000f`, or the note `XmlEntity` came from the XML decoder: a finding with score 10, the text `<!ENTITY` and the keyword `xml_entity`. The value is done.
+6. The value is the text `08a80340-06d3-11ea-9f87-0242ac11000f`, or the note `XmlEntity` came from the XML decoder: a finding with score 10, the text `<!ENTITY` and the keyword `xml_entity`. The value is done. For the note, the trace gets a value with the text of this step and `SkipReason::FixedFinding`. The own values of the element follow.
 7. Scan of the name, if one of the cases below holds. A suspicious name goes on to "From a scan to a finding".
 8. Scan of the value, with the stage of the location and with `binary` and `split` of the leaf.
 9. In `url_param`, if the scans of name and value both have keywords, the one of the name is merged into the one of the value.
 10. A suspicious value goes on to "From a scan to a finding".
 
 Steps 5 and 6 are left out if an exception ignores the field.
+
+The name that step 7 tests and scans is the key of the leaf (`deep.md`), also for `name_is_harmless`. For `?q=aGVsbG8gd29ybGQ%3d` it is `q`, which needs no scan, and not `q.#base64`.
 
 | The name is scanned if | Conditions |
 |---|---|
@@ -130,11 +132,13 @@ Steps 5 and 6 are left out if an exception ignores the field.
 ## From a scan to a finding
 
 1. Ask the exceptions for the field. The result is an id that ignores it, or a set of indicators that do not count.
-2. `score_field` gives `score` and `score_unfiltered`. The event `Indicators` follows, unless the field is ignored.
-3. If an exception took part: event `ExceptionUsed` with its id and both scores.
+2. `score_field` gives `score` and `score_unfiltered`. The event `Indicators` follows, unless the field is ignored. If `score_field` ends at a limit, the score is the highest that one of the keywords has alone, the list of scored keywords is empty, and the report has a gap. The findings before it stay.
+3. If an exception ignores the field: event `ExceptionUsed` with its id and both scores. `FieldRule` has no id for an exception that only takes out indicators, so there is no event for it.
 4. `score > 1.0`: event `Detection`.
 5. The field is ignored, or it is part of a CSP report: no finding.
 6. Otherwise the result is offered as the best finding.
+
+The text of a finding is `Findings::unescaped`. If the name was merged into the value (step 9), the text is `<name>?<value>`, both unescaped, and the score comes from the united lists.
 
 **CSP report:** the score is below 8, the location is `body`, the outermost decoder is JSON, and the key is `csp-report.blocked-uri` or `csp-report.script-sample`, or it is `csp-report.original-policy` and the text matches `default-src\s+[^\w]+.*report-uri\s+[^\w]+`.
 
@@ -196,6 +200,11 @@ A `Gap` has the location and the name of a value that was not examined completel
 | `SkippedContent` | the content of a file or of sensor data was skipped by a rule, see `skipped.md`. The report is still complete |
 
 A finding from a value with a gap counts like any other.
+
+- A gap for a limit has the location and name of the value of the request, not of the value inside it that hit the limit. Two gaps in a row are never the same.
+- If the pairs of a query or a cookie end at a limit, the ones up to there are examined, and then the whole query or cookie as one value without a name.
+- Each header and each segment of a path counts 4096 bytes of work besides its length, because it takes time also if it is empty.
+- The name of each leaf counts as work, and so does its key for each time that an event gets it. After the limit for work, the other leaves are not examined.
 
 ## User limits
 
@@ -318,5 +327,7 @@ A request is `Explained` only if all of these hold:
 1. The listed entries explain each difference in the list of values.
 2. The inputs that C++ scanned give the same result in `scan` and in `score_field`. Only for the entry `score-key-nul` may a score be higher.
 3. It is not a request that C++ blocks and Rust lets pass.
+
+To check the first point, `oas-eval` finds the values of a request a second time, with code that uses neither `Deep` nor the inspection: once as Rust must have them, and once as C++ has them under the listed entries. Every record of both sides must be there, in the same order, and nothing else. Entries of single decoders can take part, because their differences show inside requests too. Only whether the segments of a path were examined is taken from the records, and it must be the same on both sides.
 
 The kind of configuration does not change the verdict.

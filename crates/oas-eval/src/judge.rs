@@ -250,7 +250,7 @@ fn judge_one(
         &head,
         &case.body,
         &rules(options.confidence),
-        &RequestExceptions::default(),
+        &mut |_| RequestExceptions::default(),
         CommitMode::Twice,
         &mut NoTrace,
     );

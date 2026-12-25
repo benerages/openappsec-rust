@@ -67,6 +67,7 @@ fn judge(state: &mut AssetState, event: &Value) -> ([(&'static str, f64); 7], u6
         uri: &uri,
         best: best.as_ref(),
         complete: true,
+        any_score: false,
     };
     let none = RequestExceptions::default();
     let mut once = || {

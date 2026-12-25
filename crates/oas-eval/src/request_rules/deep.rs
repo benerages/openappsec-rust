@@ -1,24 +1,1055 @@
 //! Differences in nested decoding.
+//!
+//! [`Walk`] takes values apart in a second way, which uses neither `Deep` nor the inspection. It
+//! asks the same functions which decoder a value needs and lets that decoder read the whole value.
+//! Without rules it gives the values that Rust must have.
+//!
+//! With rules it gives the values of C++. C++ has one list with the names of all open values, the
+//! location first, and one count of the open values. Each value adds its name at the start and takes
+//! the last name away at the end. In a few cases it does this once too little or too often, and then
+//! all later values of the request have other names. So the list lives as long as the request.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use crate::compare::Allowed;
-use crate::compare_requests::RequestDifference;
+use oas_decode::base64::{self, Finding};
+use oas_decode::{
+    BinaryText, Budget, Confluence, ContentType, Context, Decoder, Delimited, Endian, FileTail,
+    Format, GraphQl, Gzip, Html, Json, LearnedTypes, Limits, Location, LongValues, Multipart,
+    Outcome, Pairs, PdfTail, Percent, Php, Place, Samples, ScreenedJson, SensorData, Sink, Skipped,
+    Stats, UrlEncoded, ValueKind, Xml, detect, select,
+};
+
+const DEPTH_LOST: &str = "depth-lost";
+const EMPTY_PART: &str = "empty-part";
+const LONG_NAME: &str = "long-name";
+pub(super) const LONG_VALUE_PARTS: &str = "long-value-parts";
+const NAME_RESTORED: &str = "name-restored";
+const NOSQL_PREFIX: &str = "nosql-prefix";
+const VALUE_NOT_LOST: &str = "value-not-lost";
 
 pub(crate) const IDS: &[&str] = &[
-    "depth-lost",
-    "empty-part",
-    "long-name",
-    "long-value-parts",
-    "name-restored",
-    "nosql-prefix",
-    "value-not-lost",
+    DEPTH_LOST,
+    EMPTY_PART,
+    LONG_NAME,
+    LONG_VALUE_PARTS,
+    NAME_RESTORED,
+    NOSQL_PREFIX,
+    VALUE_NOT_LOST,
 ];
 
-// Stub: task 23
-pub(crate) fn explain(
-    _difference: &RequestDifference<'_>,
-    _allowed: &Allowed,
-) -> BTreeSet<&'static str> {
-    BTreeSet::new()
+// Entries of decoders. Their differences show inside requests too.
+const JSON_EMPTY_NAME: &str = "json-empty-name";
+const PERCENT_CUT_ESCAPE: &str = "percent-cut-escape";
+const PERCENT_RAW_BYTE: &str = "percent-raw-byte";
+const URL_CUT_ESCAPE: &str = "url-cut-escape";
+const URL_RAW_BYTE: &str = "url-raw-byte";
+const UTF16_HIGH_BYTE: &str = "utf16-high-byte";
+const XML_AFTER_ERROR: &str = "xml-after-error";
+const XML_REFERENCE_KEPT: &str = "xml-reference-kept";
+
+/// All ids that a request can show.
+pub(super) const OF_VALUES: [&str; 15] = [
+    DEPTH_LOST,
+    EMPTY_PART,
+    LONG_NAME,
+    LONG_VALUE_PARTS,
+    NAME_RESTORED,
+    NOSQL_PREFIX,
+    VALUE_NOT_LOST,
+    JSON_EMPTY_NAME,
+    PERCENT_CUT_ESCAPE,
+    PERCENT_RAW_BYTE,
+    URL_CUT_ESCAPE,
+    URL_RAW_BYTE,
+    UTF16_HIGH_BYTE,
+    XML_AFTER_ERROR,
+    XML_REFERENCE_KEPT,
+];
+
+const BASE64: &[u8] = b"#base64";
+/// What stands for an entity with a system id.
+const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
+/// So many values can be inside each other. The next one is not taken apart.
+const LEVELS: usize = 7;
+/// Rust examines a longer value in parts of this length.
+pub(super) const PART_BYTES: usize = 65_536;
+/// C++ examines a part as soon as it has so many bytes.
+pub(super) const CPP_PART_BYTES: usize = 16_384;
+/// C++ leaves out each piece of a name that would bring it to this length.
+const CPP_NAME_BYTES: usize = 65_536;
+/// So many bytes from escapes are one piece at most.
+const CPP_ESCAPED_BYTES: usize = 16;
+
+/// The listed differences that may be used, and which of them were.
+#[derive(Debug, Default)]
+pub(super) struct Rules {
+    pub(super) allowed: BTreeSet<&'static str>,
+    pub(super) used: RefCell<BTreeSet<&'static str>>,
+}
+
+impl Rules {
+    pub(super) fn new(allowed: BTreeSet<&'static str>) -> Self {
+        Self {
+            allowed,
+            used: RefCell::default(),
+        }
+    }
+
+    /// Whether the rule applies. It counts as used then.
+    pub(super) fn uses(&self, id: &'static str) -> bool {
+        let is_allowed = self.allowed.contains(id);
+        if is_allowed {
+            self.used.borrow_mut().insert(id);
+        }
+        is_allowed
+    }
+}
+
+/// A value that reaches the scanner. A long one is there as a whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    /// C++ can have another text than the name of a location.
+    pub(super) location: Vec<u8>,
+    pub(super) name: Vec<u8>,
+    pub(super) value: Vec<u8>,
+    pub(super) rescan: bool,
+}
+
+/// What is the same for all values of a request.
+#[derive(Clone, Copy)]
+pub(super) struct About<'a> {
+    pub(super) content_type: ContentType,
+    pub(super) boundary: Option<&'a [u8]>,
+    pub(super) samples: &'a dyn Samples,
+    pub(super) learned: &'a dyn LearnedTypes,
+}
+
+/// A value and where it stands.
+#[derive(Clone, Copy)]
+pub(super) struct Value<'a> {
+    location: Location,
+    /// `None`: it has no name of its own, not even an empty one.
+    own: Option<&'a [u8]>,
+    bytes: &'a [u8],
+    /// The number of values around it, plus 1.
+    level: usize,
+    key_depth: u16,
+    in_binary: bool,
+    below_multipart: bool,
+    /// Where the pieces end in which C++ got it. Only the body has more than one.
+    ends: &'a [usize],
+}
+
+impl<'a> Value<'a> {
+    pub(super) fn new(location: Location, own: Option<&'a [u8]>, bytes: &'a [u8]) -> Self {
+        Self {
+            location,
+            own,
+            bytes,
+            level: 1,
+            key_depth: 1_u16.saturating_add(own.is_some().into()),
+            in_binary: false,
+            below_multipart: false,
+            ends: &[],
+        }
+    }
+
+    pub(super) fn body(bytes: &'a [u8], ends: &'a [usize]) -> Self {
+        Self {
+            ends,
+            ..Self::new(Location::Body, None, bytes)
+        }
+    }
+
+    fn inner<'b>(&self, own: &'b [u8], bytes: &'b [u8]) -> Value<'b> {
+        Value {
+            location: self.location,
+            own: Some(own),
+            bytes,
+            level: self.level.saturating_add(1),
+            key_depth: self.key_depth.saturating_add(1),
+            in_binary: self.in_binary,
+            below_multipart: self.below_multipart,
+            ends: &[],
+        }
+    }
+}
+
+/// Takes the values of one request apart, in their order.
+pub(super) struct Walk<'a> {
+    about: About<'a>,
+    /// `None`: the values of Rust.
+    rules: Option<&'a Rules>,
+    /// The location and the names of the open values.
+    names: Vec<Vec<u8>>,
+    /// So many values are not open any more, but C++ still counts them.
+    lost: usize,
+    rescan: bool,
+    found: Vec<Found>,
+    /// It has met something that it cannot follow.
+    gave_up: bool,
+}
+
+/// What a decoder reports.
+enum Item {
+    Field(Vec<u8>, Vec<u8>),
+    Skipped(Skipped),
+    Entity(Vec<u8>),
+}
+
+#[derive(Default)]
+struct Items(Vec<Item>);
+
+impl Sink for Items {
+    fn field(&mut self, path: &[u8], value: &[u8], _kind: ValueKind) {
+        self.0.push(Item::Field(path.to_vec(), value.to_vec()));
+    }
+
+    fn skipped(&mut self, what: Skipped, _bytes: u64) {
+        self.0.push(Item::Skipped(what));
+    }
+
+    fn external_entity(&mut self, path: &[u8]) {
+        self.0.push(Item::Entity(path.to_vec()));
+    }
+}
+
+/// How a decoder ended.
+struct Decoded {
+    items: Vec<Item>,
+    has_error: bool,
+    /// Where it stopped before the end, counted from the start of its text.
+    stopped_at: Option<usize>,
+}
+
+/// Decoding a value once counts for no limit here: Rust got through all of the request.
+fn budget() -> Budget {
+    Budget::new(Limits {
+        body_bytes: u64::MAX,
+        output_bytes: u64::MAX,
+        ratio: u32::MAX,
+        work_bytes: u64::MAX,
+        ..Limits::default()
+    })
+}
+
+fn run(mut decoder: impl Decoder, text: &[u8]) -> Option<Decoded> {
+    let (mut items, mut budget) = (Items::default(), budget());
+    decoder.push(text, &mut budget, &mut items).ok()?;
+    let stopped_at = decoder.stopped_at().and_then(|at| usize::try_from(at).ok());
+    let has_error = match decoder.finish(&mut budget, &mut items) {
+        Outcome::Complete => false,
+        Outcome::Malformed { .. } => true,
+        Outcome::Incomplete(_) => return None,
+    };
+    Some(Decoded {
+        items: items.0,
+        has_error,
+        stopped_at,
+    })
+}
+
+fn decode(format: Format, text: &[u8], boundary: Option<&[u8]>) -> Option<Decoded> {
+    match format {
+        Format::ScreenedJson => run(ScreenedJson::new(), text),
+        Format::SensorData => run(SensorData::new(), text),
+        Format::Json => run(Json::new(b""), text),
+        Format::Html => run(Html::new(), text),
+        Format::Gzip => run(Gzip::new(), text),
+        Format::Php => run(Php::new(), text),
+        Format::GraphQl => run(GraphQl::new(), text),
+        Format::Confluence => run(Confluence::new(), text),
+        Format::Percent => run(Percent::new(), text),
+        Format::Xml => run(Xml::new(), text),
+        Format::Multipart => run(Multipart::new(boundary?), text),
+        Format::Pdf => run(PdfTail::new(), text),
+        Format::File(kind) => run(FileTail::new(kind), text),
+        Format::Binary => run(BinaryText::new(), text),
+        Format::UrlEncoded {
+            separator,
+            percent,
+            plus,
+        } => run(UrlEncoded::with_decoding(separator, percent, plus), text),
+        Format::Delimited { separator, name } => run(Delimited::new(separator, name), text),
+        Format::Pairs => run(Pairs::new(), text),
+    }
+}
+
+impl<'a> Walk<'a> {
+    pub(super) fn new(about: About<'a>, rules: Option<&'a Rules>) -> Self {
+        Self {
+            about,
+            rules,
+            names: Vec::new(),
+            lost: 0,
+            rescan: false,
+            found: Vec::new(),
+            gave_up: false,
+        }
+    }
+
+    /// Examines values that belong together. Their location comes first in the list of names.
+    pub(super) fn part(&mut self, location: Location, examine: impl FnOnce(&mut Self)) {
+        self.names.push(location.name().into());
+        examine(self);
+        self.names.pop();
+    }
+
+    /// Like [`Walk::part`], for the segments of a path.
+    pub(super) fn rescan(&mut self, location: Location, examine: impl FnOnce(&mut Self)) {
+        self.rescan = true;
+        self.part(location, examine);
+        self.rescan = false;
+    }
+
+    /// The values in their order, or `None` if something was not understood.
+    pub(super) fn finish(self) -> Option<Vec<Found>> {
+        (!self.gave_up).then_some(self.found)
+    }
+
+    pub(super) fn uses(&self, id: &'static str) -> bool {
+        self.rules.is_some_and(|rules| rules.uses(id))
+    }
+
+    /// The pairs of a query or a cookie. `+` stays.
+    pub(super) fn pairs(
+        &self,
+        text: &[u8],
+        separator: u8,
+        percent: bool,
+    ) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let options = (separator, percent, false);
+        let decoded = match self.rules {
+            Some(rules) => Some(pairs_of_cpp(text, options, &[], rules)),
+            None => run(UrlEncoded::with_decoding(separator, percent, false), text),
+        };
+        let items = decoded.map(|decoded| decoded.items).unwrap_or_default();
+        let pairs = items.into_iter().filter_map(|item| match item {
+            Item::Field(name, value) => Some((name, value)),
+            Item::Skipped(_) | Item::Entity(_) => None,
+        });
+        pairs.collect()
+    }
+
+    /// The names after the location, joined with dots. An empty name adds nothing, but a dot comes
+    /// also after an empty first one.
+    fn name(&self) -> Vec<u8> {
+        let mut full = Vec::new();
+        for (at, name) in self.names.iter().skip(1).enumerate() {
+            if at > 0 && !name.is_empty() {
+                full.push(b'.');
+            }
+            full.extend_from_slice(name);
+        }
+        full
+    }
+
+    fn first_location(&self) -> Option<Location> {
+        let first = std::str::from_utf8(self.names.first()?).ok()?;
+        crate::requests::location(first)
+    }
+
+    fn report(&mut self, name: Vec<u8>, value: &[u8]) {
+        self.found.push(Found {
+            location: self.names.first().cloned().unwrap_or_default(),
+            name,
+            value: value.to_vec(),
+            rescan: self.rescan,
+        });
+    }
+
+    fn leaf(&mut self, text: &[u8]) {
+        let name = self.name();
+        if !name.is_empty() || !text.is_empty() {
+            self.report(name, text);
+        }
+    }
+
+    /// Examines a value. It calls itself for the values inside, at most [`LEVELS`] times deep.
+    pub(super) fn value(&mut self, value: Value<'_>) {
+        self.names.extend(value.own.map(<[u8]>::to_vec));
+        let own = value.own.unwrap_or_default();
+        let depth = if self.lost > 0 && self.uses(DEPTH_LOST) {
+            value.level.saturating_add(self.lost)
+        } else {
+            value.level
+        };
+        if depth > LEVELS {
+            if !own.is_empty() || !value.bytes.is_empty() {
+                self.leaf(value.bytes);
+                // C++ keeps the name of a value that it does not take apart.
+                if self.uses(NAME_RESTORED) {
+                    return;
+                }
+            }
+        } else if (!own.is_empty() || !value.bytes.is_empty())
+            && self.examine(value, own, depth).is_none()
+        {
+            return;
+        }
+        if value.own.is_some() {
+            self.names.pop();
+        }
+    }
+
+    /// Steps 3 to 13 of the text. `None` if C++ does not take the name away.
+    fn examine(&mut self, value: Value<'_>, own: &[u8], depth: usize) -> Option<()> {
+        let location = value.location;
+        if is_not_divided(location, value.level, &self.name()) {
+            self.leaf(value.bytes);
+            return Some(());
+        }
+
+        let is_parameter = matches!(location, Location::UrlParam | Location::RefererParam);
+        let mut bytes = value.bytes;
+        if depth == 1 && is_parameter && !own.is_empty() && matches!(bytes, b"" | b"=") {
+            bytes = own;
+        }
+        let is_path = depth == 1 && location == Location::Url && bytes.starts_with(b"/");
+        let mut file = None;
+        let text_of_base64;
+        let mut is_decoded = false;
+        // The first and the last part of a long value are tested alone. This follows only values
+        // that have no Base64 there.
+        let is_long = bytes.len() > PART_BYTES;
+        let stays = |part: &[u8]| {
+            let test = base64::test(part, is_path.into(), &mut budget());
+            test.is_ok_and(|test| match test.finding {
+                Finding::AsIs => true,
+                Finding::Single { .. } => false,
+                Finding::KeyValue { value, .. } | Finding::Dual { value, .. } => value.is_empty(),
+            })
+        };
+        self.gave_up |= is_long && !bytes.chunks(PART_BYTES).all(stays);
+        if let Ok(test) = base64::test(bytes, is_path.into(), &mut budget())
+            && !is_long
+        {
+            file = test.file;
+            let slash: &[u8] = if is_path { b"/" } else { b"" };
+            match test.finding {
+                Finding::Single { value: text } => {
+                    text_of_base64 = [slash, &text].concat();
+                    bytes = &text_of_base64;
+                    is_decoded = true;
+                    self.names.push(BASE64.into());
+                }
+                Finding::KeyValue { key, value: text } if !text.is_empty() => {
+                    self.value(value.inner(&[slash, key].concat(), &text));
+                    return Some(());
+                }
+                Finding::Dual { value: text, .. } if !text.is_empty() => {
+                    self.value(value.inner(BASE64, &text));
+                }
+                _ => {}
+            }
+        }
+        let is_closed = self.divide(value, own, bytes, file, is_decoded, depth);
+        if is_closed.is_some() && is_decoded {
+            self.names.pop();
+        }
+        is_closed
+    }
+
+    /// Steps 5 to 13.
+    fn divide(
+        &mut self,
+        value: Value<'_>,
+        own: &[u8],
+        bytes: &[u8],
+        file: Option<oas_decode::FileType>,
+        is_decoded: bool,
+        depth: usize,
+    ) -> Option<()> {
+        let location = value.location;
+        // The first part of a long value decides.
+        let first = bytes.get(..PART_BYTES).unwrap_or(bytes);
+        let is_long = bytes.len() > PART_BYTES;
+        let stats = stats(first);
+        let mut text = match stats.utf16 {
+            Some(endian) if !is_long => self.utf16(bytes, endian),
+            Some(_) => {
+                self.gave_up = true;
+                return Some(());
+            }
+            None => bytes.to_vec(),
+        };
+        let name = self.name();
+        let place = Place {
+            depth: u8::try_from(depth).unwrap_or(u8::MAX),
+            key_depth: value.key_depth,
+            key: own,
+            name: &name,
+            whole: !is_long,
+            below_multipart: value.below_multipart,
+            in_binary: value.in_binary,
+            file,
+        };
+        let context = Context {
+            // C++ reads it from the list of names too.
+            location: self.first_location().unwrap_or(location),
+            content_type: self.about.content_type,
+            boundary: self.about.boundary,
+            samples: self.about.samples,
+            learned: self.about.learned,
+            long_values: LongValues::Parts,
+        };
+        let choose = |bytes: &[u8], context: &Context<'_>| {
+            let choice = select(bytes, &stats, &place, context, &mut budget());
+            choice.ok().flatten()
+        };
+        let mut choice = choose(first, &context);
+        if choice.is_none() && location == Location::Cookie && stats.percent {
+            let unquote = |bytes: &[u8]| {
+                let mut out = Vec::new();
+                detect::unquote(bytes, true, &mut out);
+                out
+            };
+            choice = choose(&unquote(first), &context);
+            if choice.is_some() {
+                text = unquote(&text);
+                if let Some(endian) = self::stats(&text).utf16 {
+                    text = self.utf16(&text, endian);
+                }
+            }
+        }
+
+        // The name with an operator stands before the text.
+        let has_operator = !is_long && detect::is_nosql_key(own);
+        let with_name = |text: &[u8]| [own, b"=", text].concat();
+        if has_operator && (choice.is_none() || self.uses(NOSQL_PREFIX)) {
+            text = with_name(&text);
+        } else if has_operator {
+            self.leaf(&with_name(bytes));
+        }
+
+        let mut start = 0;
+        if let Some(choice) = choice {
+            let of_decoder = text.get(choice.offset..).unwrap_or_default();
+            let Some(decoded) = self.decode(value, choice.format, of_decoder) else {
+                self.gave_up = true;
+                return Some(());
+            };
+            self.items(value, choice.format, decoded.items);
+            if !decoded.has_error {
+                return Some(());
+            }
+            if is_decoded && self.uses(NAME_RESTORED) {
+                // C++ takes a name away here, and one more at the end of the value.
+                self.names.pop();
+                if matches!(location, Location::UrlParam | Location::Body) {
+                    self.names.pop();
+                    self.names.push(BASE64.into());
+                }
+            }
+            let is_form = location == Location::Body
+                && value.level == 1
+                && self.about.boundary.is_some()
+                && !stats.space
+                && stats.amp
+                && stats.two_equal
+                && !detect::has_bare_utf8(first);
+            if value.ends.len() > 1 && self.uses(VALUE_NOT_LOST) {
+                // C++ has forgotten the pieces before the one with the error.
+                start = piece_with(value.ends, decoded.stopped_at);
+                if choice.format == Format::Multipart {
+                    self.open_part(value.ends, &text, start);
+                }
+            } else if is_form {
+                let context = Context {
+                    boundary: None,
+                    ..context
+                };
+                if let Some(choice) = choose(first, &context) {
+                    let of_decoder = text.get(choice.offset..).unwrap_or_default();
+                    let Some(decoded) = self.decode(value, choice.format, of_decoder) else {
+                        self.gave_up = true;
+                        return Some(());
+                    };
+                    self.items(value, choice.format, decoded.items);
+                    if !decoded.has_error && !is_long {
+                        return Some(());
+                    }
+                }
+            }
+        }
+        self.itself(value, bytes, &stats, text.get(start..).unwrap_or_default())
+    }
+
+    /// Steps 11 to 13.
+    fn itself(&mut self, value: Value<'_>, bytes: &[u8], stats: &Stats, text: &[u8]) -> Option<()> {
+        if value.location != Location::Url && !bytes.is_empty() {
+            let is_list = |byte: &u8| byte.is_ascii_alphanumeric() || b"_=-.,()%".contains(byte);
+            let mut pieces: Vec<(&[u8], &[u8])> = Vec::new();
+            if stats.can_split_semicolon && stats.semicolon {
+                let runs = bytes.split(|byte| *byte == b';' || !is_list(byte));
+                pieces.extend(runs.map(|piece| (&b"sem"[..], piece)));
+            } else if stats.can_split_pipe && stats.pipe {
+                let runs = bytes.split(|byte| *byte == b'|');
+                pieces.extend(runs.map(|piece| (&b"pipe"[..], piece)));
+            }
+            if !pieces.is_empty() {
+                self.gave_up |= bytes.len() > PART_BYTES;
+                for (own, piece) in pieces.into_iter().filter(|(_, piece)| !piece.is_empty()) {
+                    self.value(value.inner(own, piece));
+                }
+                return Some(());
+            }
+        }
+        // There can be a match without a name and a value.
+        let inner = detect::json_param(text).map(|inner| inner.unwrap_or_default());
+        match inner {
+            Some((b"", b"")) if self.uses(VALUE_NOT_LOST) => {}
+            Some((b"", b"")) | None => {
+                self.leaf(text);
+                let is_parameter =
+                    matches!(value.location, Location::UrlParam | Location::RefererParam);
+                if value.level == 1
+                    && is_parameter
+                    && text.len() >= CPP_PART_BYTES
+                    && self.uses(EMPTY_PART)
+                {
+                    // The end is an empty value for C++, and the name takes its place.
+                    self.leaf(value.own.unwrap_or_default());
+                }
+                return Some(());
+            }
+            Some((own, inner)) => self.value(value.inner(own, inner)),
+        }
+        // C++ goes back without closing this value.
+        if self.uses(DEPTH_LOST) {
+            self.lost = self.lost.saturating_add(1);
+        }
+        (!self.uses(NAME_RESTORED)).then_some(())
+    }
+
+    fn items(&mut self, value: Value<'_>, format: Format, items: Vec<Item>) {
+        for item in items {
+            match item {
+                Item::Field(own, bytes) => self.value(Value {
+                    in_binary: value.in_binary || format == Format::Binary,
+                    below_multipart: value.below_multipart
+                        || (value.level == 1 && format == Format::Multipart),
+                    ..value.inner(&own, &bytes)
+                }),
+                Item::Skipped(what) => {
+                    let last: &[u8] = match what {
+                        Skipped::Pdf => b"PDF",
+                        Skipped::File(_) => b"BinaryFileSkip",
+                        Skipped::SensorData => b"SENSOR_DATA",
+                    };
+                    self.names.push(last.into());
+                    self.report(self.name(), b"");
+                    self.names.pop();
+                }
+                Item::Entity(path) => {
+                    self.names.push(path);
+                    self.report(self.name(), ENTITY);
+                    self.names.pop();
+                }
+            }
+        }
+    }
+
+    /// Decodes a text, with the listed differences of the decoder.
+    fn decode(&self, value: Value<'_>, format: Format, text: &[u8]) -> Option<Decoded> {
+        let boundary = self.about.boundary;
+        let Some(rules) = self.rules else {
+            return decode(format, text, boundary);
+        };
+        match format {
+            Format::UrlEncoded {
+                separator,
+                percent,
+                plus,
+            } => Some(pairs_of_cpp(
+                text,
+                (separator, percent, plus),
+                value.ends,
+                rules,
+            )),
+            Format::Percent => Some(percent_of_cpp(text, rules)),
+            Format::Json => json_of_cpp(text, self.name().is_empty(), rules),
+            Format::Xml => xml_of_cpp(text, rules),
+            _ => decode(format, text, boundary),
+        }
+    }
+
+    /// The data of a part that has no end, as far as C++ had it before the last piece of the body.
+    fn open_part(&mut self, ends: &[usize], text: &[u8], start: usize) {
+        let Some(before) = text.get(..start) else {
+            return;
+        };
+        let find = |text: &[u8], part: &[u8]| text.windows(part.len()).position(|w| w == part);
+        let after = |text: &[u8], part: &[u8]| {
+            let at = find(text, part)?.checked_add(part.len())?;
+            text.get(at..).map(<[u8]>::to_vec)
+        };
+        // One part and one piece before the last are enough here.
+        let data = after(before, b"\r\n\r\n").unwrap_or_default();
+        let name = after(before, b"name=\"").unwrap_or_default();
+        let name = name.split(|byte| *byte == b'"').next().unwrap_or_default();
+        self.gave_up |= ends.len() != 2;
+        if data.len() >= CPP_PART_BYTES {
+            self.names.push(name.to_vec());
+            self.leaf(&data);
+            self.names.pop();
+        }
+    }
+
+    fn utf16(&self, bytes: &[u8], endian: Endian) -> Vec<u8> {
+        let has_high = bytes.iter().any(|byte| *byte >= 0x80);
+        if has_high && self.uses(UTF16_HIGH_BYTE) {
+            return utf16_of_cpp(bytes, endian);
+        }
+        detect::utf16_to_utf8(bytes, endian, &mut budget()).unwrap_or_default()
+    }
+}
+
+/// Step 3.
+fn is_not_divided(location: Location, level: usize, name: &[u8]) -> bool {
+    match name {
+        b"x-chkp-csrf-token" => {
+            location == Location::Body
+                || (level == 1 && matches!(location, Location::Cookie | Location::Header))
+        }
+        b"__fn1522082288" => level == 1 && location == Location::Cookie,
+        _ => false,
+    }
+}
+
+fn stats(bytes: &[u8]) -> Stats {
+    let mut text = Vec::new();
+    detect::decode_entities(bytes, &mut text);
+    Stats::of(&text)
+}
+
+/// The start of the piece in which a decoder stopped, or of the last piece.
+fn piece_with(ends: &[usize], stopped_at: Option<usize>) -> usize {
+    let mut start = 0;
+    let (_, before_last) = ends.split_last().unwrap_or((&0, &[]));
+    for end in before_last {
+        if stopped_at.is_some_and(|at| at < *end) {
+            break;
+        }
+        start = *end;
+    }
+    start
+}
+
+/// C++ takes both bytes of a unit as signed numbers, so a high byte sets all bits above it.
+fn utf16_of_cpp(bytes: &[u8], endian: Endian) -> Vec<u8> {
+    let signed = |byte: u8| i32::from(i8::from_ne_bytes([byte]));
+    let mut out = Vec::new();
+    for unit in bytes.as_chunks::<2>().0 {
+        let (high, low) = match (endian, *unit) {
+            (Endian::Big, [high, low]) | (Endian::Little, [low, high]) => (high, low),
+        };
+        let unit = (signed(high) << 8) | signed(low);
+        let bits = unit.cast_unsigned();
+        let byte = |bits: u32| bits.to_le_bytes().first().copied().unwrap_or_default();
+        let rest = |shift: u32| 0x80 | (byte(bits >> shift) & 0x3f);
+        match bits {
+            0xfeff | 0xffff_feff => {} // The mark for the order of the bytes.
+            0..0x80 => out.push(byte(bits)),
+            0x80..0x800 => out.extend([0xc0 | byte(bits >> 6), rest(0)]),
+            _ => out.extend([0xe0 | byte(bits >> 12), rest(6), rest(0)]),
+        }
+    }
+    out
+}
+
+/// A text as C++ collects it. It writes a piece at its end, so it loses the last one if it stops.
+/// A piece is a run of plain bytes or of escapes.
+#[derive(Default)]
+struct Pieces {
+    /// Without the pieces that are too long for a name.
+    kept: Vec<u8>,
+    all: Vec<u8>,
+    piece: Vec<u8>,
+    is_escaped: bool,
+}
+
+impl Pieces {
+    fn push(&mut self, byte: u8, is_escaped: bool) {
+        if self.is_escaped != is_escaped {
+            self.end();
+        }
+        self.is_escaped = is_escaped;
+        self.piece.push(byte);
+        if is_escaped && self.piece.len() >= CPP_ESCAPED_BYTES {
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
+        if self.kept.len().saturating_add(self.piece.len()) < CPP_NAME_BYTES {
+            self.kept.extend_from_slice(&self.piece);
+        }
+        self.all.append(&mut self.piece);
+    }
+
+    fn end_plain(&mut self) {
+        if !self.is_escaped {
+            self.end();
+        }
+    }
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    let digit = char::from(byte).to_digit(16)?;
+    u8::try_from(digit).ok()
+}
+
+/// The byte of an escape at the start of the text.
+fn escape(rest: &[u8]) -> Option<u8> {
+    match rest {
+        [b'%', high, low, ..] => hex(*high)?.checked_mul(16)?.checked_add(hex(*low)?),
+        _ => None,
+    }
+}
+
+/// An escape that the end cuts off.
+fn is_cut(rest: &[u8]) -> bool {
+    matches!(rest, [b'%']) || matches!(rest, [b'%', digit] if digit.is_ascii_hexdigit())
+}
+
+/// Whether C++ stops at this `%` because of a byte in the escape.
+fn has_raw(rest: &[u8], is_raw: impl Fn(u8) -> bool) -> bool {
+    match rest {
+        [b'%', byte, ..] if is_raw(*byte) => true,
+        [b'%', digit, byte, ..] => digit.is_ascii_hexdigit() && is_raw(*byte),
+        _ => false,
+    }
+}
+
+/// Entries `url-raw-byte`, `url-cut-escape` and `long-name`.
+fn pairs_of_cpp(
+    text: &[u8],
+    (separator, percent, plus): (u8, bool, bool),
+    ends: &[usize],
+    rules: &Rules,
+) -> Decoded {
+    let is_raw = |byte: u8| !(b' '..=b'~').contains(&byte);
+    let mut items = Vec::new();
+    let (mut name, mut value) = (Pieces::default(), Pieces::default());
+    let pair = |name: &mut Pieces, value: &mut Pieces| {
+        let (name, value) = (std::mem::take(name), std::mem::take(value));
+        let is_shorter = name.kept.len() < name.all.len();
+        let name = if is_shorter && rules.uses(LONG_NAME) {
+            name.kept
+        } else {
+            name.all
+        };
+        Item::Field(name, value.all)
+    };
+    let (mut is_in_value, mut is_open) = (false, false);
+    let mut stopped_at = None;
+    let mut has_raw_byte = false;
+    let mut at = 0_usize;
+    while let Some(rest @ [byte, ..]) = text.get(at..) {
+        is_open = true;
+        let part = if is_in_value { &mut value } else { &mut name };
+        if ends.contains(&at) {
+            part.end_plain();
+        }
+        has_raw_byte |= is_raw(*byte);
+        let is_in_escape = percent && has_raw(rest, is_raw);
+        if (is_raw(*byte) || is_in_escape) && rules.uses(URL_RAW_BYTE) {
+            if is_in_escape {
+                part.end_plain();
+            }
+            has_raw_byte = true;
+            stopped_at = Some(at);
+            break;
+        }
+        if percent && is_cut(rest) && rules.uses(URL_CUT_ESCAPE) {
+            part.end_plain();
+            break;
+        }
+        let mut length = 1;
+        if percent && let Some(byte) = escape(rest) {
+            part.push(byte, true);
+            length = 3;
+        } else if *byte == separator {
+            part.end();
+            items.push(pair(&mut name, &mut value));
+            (is_in_value, is_open) = (false, false);
+        } else if *byte == b'=' && !is_in_value {
+            part.end();
+            is_in_value = true;
+        } else if *byte == b'+' && plus {
+            part.push(b' ', true);
+        } else {
+            part.push(*byte, false);
+        }
+        at = at.saturating_add(length);
+    }
+    if at >= text.len() {
+        name.end();
+        value.end();
+    }
+    if is_open {
+        items.push(pair(&mut name, &mut value));
+    }
+    Decoded {
+        items,
+        has_error: has_raw_byte,
+        stopped_at,
+    }
+}
+
+/// Entries `percent-raw-byte` and `percent-cut-escape`.
+fn percent_of_cpp(text: &[u8], rules: &Rules) -> Decoded {
+    let is_raw = |byte: u8| !(b' '..0x80).contains(&byte);
+    let mut out = Pieces::default();
+    let mut stopped_at = None;
+    let mut at = 0_usize;
+    while let Some(rest @ [byte, ..]) = text.get(at..) {
+        if *byte == b'%' {
+            out.end_plain();
+        }
+        if (is_raw(*byte) || has_raw(rest, is_raw)) && rules.uses(PERCENT_RAW_BYTE) {
+            stopped_at = Some(at);
+            break;
+        }
+        if is_cut(rest) && rules.uses(PERCENT_CUT_ESCAPE) {
+            break;
+        }
+        let escaped = escape(rest);
+        out.push(escaped.unwrap_or(*byte), escaped.is_some());
+        at = at.saturating_add(if escaped.is_some() { 3 } else { 1 });
+    }
+    if at >= text.len() {
+        out.end();
+    }
+    Decoded {
+        items: vec![Item::Field(Vec::new(), out.all)],
+        has_error: text.iter().any(|byte| is_raw(*byte)),
+        stopped_at,
+    }
+}
+
+/// Entry `json-empty-name`: below an empty name at the top, a path begins with a dot.
+fn json_of_cpp(text: &[u8], is_outermost: bool, rules: &Rules) -> Option<Decoded> {
+    /// Stands for the empty name. JSON has no such byte in a name.
+    const MARK: &[u8] = b"\x7f\x7f";
+    let mut marked = Vec::new();
+    let (mut open, mut is_string, mut is_name) = (0_usize, false, false);
+    let mut rest = text;
+    while let [byte, after @ ..] = rest {
+        let mut next = after;
+        match byte {
+            b'\\' if is_string => {
+                marked.push(*byte);
+                let (escaped, after) = after.split_at_checked(1).unwrap_or((after, &[]));
+                marked.extend_from_slice(escaped);
+                rest = after;
+                continue;
+            }
+            b'"' => {
+                let is_empty = !is_string && after.starts_with(b"\"");
+                if is_empty && open == 1 && is_name {
+                    marked.push(b'"');
+                    marked.extend_from_slice(MARK);
+                    marked.push(b'"');
+                    next = after.get(1..).unwrap_or_default();
+                    rest = next;
+                    continue;
+                }
+                is_string = !is_string;
+            }
+            b'{' | b'[' if !is_string => {
+                open = open.saturating_add(1);
+                is_name = *byte == b'{';
+            }
+            b'}' | b']' if !is_string => open = open.saturating_sub(1),
+            b':' if !is_string => is_name = false,
+            b',' if !is_string => is_name = open == 1 && text.starts_with(b"{"),
+            _ => {}
+        }
+        marked.push(*byte);
+        rest = next;
+    }
+    let mut decoded = decode(Format::Json, text, None)?;
+    let with_mark = decode(Format::Json, &marked, None)?;
+    if marked.len() == text.len() || with_mark.has_error != decoded.has_error {
+        return Some(decoded);
+    }
+    for (item, marked) in decoded.items.iter_mut().zip(with_mark.items) {
+        if let (Item::Field(name, _), Item::Field(marked, _)) = (item, marked)
+            && let Some(below) = marked.strip_prefix(MARK)
+            && below.starts_with(b".")
+            && is_outermost
+            && rules.uses(JSON_EMPTY_NAME)
+        {
+            *name = below.to_vec();
+        }
+    }
+    Some(decoded)
+}
+
+/// Entries `xml-reference-kept` and `xml-after-error`. The text is changed so that it has the
+/// fields of C++.
+fn xml_of_cpp(text: &[u8], rules: &Rules) -> Option<Decoded> {
+    let original = decode(Format::Xml, text, None)?;
+    let mut changed = Vec::new();
+    let mut rest = text;
+    while let [byte, after @ ..] = rest {
+        rest = after;
+        let end = |sign: u8| after.iter().position(|byte| *byte == sign);
+        match byte {
+            b'&' if let Some(end) = end(b';')
+                && let Some(name) = after.get(..end)
+                && is_unknown_entity(name)
+                && rules.uses(XML_REFERENCE_KEPT) =>
+            {
+                rest = after.get(end..).and_then(|rest| rest.get(1..))?;
+            }
+            b'<' if let Some((name, value)) = unquoted_attribute(after)
+                && rules.uses(XML_AFTER_ERROR) =>
+            {
+                // The element is open, and the value is a text in it.
+                changed.push(b'<');
+                changed.extend_from_slice(name);
+                changed.push(b'>');
+                rest = value;
+            }
+            // C++ reads nothing after such a tag.
+            b'<' if has_wrong_end(after) && rules.uses(XML_AFTER_ERROR) => break,
+            _ => changed.push(*byte),
+        }
+    }
+    let decoded = decode(Format::Xml, &changed, None)?;
+    Some(Decoded {
+        has_error: original.has_error,
+        ..decoded
+    })
+}
+
+fn is_unknown_entity(name: &[u8]) -> bool {
+    let known: [&[u8]; 5] = [b"lt", b"gt", b"amp", b"quot", b"apos"];
+    let is_name = |byte: &u8| byte.is_ascii_alphanumeric();
+    name.first().is_some_and(u8::is_ascii_alphabetic)
+        && name.iter().all(is_name)
+        && !known.contains(&name)
+}
+
+/// The name of an element, and what follows the `=` of its first attribute if that is no quote.
+fn unquoted_attribute(tag: &[u8]) -> Option<(&[u8], &[u8])> {
+    let is_name = |byte: &u8| byte.is_ascii_alphanumeric();
+    let (name, rest) = tag.split_at_checked(tag.iter().position(|byte| !is_name(byte))?)?;
+    let rest = rest.strip_prefix(b" ")?;
+    let (attribute, rest) = rest.split_at_checked(rest.iter().position(|byte| !is_name(byte))?)?;
+    let value = rest.strip_prefix(b"=")?;
+    let is_open = !matches!(value.first(), None | Some(b'"' | b'\''));
+    (is_open && !name.is_empty() && !attribute.is_empty()).then_some((name, value))
+}
+
+/// Whether a `/` that does not end the tag follows the name of an element.
+fn has_wrong_end(tag: &[u8]) -> bool {
+    let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b':';
+    let end = tag.iter().position(|byte| !is_name(byte));
+    let rest = end.filter(|end| *end > 0).and_then(|end| tag.get(end..));
+    matches!(rest, Some([b'/', byte, ..]) if *byte != b'>')
 }

@@ -5,17 +5,20 @@
 //! that and calls it.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, BufRead};
 use std::path::Path;
 
-use oas_decode::{Budget, ContentType, Leaf, LimitKind, Limits, Location, Outcome, Window, detect};
+use oas_decode::{
+    Budget, ContentType, Leaf, LimitKind, Limits, Location, Outcome, Skipped, Window, detect,
+};
 use oas_engine::{
     Cause, Confidence, Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Hit,
-    Learned, Model, NoExceptions, NothingLearned, Reason, RequestHead, Sample, Scan, ScanOf,
-    Scratch, SkipReason, Stage, Switches, Threat, Trace, Verdict, scan, score_field,
+    Learned, Model, NoExceptions, NothingLearned, Phase, Reason, RequestExceptions, RequestHead,
+    Sample, Scan, ScanOf, Scratch, SkipReason, Stage, Switches, Threat, Trace, Verdict, scan,
+    score_field,
 };
 use oas_learn::{AssetState, Client, CommitMode, process};
 
@@ -170,13 +173,19 @@ pub trait Explain {
     fn allows(&self, id: &str) -> bool;
 }
 
-impl Explain for Allowed {
+/// The entries of `docs/differences`. Their rules need to know what the engine was run with.
+struct Listed<'a> {
+    allowed: &'a Allowed,
+    setup: &'a Setup<'a>,
+}
+
+impl Explain for Listed<'_> {
     fn explain(&self, difference: &RequestDifference<'_>) -> BTreeSet<&'static str> {
-        request_rules::explain(difference, self)
+        request_rules::explain(difference, self.allowed, self.setup)
     }
 
     fn allows(&self, id: &str) -> bool {
-        self.contains(id)
+        self.allowed.contains(id)
     }
 }
 
@@ -845,13 +854,23 @@ pub fn compare_replayed(
     }
 }
 
-/// Records all steps of an inspection.
-#[derive(Default)]
-struct Recorder(Vec<RecordedValue>);
+/// Names and values of the fields in a body.
+type BodyFields = RefCell<Vec<(Vec<u8>, Vec<u8>)>>;
 
-impl Trace for Recorder {
+/// Records all steps of an inspection.
+struct Recorder<'a> {
+    values: Vec<RecordedValue>,
+    /// The exceptions for the whole request need them before the inspection has ended.
+    body: &'a BodyFields,
+}
+
+impl Trace for Recorder<'_> {
     fn value(&mut self, leaf: &Leaf<'_>, rescan: bool) {
-        self.0.push(RecordedValue {
+        if leaf.location == Location::Body {
+            let field = (leaf.name.to_vec(), leaf.value.to_vec());
+            self.body.borrow_mut().push(field);
+        }
+        self.values.push(RecordedValue {
             location: leaf.location,
             name: leaf.name.to_vec(),
             value: leaf.value.to_vec(),
@@ -862,14 +881,37 @@ impl Trace for Recorder {
         });
     }
 
+    /// C++ scans an empty text with a name of its own here.
+    fn content(&mut self, location: Location, name: &[u8], what: Skipped, rescan: bool) {
+        let last: &[u8] = match what {
+            Skipped::Pdf => b"PDF",
+            Skipped::File(_) => b"BinaryFileSkip",
+            Skipped::SensorData => b"SENSOR_DATA",
+        };
+        let dot: &[u8] = if name.is_empty() { b"" } else { b"." };
+        self.values.push(RecordedValue {
+            location,
+            name: [name, dot, last].concat(),
+            value: Vec::new(),
+            window: Window::Only,
+            rescan,
+            skipped: None,
+            scans: vec![RecordedScan {
+                of: ScanOf::Value,
+                findings: None,
+                scored: None,
+            }],
+        });
+    }
+
     fn skipped(&mut self, why: SkipReason) {
-        if let Some(value) = self.0.last_mut() {
+        if let Some(value) = self.values.last_mut() {
             value.skipped = Some(why);
         }
     }
 
     fn scan(&mut self, of: ScanOf, _input: &[u8], result: &Scan) {
-        if let Some(value) = self.0.last_mut() {
+        if let Some(value) = self.values.last_mut() {
             value.scans.push(RecordedScan {
                 of,
                 findings: result.findings.clone(),
@@ -879,7 +921,8 @@ impl Trace for Recorder {
     }
 
     fn scored(&mut self, score: &FieldScore, _accepted: Option<bool>) {
-        let scan = self.0.last_mut().and_then(|value| value.scans.last_mut());
+        let last = self.values.last_mut();
+        let scan = last.and_then(|value| value.scans.last_mut());
         if let Some(scan) = scan {
             scan.scored = Some(score.clone());
         }
@@ -909,7 +952,7 @@ impl<'a> Setup<'a> {
 ///
 /// The user limits are no part of the inspection. So their result is taken from the answer of C++:
 /// a request that they end is blocked or accepted here too, and at the same place.
-fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorded {
+pub(crate) fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorded {
     let policy = setup.policy.map(|policy| policy.for_case(case));
     let exceptions: &dyn FieldExceptions = match &policy {
         Some(policy) => policy,
@@ -933,7 +976,6 @@ fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorde
         uri: &case.uri,
         headers: &headers,
     };
-    let of_request = policy.as_ref().map(|policy| policy.for_request(&head));
     let user_limit = cpp
         .limits
         .head
@@ -943,7 +985,16 @@ fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorde
     } else {
         case.body()
     };
-    let mut recorder = Recorder::default();
+    let fields = BodyFields::default();
+    let mut recorder = Recorder {
+        values: Vec::new(),
+        body: &fields,
+    };
+    let mut of_request = |phase| match (&policy, phase) {
+        (None, _) => RequestExceptions::default(),
+        (Some(policy), Phase::AfterHeaders) => policy.for_request(&head),
+        (Some(policy), Phase::Final) => policy.with_body(&head, &fields.borrow()),
+    };
     let processed = process(
         &mut AssetState::new(),
         &engine,
@@ -955,7 +1006,7 @@ fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorde
         &body,
         // The verdicts for the other confidences follow from the threat.
         &rules(Confidence::Critical),
-        &of_request.unwrap_or_default(),
+        &mut of_request,
         CommitMode::Twice,
         &mut recorder,
     );
@@ -971,7 +1022,7 @@ fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorde
     let numbers =
         |verdict: &Verdict| (verdict.cause != Cause::Accepted).then(|| Numbers::from(verdict));
     let mut recorded = Recorded {
-        values: recorder.0,
+        values: recorder.values,
         best_head: processed.report.best_after_head,
         best_end: last.and(processed.report.best),
         head: numbers(after_head),
@@ -1022,6 +1073,8 @@ fn replay(
     let policy = setup.policy.map(|policy| policy.for_case(case));
     let keys = Keys::new(case);
     let is_wbxml = OnceCell::new();
+    let content_type = case.header("content-type").map(ContentType::detect);
+    let has_wbxml_type = content_type == Some(ContentType::Wbxml);
     let mut scratch = Scratch::default();
     let mut replayed = Vec::new();
     let mut name_findings = None;
@@ -1070,7 +1123,10 @@ fn replay(
                 Some(policy) => policy.rule(location, name, &findings),
                 None => FieldRule::default(),
             };
-            let wbxml = location == Location::Body && *is_wbxml.get_or_init(|| has_wbxml(case));
+            // The type is about the body itself, not about what is in it.
+            let wbxml = location == Location::Body
+                && (*is_wbxml.get_or_init(|| detect::is_wbxml(&case.body()))
+                    || (record.depth == 0 && has_wbxml_type));
             let hit = Hit {
                 location,
                 name,
@@ -1097,12 +1153,6 @@ fn replay(
         });
     }
     Ok(replayed)
-}
-
-/// Whether the body is WBXML or its type says so.
-fn has_wbxml(case: &RequestCase) -> bool {
-    let kind = case.header("content-type").map(ContentType::detect);
-    kind == Some(ContentType::Wbxml) || detect::is_wbxml(&case.body())
 }
 
 /// Adds what the scan of the name found and the one of the value did not.
@@ -1154,8 +1204,9 @@ pub fn compare_request_with(
 ) -> Compared {
     let recorded = record(case, cpp, setup);
     let replay = || replay(case, cpp, setup);
+    let rules = Listed { allowed, setup };
     Compared {
-        result: compare_recorded(case, cpp, &recorded, up_to, allowed, &replay),
+        result: compare_recorded(case, cpp, &recorded, up_to, &rules, &replay),
         verdicts: recorded.verdicts,
         has_joined_parts: has_joined_parts(cpp, &recorded),
         has_doubtful_parts: has_doubtful_parts(cpp, &recorded),
@@ -1302,9 +1353,24 @@ impl Summary {
         }
     }
 
-    /// Every request was compared, and at most 1 in 10,000 has no usable answer.
+    /// The run got to its end, at most 1 in 10,000 requests has no usable answer, and at least one
+    /// was compared.
     pub fn is_complete(&self) -> bool {
-        self.stopped.is_none() && self.unusable.saturating_mul(10_000) <= self.requests
+        let was_compared = self.equal > 0 || !self.explained.is_empty() || !self.differs.is_empty();
+        self.stopped.is_none()
+            && self.unusable.saturating_mul(10_000) <= self.requests
+            && was_compared
+    }
+
+    /// The requests over a limit, those near a threshold, and those that are equal but for
+    /// doubtful joins.
+    fn not_compared(&self) -> [u64; 3] {
+        let over_a_limit = self.over_a_limit.values().copied();
+        [
+            over_a_limit.fold(0, u64::saturating_add),
+            self.near_threshold,
+            self.equal_but_doubtful,
+        ]
     }
 
     /// The exit code of the command.
@@ -1315,6 +1381,8 @@ impl Summary {
             3
         } else if self.consent_open > 0 {
             4
+        } else if self.not_compared() != [0; 3] {
+            5
         } else {
             0
         }
@@ -1329,7 +1397,7 @@ impl fmt::Display for Summary {
             "incomplete"
         };
         writeln!(f, "The run is {state}.")?;
-        writeln!(f, "{} requests compared", self.requests)?;
+        writeln!(f, "{} requests", self.requests)?;
         writeln!(f, "equal: {}", self.equal)?;
         writeln!(
             f,
@@ -1340,6 +1408,13 @@ impl fmt::Display for Summary {
             writeln!(f, "{id}: {count}")?;
         }
         writeln!(f, "consent open: {}", self.consent_open)?;
+        let [limit, near, doubtful] = self.not_compared();
+        let all = limit.saturating_add(near).saturating_add(doubtful);
+        writeln!(
+            f,
+            "not compared: {all} (over a limit {limit}, near a threshold {near}, \
+             equal but for doubtful joins {doubtful})"
+        )?;
         writeln!(f, "near a threshold: {}", self.near_threshold)?;
         for (kind, count) in &self.over_a_limit {
             writeln!(f, "over the limit {kind}: {count}")?;

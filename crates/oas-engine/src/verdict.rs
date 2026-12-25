@@ -6,6 +6,9 @@ use oas_decode::Location;
 
 use crate::{Class, Finding, HistoryKey, Reputation, Standing, StateEvent, step};
 
+/// Takes the place of the reputation in what is learned, if every score counts.
+const ANY_SCORE_REPUTATION: f64 = 10.0;
+
 /// What the verdict is about.
 #[derive(Clone, Copy, Debug)]
 pub struct Evidence<'a> {
@@ -16,6 +19,8 @@ pub struct Evidence<'a> {
     pub best: Option<&'a Finding>,
     /// No limit was hit so far.
     pub complete: bool,
+    /// The engine also reports findings with a score that is too low to matter.
+    pub any_score: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +142,11 @@ pub fn evaluate(
             .prevent
             .is_some_and(|confidence| verdict.threat >= blocks_from(confidence));
         if verdict.block || phase == Phase::Final {
-            let reputation = verdict.standing.relative;
+            let reputation = if evidence.any_score {
+                ANY_SCORE_REPUTATION
+            } else {
+                verdict.standing.relative
+            };
             effects
                 .events
                 .push(learn_score(evidence.best, class, reputation));
