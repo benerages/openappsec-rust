@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::{Collect, Fields, kv};
 use oas_decode::{Budget, Decoder, LimitKind, Limits, Outcome, Xml};
 
@@ -355,6 +357,91 @@ fn defaults_that_are_no_fields_hit_the_work_limit() {
     let (fields, outcome) = run(input.as_bytes());
     assert_eq!(outcome, Outcome::Incomplete(LimitKind::Work));
     assert!(fields.len() < 5_000);
+}
+
+/// Input that needs more than `each` units of work for each of its `steps`, but less than twice
+/// as many.
+fn check_work_of_steps(input: &str, steps: usize, each: usize) {
+    for (each, is_enough) in [(each, false), (each * 2, true)] {
+        let limits = Limits {
+            work_bytes: (input.len() + each * steps) as u64,
+            ..Limits::default()
+        };
+        let (_, outcome) = run_with(limits, input.as_bytes());
+        let expected = if is_enough {
+            COMPLETE
+        } else {
+            Outcome::Incomplete(LimitKind::Work)
+        };
+        assert_eq!(outcome, expected, "{limits:?}");
+    }
+}
+
+#[test]
+fn each_reference_in_the_value_of_an_entity_is_more_work_than_its_bytes() {
+    let inner = "&e;".repeat(100);
+    let outer = "&f;".repeat(1_000);
+    let input = format!("<!DOCTYPE a [<!ENTITY e \"\"><!ENTITY f \"{inner}\">]><a>{outer}</a>");
+    check_work_of_steps(&input, 100 * 1_000, 32);
+}
+
+#[test]
+fn each_default_of_an_element_is_more_work_than_its_bytes() {
+    let mut input = String::from("<!DOCTYPE a [<!ATTLIST a ");
+    for at in 0..100 {
+        input += &format!("xmlns:p{at} CDATA 'u:' ");
+    }
+    input += &format!(">]><r>{}</r>", "<a/>".repeat(1_000));
+    check_work_of_steps(&input, 100 * 1_000, 64);
+}
+
+/// The shortest of some runs, so that other load on the machine counts less.
+fn time(input: &str) -> Duration {
+    let runs = (0..5).map(|_| {
+        let start = Instant::now();
+        assert_eq!(run(input.as_bytes()).1, COMPLETE);
+        start.elapsed()
+    });
+    runs.min().unwrap()
+}
+
+/// `input` makes a document with this name of an element and this many attributes. Together they
+/// may take little more time than each of them alone.
+fn check_long_name(input: impl Fn(&str, usize) -> String) {
+    let long = "a".repeat(200_000);
+    let alone = time(&input("a", 5_000)) + time(&input(&long, 1));
+    let both = time(&input(&long, 5_000));
+    assert!(both < alone * 8, "{both:?}, alone {alone:?}");
+}
+
+#[test]
+fn the_name_of_an_element_is_not_read_again_for_each_attribute() {
+    // Declarations of prefixes are no fields. So the long path does not count for the output.
+    check_long_name(|name, count| {
+        let mut input = format!("<!DOCTYPE a [<!ATTLIST b k CDATA ''>]><{name}");
+        for at in 0..count {
+            input += &format!(" xmlns:k{at}=''");
+        }
+        input + "/>"
+    });
+}
+
+#[test]
+fn the_name_of_an_element_is_not_read_again_for_each_declaration() {
+    check_long_name(|name, count| {
+        let declarations = " k CDATA ''".repeat(count);
+        format!("<!DOCTYPE a [<!ATTLIST {name}{declarations}>]><b/>")
+    });
+}
+
+#[test]
+fn an_attlist_that_cannot_be_read_to_its_end_keeps_what_was_declared() {
+    for rest in ["l>]><a/>", "1<a/>", "l CDATA '2'1<a/>"] {
+        let input = format!("<!DOCTYPE a [<!ATTLIST a k CDATA '1' {rest}");
+        let (fields, outcome) = run(input.as_bytes());
+        assert!(matches!(outcome, Outcome::Malformed { .. }), "{input}");
+        assert_eq!(fields, kv(&[("a.k", "1"), ("a", "")]), "{input}");
+    }
 }
 
 #[test]

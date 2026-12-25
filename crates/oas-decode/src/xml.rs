@@ -69,6 +69,10 @@ impl Decoder for Xml {
 /// Input up to this length is not decoded.
 const SHORT: usize = 4;
 
+/// Work for one step that repeats for a few bytes of the input, on top of its bytes. This keeps
+/// the count near the time that a step takes.
+const STEP_WORK: usize = 32;
+
 /// Decodes the whole input and returns the offset of the first error.
 fn decode(data: &[u8], budget: &mut Budget, sink: &mut dyn Sink) -> Result<Option<u64>, LimitKind> {
     let mut encoding = Encoding::of(data);
@@ -950,7 +954,14 @@ impl<'t> Run<'t, '_> {
         }
         self.path.extend_from_slice(local);
 
-        let (attributes, end) = self.attributes(name)?;
+        let (mut attributes, end) = self.attributes()?;
+        if let Some(types) = self.document_type.elements.get(name) {
+            for Attribute { name, value, .. } in &mut attributes {
+                if types.attributes.get(name) == Some(&false) {
+                    *value = without_extra_spaces(value);
+                }
+            }
+        }
         self.declare_prefixes(name, &attributes)?;
         self.report_attributes(name, &attributes)?;
         self.check_prefix(prefix, name, at);
@@ -967,10 +978,7 @@ impl<'t> Run<'t, '_> {
 
     /// Reads the attributes of a start tag and its end. If one of them cannot be read, there is no
     /// end, and only the ones before it are returned.
-    fn attributes(
-        &mut self,
-        element: &[u8],
-    ) -> Result<(Vec<Attribute<'t>>, Option<TagEnd>), LimitKind> {
+    fn attributes(&mut self) -> Result<(Vec<Attribute<'t>>, Option<TagEnd>), LimitKind> {
         let mut attributes = Vec::new();
         self.reader.blanks();
         loop {
@@ -990,11 +998,7 @@ impl<'t> Run<'t, '_> {
                 self.reader.blanks();
                 value = self.value()?;
             }
-            if let Some(mut value) = value {
-                let types = self.document_type.elements.get(element);
-                if types.is_some_and(|types| types.attributes.get(name) == Some(&false)) {
-                    value = without_extra_spaces(&value);
-                }
+            if let Some(value) = value {
                 attributes.push(Attribute { at, name, value });
                 if self.reader.blanks() {
                     continue;
@@ -1075,9 +1079,10 @@ impl<'t> Run<'t, '_> {
         let at = self.reader.offset();
         let types = self.document_type.elements.get(element);
         let defaults = types.into_iter().flat_map(|types| &types.defaults);
-        // They are looked at again for each element.
+        // They are looked at again for each element, here and in `report_attributes`.
         let defaults = defaults.map(|(name, value)| {
-            let work = name.len().saturating_add(value.len());
+            let bytes = name.len().saturating_add(value.len());
+            let work = bytes.saturating_add(STEP_WORK).saturating_mul(2);
             (at, *name, value, work)
         });
         for (at, name, value, work) in given.chain(defaults) {
@@ -1364,6 +1369,7 @@ impl<'t> Run<'t, '_> {
             }
             let start = out.len();
             let mut count = rest.iter().take_while(|byte| **byte != b'&').count();
+            let mut work = count;
             let mut inner = None;
             if count > 0 {
                 out.extend(rest.iter().take(count));
@@ -1371,6 +1377,8 @@ impl<'t> Run<'t, '_> {
                 let mut reader = Reader::new(rest, 0);
                 let reference = reader.reference();
                 count = reader.offset();
+                // A name is read character by character and then looked up.
+                work = count.saturating_mul(4).saturating_add(STEP_WORK);
                 match reference {
                     Reference::Char(char) => push_char(out, char),
                     Reference::Entity(name, whole) => {
@@ -1392,7 +1400,7 @@ impl<'t> Run<'t, '_> {
                 }
             }
             *at = at.saturating_add(count);
-            self.budget.work(count)?;
+            self.budget.work(work)?;
             self.budget.output(out.len().saturating_sub(start))?;
             open.extend(inner.map(|entity| (entity, 0)));
         }
@@ -1585,6 +1593,17 @@ impl<'t> Run<'t, '_> {
             self.reader.error();
             return Ok(());
         };
+        // Taken out of the map, so that the name is not looked up again for each attribute.
+        let mut types = self.document_type.elements.remove(element);
+        let result = self.declared_attributes(types.get_or_insert_default());
+        self.document_type
+            .elements
+            .extend(types.map(|types| (element, types)));
+        Ok(result?)
+    }
+
+    /// Reads the attributes of an `ATTLIST` and its end.
+    fn declared_attributes(&mut self, types: &mut ElementType<'t>) -> Result<(), LimitKind> {
         self.reader.blanks();
         while !self.reader.at(b">") {
             let Some(name) = self.reader.name() else {
@@ -1614,7 +1633,6 @@ impl<'t> Run<'t, '_> {
                 self.reader.error();
                 return Ok(());
             }
-            let types = self.document_type.elements.entry(element).or_default();
             if let Entry::Vacant(entry) = types.attributes.entry(name) {
                 entry.insert(is_cdata);
                 types.defaults.extend(value.map(|value| {
