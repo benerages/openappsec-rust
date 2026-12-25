@@ -63,6 +63,16 @@ Each value, also one that a decoder reports, is handled in parts of 65536 bytes.
 - If a later part gives a `KeyValue` that is not empty, the decoder does not get this part.
 - An empty piece of input is not the end of a value. Entry `empty-part`.
 
+### Parts that overlap
+
+`Context::long_values` chooses between two values. `Parts` is the above. With `Overlapping { bytes }` a leaf that is a part `Middle` or `Last` begins with the last `bytes` bytes of the part before it. With 1024, the leaves of a value of 70000 bytes are 0..65536 and 64512..70000. A text of up to 1025 bytes on the border of two such leaves is then whole in one of them. This is not in C++, and the engine uses `Parts` so far.
+
+- The parts themselves stay the same. Decoders, the Base64 test, the statistics, the split, `json_param` and the notes get each byte once, so all fields are as with `Parts`. A leaf has up to 65536 + `bytes` bytes.
+- What comes out of a part has no overlap: the pieces of a split, the value after a name in step 12 and the value of a `KeyValue`. There is no leaf for such a part, but the leaf of the part after it has the overlap. If a decoder or a split gives a value of more than 65536 bytes, that value has parts of its own, and these overlap.
+- The overlap is the raw text, as it stands in the value. Nothing is decoded in it, neither Base64 nor UTF-16 nor the escapes of a cookie. After a part that was decoded from Base64 on its own, the next leaf begins with the end of the Base64 text. A part that was decoded itself is a leaf of the raw end of the part before and then the decoded text. So a text on the border of two decoded parts is still whole in neither.
+- `bytes` is less than a part. From 65536 on it counts as 32768. 0 is the same as `Parts`.
+- The bytes of the overlap count as work and output for each leaf that has them, but not for `ratio`, because they are reported again. If this hits a limit, the result is `Incomplete`, and the leaf still has all its bytes.
+
 ## Steps for one part
 
 `v` is the part. "Depth" is the number of values around this one plus 1. It follows from the nesting alone. Entry `depth-lost`.

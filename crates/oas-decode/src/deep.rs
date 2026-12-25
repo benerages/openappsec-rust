@@ -12,7 +12,7 @@ use crate::base64::{self, Finding};
 use crate::detect::{
     decode_entities, has_bare_utf8, is_nosql_key, is_wbxml, json_param, unquote, utf16_to_utf8,
 };
-use crate::window::Parts;
+use crate::window::{Cut, Parts};
 use crate::{
     BinaryText, Budget, Choice, Confluence, Context, Decoder, Delimited, FileTail, FileType,
     Format, GraphQl, Gzip, Html, Json, LimitKind, Location, Multipart, Outcome, Pairs, PdfTail,
@@ -81,6 +81,7 @@ pub trait LeafSink {
 /// on each call.
 ///
 /// - A value from 65,537 bytes on is examined in parts. How the input is cut does not matter.
+///   `Context::long_values` tells whether a leaf also has the end of the part before.
 /// - After an error of a decoder the value itself is a leaf too. So the outcome is `Complete` or
 ///   `Incomplete`, never `Malformed`.
 /// - After a limit was hit, `push` returns the first one each time but goes on: what is not taken
@@ -153,6 +154,8 @@ enum Decoding {
 #[derive(Debug)]
 struct Part {
     window: Window,
+    /// The raw end of the part before. Only a leaf gets it, in front of its text.
+    overlap: Vec<u8>,
     value: Vec<u8>,
     /// What takes the place of the value for the decoder and as a leaf.
     text: Option<Vec<u8>>,
@@ -172,6 +175,7 @@ impl Part {
 #[derive(Debug)]
 struct Kept {
     window: Window,
+    overlap: Vec<u8>,
     text: Vec<u8>,
     /// Its name ends with `#base64`.
     is_decoded: bool,
@@ -226,8 +230,8 @@ impl Deep {
         };
         while !part.is_empty() {
             part = self.input.fill(part);
-            if let Some((window, value)) = self.input.cut() {
-                self.examine(window, value, &mut env);
+            if let Some(cut) = self.input.cut(context.long_values) {
+                self.examine(cut, &mut env);
             }
         }
         self.limit.map_or(Ok(()), Err)
@@ -244,13 +248,13 @@ impl Deep {
             budget,
             sink,
         };
-        let (window, value) = self.input.last();
-        self.examine(window, value, &mut env);
+        let last = self.input.last();
+        self.examine(last, &mut env);
         self.limit.map_or(Outcome::Complete, Outcome::Incomplete)
     }
 
     /// One part of the value of the caller.
-    fn examine(&mut self, window: Window, value: Vec<u8>, env: &mut Env<'_>) {
+    fn examine(&mut self, cut: Cut, env: &mut Env<'_>) {
         if self.open.is_empty() {
             let own = mem::take(&mut self.own);
             let has_base = matches!(
@@ -259,14 +263,14 @@ impl Deep {
             );
             let is_named = !own.is_empty() || !has_base;
             let mut root = self.value(None, &own, is_named, false, env);
-            if own.is_empty() && value.is_empty() {
+            if own.is_empty() && cut.bytes.is_empty() {
                 root.close(env.budget);
                 return;
             }
-            root.start(window, value);
+            root.start(cut);
             self.open.push(root);
         } else if let Some(root) = self.open.last_mut() {
-            root.start(window, value);
+            root.start(cut);
         }
         self.run(env);
     }
@@ -283,8 +287,9 @@ impl Deep {
             if value.part.is_none()
                 && let Some(rest) = &mut value.rest
             {
-                let (window, bytes) = rest.cut().unwrap_or_else(|| rest.last());
-                value.start(window, bytes);
+                let cut = rest.cut(env.context.long_values);
+                let cut = cut.unwrap_or_else(|| rest.last());
+                value.start(cut);
             }
             let Some((mut part, step)) = value.part.take() else {
                 self.open.push(value);
@@ -462,7 +467,8 @@ impl Deep {
             Step::Finished(_) | Step::FinishedAgain(_) => Ok(Step::Itself),
             Step::Itself => self.itself(value, part, env),
             Step::Leaf => {
-                self.leaf(value, part.window, part.name_len, part.text(), env);
+                let overlap = &part.overlap;
+                self.long_leaf(value, part.window, part.name_len, overlap, part.text(), env);
                 Ok(Step::End)
             }
             Step::End => Ok(Step::End),
@@ -749,7 +755,7 @@ impl Deep {
         if !value.kept.is_empty() {
             for kept in mem::take(&mut value.kept) {
                 let name_len = self.set_name(value, kept.is_decoded);
-                self.leaf(value, kept.window, name_len, &kept.text, env);
+                self.long_leaf(value, kept.window, name_len, &kept.overlap, &kept.text, env);
             }
             return Ok(Step::End);
         }
@@ -776,6 +782,29 @@ impl Deep {
             return Ok(Step::End);
         }
         Ok(Step::Leaf)
+    }
+
+    /// A leaf that can be a part of a long value. It begins with the end of the part before.
+    ///
+    /// These bytes are there also after a limit, so that nothing on the border is lost.
+    fn long_leaf(
+        &mut self,
+        value: &Value,
+        window: Window,
+        name_len: usize,
+        overlap: &[u8],
+        text: &[u8],
+        env: &mut Env<'_>,
+    ) {
+        if overlap.is_empty() {
+            return self.leaf(value, window, name_len, text, env);
+        }
+        let work = env.budget.work(overlap.len());
+        // They were in a leaf or a field before, so they do not count for `ratio`.
+        let output = env.budget.repeat(overlap.len());
+        self.note_limit(work.and(output));
+        let text = [overlap, text].concat();
+        self.leaf(value, window, name_len, &text, env);
     }
 
     /// Step 13.
@@ -807,10 +836,11 @@ impl Deep {
 }
 
 impl Value {
-    fn start(&mut self, window: Window, value: Vec<u8>) {
+    fn start(&mut self, cut: Cut) {
         let part = Part {
-            window,
-            value,
+            window: cut.window,
+            overlap: cut.overlap,
+            value: cut.bytes,
             text: None,
             stats: Stats::default(),
             name_len: self.own.end,
@@ -858,6 +888,7 @@ impl Value {
             let text = part.text.take();
             self.kept.push(Kept {
                 window: part.window,
+                overlap: mem::take(&mut part.overlap),
                 text: text.unwrap_or_else(|| mem::take(&mut part.value)),
                 is_decoded,
             });

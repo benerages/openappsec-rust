@@ -12,7 +12,9 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
-use oas_decode::{FileType, Leaf, LimitKind, Limits, Location, SampleType, Skipped, TypeSet};
+use oas_decode::{
+    FileType, Leaf, LimitKind, Limits, Location, LongValues, SampleType, Skipped, TypeSet,
+};
 use oas_engine::{
     Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
     NoExceptions, NoTrace, NothingLearned, Pool, Reason, Report, RequestHead, Scan, ScanEvent,
@@ -1026,4 +1028,86 @@ fn head_and_body_each_have_the_whole_limit_for_input() {
     let uri = b"/?c=1234567890123456789";
     assert_eq!(gaps(uri, &[]), gaps(uri, &[body]));
     assert!(gaps(uri, &[body]).contains(&is_over(Location::UrlParam)));
+}
+
+/// With parts of long values that overlap.
+fn overlapping<'a>(bytes: usize) -> Engine<'a> {
+    let mut engine = engine();
+    engine.switches.long_values = LongValues::Overlapping { bytes };
+    engine
+}
+
+const BORDER: &[u8] = b"1 union select";
+
+/// `BORDER` at this place, with other text around it.
+fn with_border_text(at: usize) -> Vec<u8> {
+    let filler = |count| b"1 ".iter().copied().cycle().take(count);
+    let mut value: Vec<u8> = filler(at).collect();
+    value.extend_from_slice(b" ");
+    value.extend_from_slice(BORDER);
+    value.extend(b" ".iter().copied().chain(filler(200)));
+    value
+}
+
+#[test]
+fn a_text_on_the_border_of_two_windows_is_found() {
+    let find = |engine: &Engine<'_>, at| trace(engine, &head(b"/", &[]), &[&with_border_text(at)]);
+    let (_, alone) = find(&engine(), 1_000);
+    let alone = alone.best.unwrap();
+    let mut missing = 0;
+    for at in 65_536 - 64..=65_536 + 64 {
+        let (values, report) = find(&overlapping(1024), at);
+        assert_eq!(values.len(), 3);
+        assert!(report.is_complete());
+        let found = report.best.unwrap();
+        assert_eq!(found.location, Location::Body);
+        assert_eq!(found.score, alone.score, "{at}");
+        assert_eq!(found.patterns, alone.patterns, "{at}");
+        assert_eq!(found.attack_types, alone.attack_types, "{at}");
+        let (_, report) = find(&engine(), at);
+        missing += usize::from(report.best.is_none_or(|found| found.score != alone.score));
+    }
+    assert!(missing > 0);
+}
+
+#[test]
+fn a_find_in_the_overlap_counts_once() {
+    // The text is whole at the end of the first part and in the overlap.
+    let value = with_border_text(65_536 - 150);
+    let (values, report) = trace(&overlapping(1024), &head(b"/", &[]), &[&value]);
+    let scores = |value: &Value| value.scored.iter().map(|(score, _)| score.score).collect();
+    let scores: Vec<Vec<f64>> = values.iter().map(scores).collect();
+    let best = report.best.unwrap();
+    let score = best.score.score;
+    assert_eq!(scores[1..], [vec![score], vec![score]]);
+    // The first of the two is the best one, and it is the same as without an overlap.
+    let accepted: Vec<_> = values[1..].iter().map(|value| value.scored[0].1).collect();
+    assert_eq!(accepted, [Some(true), Some(false)]);
+    let (_, parts) = trace(&engine(), &head(b"/", &[]), &[&value]);
+    assert_eq!(parts.best.unwrap(), best);
+}
+
+#[test]
+fn work_grows_by_less_than_two_percent() {
+    let body = b"some words 12 ".repeat(1024 * 1024 / 14);
+    // The smallest limit that is enough is what was counted.
+    let work = |mut engine: Engine<'_>| {
+        let (mut low, mut high) = (0, Limits::default().work_bytes);
+        while low < high {
+            engine.limits.work_bytes = (low + high) / 2;
+            if inspect(&engine, &head(b"/", &[]), &body).is_complete() {
+                high = engine.limits.work_bytes;
+            } else {
+                low = engine.limits.work_bytes + 1;
+            }
+        }
+        low
+    };
+    let (parts, overlapping) = (work(engine()), work(overlapping(1024)));
+    assert!(parts < Limits::default().work_bytes);
+    assert!(overlapping > parts);
+    assert!(
+        (overlapping - parts) * 100 < parts * 2,
+        "{parts} {overlapping}"
+    );
 }
