@@ -567,6 +567,54 @@ fn an_enter_has_a_leave() {
     }
 }
 
+/// The work that a further block or member counts.
+const SETUP: u64 = 2048;
+
+/// `count` times five bytes with four empty blocks. They have the fixed codes, and none is the
+/// last one.
+fn empty_blocks(count: usize) -> Vec<u8> {
+    b"\x02\x08\x20\x80\0".repeat(count)
+}
+
+#[test]
+fn further_blocks_and_members_count_as_work() {
+    let one = gzip(b"hello");
+    let blocks = [&one[..10], &empty_blocks(1), &one[10..]].concat();
+    let members = [&one[..], &one, &one].concat();
+    for (data, further, value) in [
+        (&one, 0, &b"hello"[..]),
+        (&blocks, 4, b"hello"),
+        (&members, 2, b"hellohellohello"),
+    ] {
+        let work_bytes = data.len() as u64 + further * SETUP;
+        let limits = |work_bytes| Limits {
+            work_bytes,
+            ..Limits::default()
+        };
+        let expected = (field(value), Outcome::Complete);
+        assert_eq!(decode(&[data], limits(work_bytes)), expected);
+        let (_, outcome) = decode(&[data], limits(work_bytes - 1));
+        assert_eq!(outcome, Outcome::Incomplete(LimitKind::Work));
+    }
+}
+
+#[test]
+fn many_empty_blocks_or_members_end_at_the_limit() {
+    let size = Limits::default().body_bytes as usize;
+    let nothing = gzip(b"");
+    let blocks = [&nothing[..10], &empty_blocks((size - 10) / 5)].concat();
+    let members = nothing.repeat(size / nothing.len());
+    for data in [blocks, members] {
+        let whole = decode(&[&data], Limits::default());
+        let expected = (field(b""), Outcome::Incomplete(LimitKind::Work));
+        assert_eq!(whole, expected);
+        for size in [7, 1000, 1025] {
+            let pieces: Vec<&[u8]> = data.chunks(size).collect();
+            assert_eq!(decode(&pieces, Limits::default()), whole, "{size}");
+        }
+    }
+}
+
 // Pieces.
 
 fn inputs() -> Vec<Vec<u8>> {
@@ -650,6 +698,49 @@ fn the_ratio_does_not_depend_on_the_pieces() {
                 let pieces: Vec<&[u8]> = data.chunks(size).collect();
                 assert_eq!(decode(&pieces, limits).1, whole.1, "{size}");
                 assert!(decode(&pieces, limits) == whole, "{size}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_limit_inside_a_block_does_not_depend_on_the_pieces() {
+    // Bytes that do not get smaller (xorshift).
+    let mut state = 1u32;
+    let mut noise = |count: usize| -> Vec<u8> {
+        let next = |_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        };
+        (0..count).map(next).collect()
+    };
+    let data = gzip(&[noise(2060), vec![0; 80_000], noise(9000)].concat());
+    assert!(data.len() > 11_000);
+    let usual = Limits::default();
+    for limit in [1, 1023, 1024, 1025, 2100, 2400, 2500, 3000] {
+        for limits in [
+            Limits {
+                body_bytes: limit,
+                ..usual
+            },
+            Limits {
+                work_bytes: limit,
+                ..usual
+            },
+            Limits {
+                body_bytes: limit,
+                work_bytes: limit,
+                ..usual
+            },
+        ] {
+            let whole = decode(&[&data], limits);
+            for size in [1, 7, 500, 1024, 1025, 5000] {
+                let pieces: Vec<&[u8]> = data.chunks(size).collect();
+                let (fields, outcome) = decode(&pieces, limits);
+                assert_eq!(outcome, whole.1, "{limits:?} {size}");
+                assert!(fields == whole.0, "{limits:?} {size}");
             }
         }
     }

@@ -16,12 +16,16 @@ const PATH: &[u8] = b"gzip";
 const BLOCK: usize = 1024;
 /// The inflater writes at most this much in one call.
 const PIECE: usize = 4096;
+/// Each further block or member counts this much work, also if it is empty: the inflater prepares
+/// its tables again.
+const SETUP: usize = 2048;
 
 /// There can be more input, and the output holds all data of the member so far. With this the
 /// inflater refuses distances that go back beyond the start of the member. `flate2` does not offer
-/// it, so its backend is called directly.
+/// it, so its backend is called directly. It stops after each block, so that blocks can be counted.
 const INFLATE_FLAGS: u32 = inflate_flags::TINFL_FLAG_HAS_MORE_INPUT
-    | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
+    | inflate_flags::TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
 
 const TEXT: u8 = 0x01;
 const HEADER_CHECKSUM: u8 = 0x02;
@@ -182,7 +186,7 @@ impl Gzip {
             let step = if let State::Deflate(format) = self.state {
                 self.inflate(format, rest, budget)
             } else {
-                self.byte(byte).map(|()| after)
+                self.byte(byte, budget).map(|()| after)
             };
             match step {
                 Ok(left) => {
@@ -201,7 +205,7 @@ impl Gzip {
     }
 
     /// Reads one byte outside the Deflate data.
-    fn byte(&mut self, byte: u8) -> Result<(), Stop> {
+    fn byte(&mut self, byte: u8, budget: &mut Budget) -> Result<(), Stop> {
         let here = Stop::Malformed(self.offset);
         let before = |count| Stop::Malformed(self.offset.saturating_sub(count));
         self.state = match self.state {
@@ -303,7 +307,10 @@ impl Gzip {
                 }
             }
             State::MemberEnd if byte == 0x1f => State::MemberSecond,
-            State::MemberSecond if byte == 0x8b => self.start_member(),
+            State::MemberSecond if byte == 0x8b => {
+                budget.work(SETUP).map_err(Stop::Limit)?;
+                self.start_member()
+            }
             State::MemberSecond => return Err(before(1)),
             State::MemberEnd | State::ZlibEnd => return Err(here),
         };
@@ -403,6 +410,7 @@ impl Gzip {
                     });
                     return Ok(data);
                 }
+                TINFLStatus::BlockBoundary => budget.work(SETUP).map_err(Stop::Limit)?,
                 TINFLStatus::NeedsMoreInput if data.is_empty() => return Ok(data),
                 TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput
                     if read > 0 || written > 0 => {}
@@ -426,8 +434,13 @@ impl Decoder for Gzip {
             let room = BLOCK.saturating_sub(self.block.len());
             let (part, rest) = data.split_at_checked(room).unwrap_or((data, &[]));
             data = rest;
-            let (part, accepted) = budget.accept(part);
-            self.block.extend_from_slice(part);
+            // Byte by byte, so that the ratio counts the same input for all pieces if a limit is
+            // hit: `accept` counts also the bytes that it cuts off.
+            let accepted = part.chunks(1).try_for_each(|byte| {
+                let (byte, accepted) = budget.accept(byte);
+                self.block.extend_from_slice(byte);
+                accepted
+            });
             if self.block.len() >= BLOCK || accepted.is_err() {
                 self.hit = self.end_block(budget).and(accepted).err();
             }

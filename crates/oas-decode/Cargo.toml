@@ -12,7 +12,7 @@ publish.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 libm = "0.2"
 # The backend of flate2, for what flate2 does not pass on.
-miniz_oxide = { version = "0.9", default-features = false }
+miniz_oxide = { version = "0.9", default-features = false, features = ["block-boundary"] }
 # Without the feature "encoding": its dependency needs a further license.
 quick-xml = { version = "0.43", default-features = false }
 
