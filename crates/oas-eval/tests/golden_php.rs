@@ -1,0 +1,24 @@
+//! Serialised PHP values. The answers are from the C++ agent.
+
+use std::collections::BTreeMap;
+
+use oas_eval::golden::check_decoder;
+
+#[test]
+fn serialised_php_has_only_listed_differences() {
+    let result = check_decoder("php");
+    assert!(result.inputs >= 2000, "{result}");
+    // No input is so long or deep that it hits a limit.
+    assert_eq!(
+        (
+            result.inputs,
+            result.equal,
+            result.over_a_limit,
+            result.unexplained
+        ),
+        (4065, 3901, 0, 0),
+        "{result}"
+    );
+    let explained = BTreeMap::from([("php-class", 10), ("php-count", 22), ("php-top-level", 132)]);
+    assert_eq!(result.explained, explained, "{result}");
+}

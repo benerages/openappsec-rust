@@ -706,6 +706,25 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // PHP.
+        (
+            Parser::Php,
+            &[b"a:1:{i:0;s:1:\"x\";i:1;i:2;}"],
+            &[(b"0", b"x")],
+            true,
+        ),
+        (
+            Parser::Php,
+            &[b"a:1:{i:0;i:1;}a:1:{i:2;i:3;}"],
+            &[(b"0", b"1")],
+            true,
+        ),
+        (
+            Parser::Php,
+            &[b"C:3:\"Foo\":5:{i:1;}}"],
+            &[(b"Foo", b""), (b"Integer", b"1")],
+            true,
+        ),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
