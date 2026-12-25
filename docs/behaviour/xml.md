@@ -79,7 +79,7 @@ After an error, reading goes on where this is possible. Entry `xml-after-error`.
 | An attribute that cannot be read | The attributes before it are reported. The start tag ends at the next `>`, and the element is open |
 | An attribute for the second time, `<` in an attribute value | The attribute is reported |
 | `&` that begins no complete reference | The `&` and a name directly after it are left out |
-| `]]>` in text | The first `]` is left out |
+| `]]>` in text | It stays in the text as it is. Entry `xml-cdata-end` |
 | A control character other than tab, LF and CR | In text it is left out, in an attribute value it becomes U+FFFD |
 | `--` inside a comment, a version other than 1.x, a `DOCTYPE` without a name | It is ignored |
 | Text or an element after the end of the root element | Reading ends |
@@ -141,7 +141,7 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "<a>a & b</a>" => "a" "ab"; Malformed
 "<a>a &foo b</a>" => "a" "ab"; Malformed
 "<a>a \x01 b</a>" => "a" "ab"; Malformed
-"<a>]]></a>" => "a" "]>"; Malformed
+"<a>]]></a>" => "a" "]]>"; Malformed  [xml-cdata-end]
 "<a>\x01</a>" => "a" ""; Malformed
 "<a>x\x00y</a>" => "a" "xy"; Malformed
 "<script>x</script>" => "script" "x"; Malformed
@@ -164,7 +164,7 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "<a>x</a><b>" => "a" "x"; Malformed
 "<root>abc" => no field; Malformed
 "<root>abc</root" => "root" "abc"; Malformed
-"<a>]]>&foo;</a>" => "a" "]>&foo;"; Malformed  [xml-hidden-error, xml-reference-kept]
+"<a>]]>&foo;</a>" => "a" "]]>&foo;"; Malformed  [xml-cdata-end, xml-hidden-error, xml-reference-kept]
 "<a>x &foo; &lt;b&gt; y</a>" => "a" "x&foo;<b>y"  [xml-reference-kept]
 "<a>&foo;<b k=\"&lt;\">z</b></a>" => "a.b.k" "<", "a.b" "z", "a" "&foo;"  [xml-reference-kept]
 "<a>&foo;</b>" => "a" "&foo;"; Malformed  [xml-reference-kept]

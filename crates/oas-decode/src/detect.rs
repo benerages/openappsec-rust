@@ -1,6 +1,6 @@
 //! Recognises formats and small encodings in a value.
 
-use crate::{Budget, Endian, FileType, LimitKind};
+use crate::{Budget, Endian, FileType, LimitKind, Stats};
 
 pub fn is_url_encoded(_value: &[u8]) -> bool {
     false // Stub: task 13
@@ -38,7 +38,7 @@ pub fn json_param(_value: &[u8]) -> Option<Option<(&[u8], &[u8])>> {
 }
 
 /// Where the query string of a URL starts.
-pub fn query_offset(_value: &[u8]) -> Option<usize> {
+pub fn query_offset(_value: &[u8], _stats: &Stats) -> Option<usize> {
     None // Stub: task 13
 }
 
