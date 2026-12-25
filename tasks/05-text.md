@@ -1,0 +1,25 @@
+Task 5: percent, pairs, delimited lists, screened JSON, options of URL-encoded data. Branch p2/05-text.
+Files: crates/oas-decode/src/{percent,pairs,delimited,screened,urlencoded}.rs (in urlencoded.rs only `with_decoding` and what it needs); new crates/oas-decode/tests/{percent,pairs,delimited,screened,urlencoded_options}.rs; crates/oas-eval/src/compare/rules/{percent,pairs,delimited,screened,url}.rs; new crates/oas-eval/tests/golden_{percent,pairs,delimited,screened,urlencoded_options}.rs; new docs/differences/{percent,pairs,screened}.md; fuzz/fuzz_targets/{percent,pairs,delimited,screened,urlencoded}.rs, with fuzz/<target>.dict where it helps.
+Rules: docs/behaviour/text.md and docs/behaviour/url.md.
+Interfaces: Percent::new(), Pairs::new(), Delimited::new(separator, name), ScreenedJson::new(), UrlEncoded::with_decoding(separator, percent, plus). Each implements Decoder with push, stopped_at and finish.
+Golden files: percent, pairs, delimited, screened, urlencoded_options.
+
+Step 1, tests. The outcome is Complete unless it says otherwise:
+- percent: `a%41b+c` gives "" = `aAb+c`; `%4%41` gives `%4A`; `%41%4` gives `A%4` (percent-cut-escape); `é` in UTF-8 gives `é` and Malformed at 0 (percent-raw-byte).
+- pairs: `a={"x":1&2}&b=3` gives a = `{"x":1&2}`, b = `3`; `a=]&b=2` gives a = `]&b=2`; `a=1&` gives a = `1`, "" = ""; `a b=1` gives `a b` = `1` (pairs-name-space).
+- delimited with `|` and the name `pipe`: `|a||b` gives pipe = `a`, pipe = "", pipe = `b`; `abc` gives no field and Malformed at 3.
+- screened: `"{\"a\":\"b\"}"` gives json_unscreened = `{"a":"b"}`; the three bytes `"a\` give Malformed at 3.
+- with_decoding(b';', false, false): `a=%41+x;b=2` gives a = `%41+x`, b = `2`.
+- a_long_screened_value_has_one_name: a value of 20,000 bytes has the name json_unscreened once (screened-name).
+- All examples of text.md, and those of url.md that have options, as tables.
+In every_limit_ends_with_incomplete, a comment names the limits that this decoder never charges, such as `layers`, which only nested decoding uses.
+Step 2: see them fail, then write the decoders, one after the other. Run `cargo test -p oas-decode --test percent` and so on.
+Step 3: the rules and the golden tests.
+- rules/url.rs: remove the early return for other arguments than `(b'&', true, true)` and use `args.url_encoded()` everywhere. The ids stay as they are. With percent off, `%` is an ordinary byte, so url-cut-escape and url-percent-sign cannot apply. With plus off, a `+` in a name is no space. Any other separator acts as `&` does. url.md in docs/differences needs no change. The unit test a_listed_rule_explains_only_the_usual_form expects nothing for other arguments. Replace it by a test of the new rule: with percent off neither url-cut-escape nor url-percent-sign explains anything, with plus off no id explains a `+` in a name, and with `;` a listed id explains the same forms as with `&`. This follows from the new rule and does not weaken a test.
+- The golden answers of C++ are always for the input as a whole, also for cases in several pieces, but the url rules look at the borders of the pieces. For urlencoded_options, try the rules with the pieces of the case first. If they do not explain it, try them with the input as one piece.
+- delimited has no known difference: IDS stays empty and `find` may stay None. Remove only the stub comment.
+- What C++ reports. percent-cut-escape: the cut escape and the decoded bytes of the run of escapes before it are missing. percent-raw-byte: C++ stops with an error there, and the run of plain or decoded bytes that is open is missing, so `a\nb` gives an empty value, and `a%%`, NUL, `~` gives `a%`. A `%` that begins no escape and the byte after it are written at once and are not part of the open run: `%zz` and LF give `%z`. pairs-name-space: the part of a name before a space is missing. pairs-control-byte: C++ stops with an error there; the field that is open has an empty value, and an empty name too if the byte is in its name. The byte 0x7F is no such byte. screened-name: the name stands once more after each 4,095 bytes of output, so 1, 2, 3 and 5 times for 4,094, 4,095, 8,190 and 20,000 bytes; the value is whole.
+Entries: percent.md with percent-cut-escape, percent-raw-byte; pairs.md with pairs-name-space, pairs-control-byte; screened.md with screened-name. None needs a consent.
+Shared list: `KNOWN` in the tests of crates/oas-eval/src/compare.rs. Add one block with a comment line `// Percent, pairs and screened.` at the end of the list, directly before `];`, and change nothing else in that file. Other tasks add blocks at the same place: if a merge conflicts, keep all blocks in the order of the task numbers. One input for each of the five ids. Take them from the golden files; screened-name is not in them, so build one of 4,095 bytes. Url needs no new input.
+Module lists, dispatchers, Cargo.toml of the crates and of fuzz, crates/oas-decode/tests/common and testdata/README.md are complete already. Do not change them.
+One commit: "Decode percent escapes, pairs, delimited lists and screened JSON".
