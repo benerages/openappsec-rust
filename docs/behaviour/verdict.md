@@ -106,17 +106,18 @@ Without keywords it is 0.
 | `Medium` | `medium` | `Low` | at least 1 |
 | none | not in prevent mode | never | never |
 
-`None` and `Info` never block.
+`None` and `Info` never block because of the score.
 
 ## Decision
 
 1. Protection is off: pass, `Cause::Off`, no events. The other steps do not follow, so nothing is logged.
 2. Without an exception that accepts: the steps above, also for a request without a finding. They give threat, block and the numbers.
 3. Within 2, in the phase `Final` or if the final score blocks the request: the event `LearnScore`.
-4. An exception rejects: block, `Cause::Rejected`. A threat of `None` becomes `Info`.
-5. Otherwise, an exception accepts: pass, `Cause::Accepted`.
-6. `force_log` is set in 4 and 5 and if any exception matched, unless the exceptions suppress the log.
-7. `log` is set if the threat is above `Info`, or if all requests are logged.
+4. Within 2, if the score does not block, a limit was hit, the rules prevent and `Rules::incomplete` is `WhenIncomplete::Block`: block, `Cause::Incomplete`. Threat, numbers and events stay as they are.
+5. An exception rejects: block, `Cause::Rejected`. A threat of `None` becomes `Info`.
+6. Otherwise, an exception accepts: pass, `Cause::Accepted`.
+7. `force_log` is set in 5 and 6 and if any exception matched, unless the exceptions suppress the log.
+8. `log` is set if the threat is above `Info`, if a limit was hit, or if all requests are logged.
 
 The exceptions for the whole request are asked twice: before the verdict after the headers and before the one at the end. An exception can name a parameter of the body, which is known only after the body was examined. So the first time only the URI and the headers count, and the second time the names and values of the body count too. An exception that accepts because of the head counts at the end as well.
 
@@ -126,6 +127,21 @@ If one exception rejects and another accepts, step 2 is left out and the request
 |---|---|
 | `complete` | false if the request hit a limit. A finding of such a request is judged like any other |
 | `cause` | `Incomplete` if `WhenIncomplete::Block` is what blocks the request. With `Report` the verdict only says that it is not complete |
+
+### Requests over a limit
+
+`Rules::incomplete` is a switch. C++ has no common budget, so only `Report` can be compared with it.
+
+| `WhenIncomplete` | With `prevent` | Without `prevent` |
+|---|---|---|
+| `Report` | the score decides | logged |
+| `Block` | blocked, with `Cause::Incomplete` if the score alone does not block | logged |
+
+- With both values the verdict has `complete` false and `log`, also if an exception accepts the request. Only if the protection is off nothing is logged.
+- An exception that accepts wins over the limit. One that rejects gives `Cause::Rejected`.
+- The limit itself teaches nothing. A verdict has the same events with both values: `Observed` if there are no keywords, and `LearnScore` only as in step 3. So a block because of a limit in the head has no `LearnScore`.
+- A limit in the head blocks after the headers, and the body is not read. A limit in the body blocks at the end.
+- A skipped file and sensor data are no limit. Such a request is complete.
 
 ## Twice or once
 

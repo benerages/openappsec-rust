@@ -175,6 +175,7 @@ dependencies = [
 name = "oas-learn"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "oas-decode",
  "oas-engine",
 ]
