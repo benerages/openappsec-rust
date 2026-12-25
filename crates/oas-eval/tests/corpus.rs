@@ -44,7 +44,20 @@ fn a_broken_line_is_an_error_with_its_number() {
 
 #[test]
 fn an_empty_or_incomplete_line_is_an_error() {
-    for text in ["\n", "{}\n", "{\"id\":1,\"class\":\"a\"}\n", "[1]\n"] {
+    let more = |body| {
+        let line = r#"{"id":1,"class":"a","site":"","method":"GET","uri":"/","headers":[],"body":"#;
+        format!("{line}{body}}}\n")
+    };
+    assert!(read_cases(more(r#"{"b64":"L2E="}"#).as_bytes()).all(|case| case.is_ok()));
+    for text in [
+        "\n",
+        "{}\n",
+        "{\"id\":1,\"class\":\"a\"}\n",
+        "[1]\n",
+        &more(r#"{"b64":"L2E=","x":1}"#),
+        &more(r#"{"b64":"*"}"#),
+        &more("{}"),
+    ] {
         let results: Vec<_> = read_cases(text.as_bytes()).collect();
         assert_eq!(results.len(), 1, "{text:?}");
         assert_eq!(results[0].as_ref().unwrap_err().line, 1, "{text:?}");

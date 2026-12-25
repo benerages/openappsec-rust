@@ -29,9 +29,27 @@ fn errors_are_not_counted_as_passed() {
 }
 
 #[test]
+fn rejected_requests_are_neither_passed_nor_errors() {
+    let mut tally = Tally::default();
+    tally.record("sqli", Outcome::Passed(micros(10)));
+    tally.record("sqli", Outcome::Rejected);
+    tally.record("sqli", Outcome::Blocked(micros(20)));
+    let report = tally.finish(true);
+    let count = &report.classes["sqli"];
+    assert_eq!((count.sent, count.blocked, count.rejected), (3, 1, 1));
+    assert_eq!(count.errors, 0);
+    assert_eq!(count.blocked_percent(), Some(50.0));
+    assert!(report.complete);
+    assert_eq!((report.p50_us, report.p99_us), (10, 20));
+    let text = report.to_string();
+    assert!(text.contains("rejected"), "{text}");
+}
+
+#[test]
 fn a_class_without_answers_has_no_rate() {
     let mut tally = Tally::default();
     tally.record("xss", Outcome::Error);
+    tally.record("xss", Outcome::Rejected);
     assert_eq!(tally.finish(true).classes["xss"].blocked_percent(), None);
 }
 
@@ -96,7 +114,7 @@ fn an_interrupted_run_is_incomplete() {
     assert_eq!(run.report["complete"], json!(false));
     assert_eq!(
         run.report["classes"]["sqli"],
-        json!({"sent": 5, "blocked": 2, "errors": 3})
+        json!({"sent": 5, "blocked": 2, "rejected": 0, "errors": 3})
     );
     assert!(run.stdout.contains("incomplete"), "{}", run.stdout);
 }
@@ -112,8 +130,8 @@ fn a_whole_run_is_complete() {
     assert_eq!(
         run.report["classes"],
         json!({
-            "legit": {"sent": 1, "blocked": 0, "errors": 0},
-            "sqli": {"sent": 2, "blocked": 1, "errors": 0}
+            "legit": {"sent": 1, "blocked": 0, "rejected": 0, "errors": 0},
+            "sqli": {"sent": 2, "blocked": 1, "rejected": 0, "errors": 0}
         })
     );
     assert!(run.report["p50_us"].as_u64().unwrap() > 0);
@@ -148,9 +166,112 @@ fn a_server_error_is_no_verdict() {
     assert_eq!(run.code, Some(2));
     assert_eq!(
         run.report["classes"]["a"],
-        json!({"sent": 1, "blocked": 0, "errors": 1})
+        json!({"sent": 1, "blocked": 0, "rejected": 0, "errors": 1})
     );
     assert!(run.stderr.contains("502"), "{}", run.stderr);
+}
+
+#[test]
+fn a_request_that_the_server_does_not_take_is_rejected() {
+    let codes = [400, 413, 414, 404, 403];
+    let (url, _requests) = serve(move |number, _| Some(status(codes[number - 1])));
+    let run = replay(
+        "a_request_that_the_server_does_not_take_is_rejected",
+        &url,
+        five_cases().as_bytes(),
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        run.report["classes"]["sqli"],
+        json!({"sent": 5, "blocked": 1, "rejected": 3, "errors": 0})
+    );
+    assert!(run.stdout.contains("50.00 %"), "{}", run.stdout);
+}
+
+#[test]
+fn a_block_status_can_be_one_that_servers_use_to_reject() {
+    let (url, _requests) = serve(|_, _| Some(status(400)));
+    let (dir, cases) = (scratch("block_status_400"), case_line(1, "a", "/"));
+    let (input, out) = (dir.join("cases.jsonl"), dir.join("report.json"));
+    std::fs::write(&input, cases).unwrap();
+    let output = oas_eval(&[
+        "replay",
+        "--target",
+        &url,
+        "--cases",
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--block-status",
+        "400",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["classes"]["a"]["blocked"], json!(1));
+}
+
+#[test]
+fn an_option_that_cannot_work_ends_before_the_run() {
+    let (url, requests) = serve(|_, _| Some(status(200)));
+    let dir = scratch("an_option_that_cannot_work");
+    let (input, out) = (dir.join("cases.jsonl"), dir.join("report.json"));
+    std::fs::write(&input, case_line(1, "a", "/")).unwrap();
+    std::fs::write(&out, "old").unwrap();
+    for (option, value) in [
+        ("--source-header", ""),
+        ("--source-header", "A B"),
+        ("--source-header", "X-Lab-Ip:"),
+        ("--source-header", "A\r\nB"),
+        ("--source-header", "\u{e4}"),
+        ("--source-header", "Host"),
+        ("--source-header", "content-length"),
+        ("--source-header", "Transfer-Encoding"),
+        ("--source-header", "Connection"),
+        ("--block-status", "4030"),
+        ("--block-status", "600"),
+        ("--block-status", "199"),
+    ] {
+        let output = oas_eval(&[
+            "replay",
+            "--target",
+            &url,
+            "--cases",
+            input.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            option,
+            value,
+        ]);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{option} {value:?}");
+        assert!(error.contains(option), "{option} {value:?}: {error}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+    }
+    assert_eq!(requests.try_iter().count(), 0);
+}
+
+#[test]
+fn the_report_never_replaces_the_cases() {
+    let dir = scratch("the_report_never_replaces_the_cases");
+    let (input, link) = (dir.join("cases.jsonl"), dir.join("link"));
+    let line = case_line(1, "a", "/");
+    std::fs::write(&input, &line).unwrap();
+    std::os::unix::fs::symlink(&input, &link).unwrap();
+    for out in [&input, &link] {
+        let output = oas_eval(&[
+            "replay",
+            "--target",
+            "http://127.0.0.1:1",
+            "--cases",
+            input.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), line);
+    }
 }
 
 #[test]
@@ -247,6 +368,9 @@ fn wrong_arguments_end_with_exit_code_1() {
             "0",
         ],
         &["import", "--set", "a", "--class"],
+        &["decoder-cases", "/dev/null"],
+        &["decoder-cases", "/no/file", "/no/out"],
+        &["decoder-cases", "--limit", "x", "/dev/null", "/no/out"],
         &["import", "--set", "a", "--class", "b", "/dev/null"],
     ] {
         let output = oas_eval(args);

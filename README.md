@@ -53,7 +53,12 @@ URI, header names, header values and body are strings, or `{"b64": "..."}` when 
 - It adds `Host` when it is missing.
 - With `--source-header`, every site gets a fixed address in `100.64.0.0/10`, and the header carries it. Requests without a site do not get the header.
 
-In the report, `sent` includes `errors`. No answer and any status from 500 (other than the block status) are errors, and the rate leaves them out. The run is complete only if every request got a verdict. An incomplete run has `"complete": false` and ends with exit code 2.
+In the report, `sent` includes `rejected` and `errors`, and the rate leaves both out:
+
+- `rejected`: The server answered 400, 413 or 414. It did not accept the request, so the WAF may not have seen it.
+- `errors`: There was no answer, or its status was 500 or more.
+
+The block status counts as blocked, whatever it is. Every other answer counts as passed. The run is complete only if every request was sent and there were no errors. An incomplete run has `"complete": false` and ends with exit code 2.
 
 ## Compare with the C++ parsers
 
@@ -71,6 +76,14 @@ Both files have one JSON object per line, in the same order:
 ```
 
 The first line is a case, the parser is `json` or `urlencoded`. The second one is the answer, with path and value of each field. The tool `parser_oracle` in the agent's repository writes the answers.
+
+`decoder-cases` makes such cases from the requests that `import` writes:
+
+```sh
+oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
+```
+
+It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
 
 [docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
 

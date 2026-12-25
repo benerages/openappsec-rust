@@ -5,13 +5,15 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
+use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
 use std::str::FromStr;
 
 use oas_eval::compare::{Allowed, compare};
 use oas_eval::corpus::read_cases;
+use oas_eval::decoder_cases::decoder_cases;
 use oas_eval::import::import;
-use oas_eval::replay::{Options, Target, replay};
+use oas_eval::replay::{Options, Target, is_source_header, replay};
 use oas_eval::report::Report;
 
 const USAGE: &str = "\
@@ -20,8 +22,9 @@ usage:
                   [--connections 1] [--block-status 403] [--source-header NAME]
   oas-eval import --set NAME --class CLASS [--first-id 1] IN.json OUT.jsonl
   oas-eval compare --oracle ANSWERS.jsonl --cases CASES.jsonl --allow DIFFERENCES.md
+  oas-eval decoder-cases [--limit N] CASES.jsonl OUT.jsonl
 
-exit codes: 0 complete, 1 could not start or import, 2 incomplete run,
+exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed
 ";
 
@@ -102,6 +105,33 @@ fn open(path: &str) -> Result<BufReader<File>> {
     }
 }
 
+/// Whether both paths lead to one regular file.
+fn is_same_file(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    a.is_file() && (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// Writes a file that is only there when `convert` succeeds, so that a part of it never looks
+/// like the whole.
+fn write_whole<T>(
+    output: &str,
+    convert: impl FnOnce(&mut BufWriter<File>) -> io::Result<T>,
+) -> io::Result<T> {
+    let partial = format!("{output}.partial");
+    let write = || {
+        let mut out = BufWriter::new(File::create(&partial)?);
+        let result = convert(&mut out)?;
+        out.flush()?;
+        fs::rename(&partial, output)?;
+        Ok(result)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&partial);
+    })
+}
+
 fn run_replay(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let mut arguments = Arguments::parse(
         arguments,
@@ -119,8 +149,20 @@ fn run_replay(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let out = arguments.required("out")?;
     let connections = arguments.number("connections", std::num::NonZeroUsize::MIN)?;
     let block_status = arguments.number("block-status", 403)?;
+    if !(200..=599).contains(&block_status) {
+        return Err(format!("--block-status {block_status} is not between 200 and 599").into());
+    }
     let source_header = arguments.options.remove("source-header");
+    if let Some(name) = source_header
+        .as_deref()
+        .filter(|name| !is_source_header(name))
+    {
+        return Err(format!("--source-header {name:?} cannot carry the address").into());
+    }
     let [] = arguments.others("only options")?;
+    if is_same_file(&cases, &out) {
+        return Err(format!("--out {out} is the file with the cases").into());
+    }
 
     let cases = open(&cases)?;
     // Whoever reads the file during the run or after a kill must not find an older report.
@@ -161,20 +203,29 @@ fn run_import(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let [input, output] = arguments.others("IN.json and OUT.jsonl")?;
 
     let reader = open(&input)?;
-    // A failed import must not look like a short corpus.
-    let partial = format!("{output}.partial");
-    let convert = || {
-        let mut out = BufWriter::new(File::create(&partial)?);
-        let count = import(reader, &mut out, &set, &class, first_id)?;
-        out.flush()?;
-        fs::rename(&partial, &output)?;
-        Ok(count)
-    };
-    let count = convert().map_err(|error: io::Error| {
-        let _ = fs::remove_file(&partial);
-        format!("cannot import {input}: {error}")
-    })?;
+    let count = write_whole(&output, |out| import(reader, out, &set, &class, first_id))
+        .map_err(|error| format!("cannot import {input}: {error}"))?;
     writeln!(io::stdout(), "{count} cases")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_decoder_cases(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let mut arguments = Arguments::parse(arguments, &["limit"])?;
+    let limit = arguments.number("limit", u64::MAX)?;
+    let [input, output] = arguments.others("CASES.jsonl and OUT.jsonl")?;
+
+    let reader = open(&input)?;
+    if is_same_file(&input, &output) {
+        return Err(format!("{output} is the file with the cases").into());
+    }
+    let written = write_whole(&output, |out| decoder_cases(reader, out, limit))
+        .map_err(|error| format!("cannot convert {input}: {error}"))?;
+    writeln!(
+        io::stdout(),
+        "{} inputs in {} lines",
+        written.inputs,
+        written.lines
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -209,6 +260,7 @@ fn main() -> ExitCode {
         Some("replay") => run_replay(arguments),
         Some("import") => run_import(arguments),
         Some("compare") => run_compare(arguments),
+        Some("decoder-cases") => run_decoder_cases(arguments),
         _ => Err(USAGE.into()),
     };
     result.unwrap_or_else(|error| {

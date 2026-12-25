@@ -2,6 +2,7 @@
 
 pub mod compare;
 pub mod corpus;
+pub mod decoder_cases;
 mod http;
 pub mod import;
 pub mod replay;

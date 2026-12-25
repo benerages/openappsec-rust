@@ -13,7 +13,7 @@ use std::io::{self, BufRead};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use rules::Match;
 
@@ -26,9 +26,9 @@ const PRINTED_BYTES: usize = 80;
 
 type Field = (Vec<u8>, Vec<u8>);
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Parser {
+pub(crate) enum Parser {
     Json,
     Urlencoded,
 }

@@ -225,7 +225,7 @@ fn a_case_that_cannot_be_one_request_is_an_error() {
     assert_eq!(run.code, Some(2));
     assert_eq!(
         run.report["classes"]["a"],
-        json!({"sent": 8, "blocked": 0, "errors": 7})
+        json!({"sent": 8, "blocked": 0, "rejected": 0, "errors": 7})
     );
     assert_eq!(requests.try_iter().count(), 1);
 }

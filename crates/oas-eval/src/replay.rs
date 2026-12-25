@@ -16,12 +16,16 @@ use crate::report::{Outcome, Report, Tally};
 /// After this many errors in a row the target counts as gone.
 const MAX_ERRORS_IN_A_ROW: u32 = 20;
 const MAX_MESSAGES: usize = 20;
+/// Answers of a server that cannot parse the request or finds it too large.
+const REJECTED: [u16; 3] = [400, 413, 414];
+/// The client owns the connection and the framing, so that a case cannot reach into the next one.
+const OWN_HEADERS: [&str; 3] = ["content-length", "transfer-encoding", "connection"];
 
 pub struct Options {
     pub target: Target,
     pub connections: NonZeroUsize,
     pub block_status: u16,
-    /// Carries the address of the site, see `source_address`.
+    /// Carries the address of the site, see `source_address` and `is_source_header`.
     pub source_header: Option<String>,
 }
 
@@ -66,6 +70,15 @@ pub fn source_address(site: &str) -> Ipv4Addr {
     Ipv4Addr::from_bits(base | u32::try_from(host).unwrap_or(1))
 }
 
+/// Whether requests can carry the address of the site in a header with this name.
+pub fn is_source_header(name: &str) -> bool {
+    let is_token = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    let mut reserved = OWN_HEADERS.into_iter().chain(["host"]);
+    !name.is_empty()
+        && name.bytes().all(is_token)
+        && !reserved.any(|other| name.eq_ignore_ascii_case(other))
+}
+
 /// Builds the request, or says why the case cannot be exactly one request.
 fn build_request(case: &Case, options: &Options) -> Result<Vec<u8>, &'static str> {
     let has_line_end = |bytes: &[u8]| bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
@@ -92,10 +105,8 @@ fn build_request(case: &Case, options: &Options) -> Result<Vec<u8>, &'static str
         if name.is_empty() || name.contains(&b':') || has_line_end(name) || has_line_end(value) {
             return Err("a header does not fit in one line");
         }
-        // The client owns the connection and the framing, so that a case cannot reach into the
-        // next one.
         has_length |= is(name, "content-length");
-        let own = ["content-length", "transfer-encoding", "connection"]
+        let own = OWN_HEADERS
             .into_iter()
             .chain(options.source_header.as_deref())
             .any(|own| is(name, own));
@@ -194,6 +205,9 @@ fn work<I: Iterator<Item = Result<Case, CorpusError>>>(state: &Mutex<State<I>>, 
                 .record(&case.class, Outcome::Blocked(answer.time));
         } else if answer.status >= 500 {
             state.target_error(&case, &format!("the server answered {}", answer.status));
+        } else if REJECTED.contains(&answer.status) {
+            state.errors_in_a_row = 0;
+            state.tally.record(&case.class, Outcome::Rejected);
         } else {
             state.errors_in_a_row = 0;
             state

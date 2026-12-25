@@ -48,23 +48,30 @@ impl std::error::Error for CorpusError {
 )]
 enum Bytes {
     Text(String),
-    Base64 { b64: String },
+    Base64(Base64),
+}
+
+/// A struct of its own because serde checks for unknown fields only there.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Base64 {
+    b64: String,
 }
 
 impl Bytes {
     fn encode(bytes: &[u8]) -> Self {
         match str::from_utf8(bytes) {
             Ok(text) => Self::Text(text.to_owned()),
-            Err(_) => Self::Base64 {
+            Err(_) => Self::Base64(Base64 {
                 b64: STANDARD.encode(bytes),
-            },
+            }),
         }
     }
 
     fn decode(self) -> io::Result<Vec<u8>> {
         match self {
             Self::Text(text) => Ok(text.into_bytes()),
-            Self::Base64 { b64 } => STANDARD
+            Self::Base64(Base64 { b64 }) => STANDARD
                 .decode(b64)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         }

@@ -480,7 +480,9 @@ fn an_input_over_a_limit_is_counted_on_its_own() {
 
 #[test]
 fn other_fields_before_a_limit_are_a_difference() {
-    let answers: [(&str, Pairs); 5] = [
+    let answers: [(&str, Pairs); 6] = [
+        // The limit does not cut this field, so its beginning is not enough.
+        ("limit_last", &[(b"", b"1"), (b"", b"22"), (b"", b"7")]),
         ("limit_value", &[(b"", b"1"), (b"", b"3"), (b"", b"7")]),
         ("limit_path", &[(b"", b"1"), (b"a", b"2"), (b"", b"7")]),
         ("limit_order", &[(b"", b"2"), (b"", b"1"), (b"", b"7")]),
