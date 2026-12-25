@@ -1,6 +1,6 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oas_fuzz::{Input, check_inspect};
+use oas_fuzz::{Request, check_inspect};
 
-fuzz_target!(|input: Input| check_inspect(&input));
+fuzz_target!(|input: Request| check_inspect(&input));
