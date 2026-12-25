@@ -706,6 +706,8 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // HTML.
+        (Parser::Html, &[b"<p>x</p></p>"], &[(b"html", b"x")], true),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
