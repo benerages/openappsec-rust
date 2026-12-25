@@ -1,12 +1,20 @@
 //! Counting what the engine blocks, with verdicts written by hand, and reading a switch.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod common;
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
 use common::{case_line, oas_eval, scratch};
+use flate2::read::GzDecoder;
 use oas_decode::LongValues;
-use oas_engine::{CleanHeaders, HeaderValues, Switches, ValueWork};
-use oas_eval::judge::{ClassCount, Judged, count, parse_switch};
+use oas_engine::{CleanHeaders, Confidence, HeaderValues, Model, Switches, ValueWork};
+use oas_eval::judge::{
+    ClassCount, Judged, Options, Settings, StateMode, count, judge, parse_switch,
+};
+use oas_learn::CommitMode;
 
 fn judged(class: &str, id: u64, before: bool, after: bool) -> Judged<'_> {
     Judged {
@@ -85,7 +93,56 @@ fn a_switch_changes_only_its_field() {
         ),
         ("value-work=unbounded", cpp),
     ] {
-        assert_eq!(parse_switch(text, cpp), Ok(expected), "{text}");
+        let expected = Settings {
+            switches: expected,
+            ..Settings::CPP
+        };
+        assert_eq!(parse_switch(text, Settings::CPP), Ok(expected), "{text}");
+    }
+}
+
+#[test]
+fn the_switch_commit_changes_only_its_field() {
+    let once = Settings {
+        commit: CommitMode::Once,
+        ..Settings::CPP
+    };
+    for settings in [Settings::CPP, once] {
+        assert_eq!(parse_switch("commit=twice", settings), Ok(Settings::CPP));
+        assert_eq!(parse_switch("commit=once", settings), Ok(once));
+    }
+    // Nothing is switched on before the maintainer measured it.
+    assert_eq!(Settings::ACCEPTED.commit, CommitMode::Twice);
+}
+
+/// With `twice` the first event of the last request makes its second verdict stricter.
+#[test]
+fn judge_uses_the_switch_commit() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
+    let mut data = Vec::new();
+    let mut file = GzDecoder::new(File::open(path).unwrap());
+    file.read_to_end(&mut data).unwrap();
+    let model = Model::load(&data).unwrap();
+    let mut cases: String = (1..=50).map(|id| case_line(id, "clean", "/")).collect();
+    cases += &case_line(51, "attack", "/a?p=a%27--");
+    let once = parse_switch("commit=once", Settings::CPP).unwrap();
+    for (settings, changed) in [
+        ([Settings::CPP, Settings::CPP], &[][..]),
+        ([Settings::CPP, once], &[51]),
+        ([once, once], &[]),
+    ] {
+        let options = Options {
+            model: &model,
+            settings,
+            confidence: Confidence::Critical,
+            state: StateMode::Sequence,
+        };
+        let judgement = judge(cases.as_bytes(), &options).unwrap();
+        assert_eq!(judgement.counts.changed, changed);
+        let blocked = settings.map(|settings| u64::from(settings.commit == CommitMode::Twice));
+        let attack = judgement.counts.classes["attack"];
+        assert_eq!([attack.before, attack.after], blocked);
+        assert_eq!(judgement.counts.classes["clean"].after, 0);
     }
 }
 
@@ -99,6 +156,7 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
                 "clean-headers",
                 "long-values",
                 "value-work",
+                "commit",
             ][..],
         ),
         ("header-values", &["last", "every"]),
@@ -107,9 +165,10 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
         ("long-values=overlapping", &["parts", "overlapping:BYTES"]),
         ("long-values=overlapping:x", &["parts", "overlapping:BYTES"]),
         ("long-values=parts:1", &["parts", "overlapping:BYTES"]),
+        ("commit=1", &["twice", "once"]),
         ("value-work=1", &["unbounded", "bounded"]),
     ] {
-        let error = parse_switch(text, Switches::CPP).unwrap_err();
+        let error = parse_switch(text, Settings::CPP).unwrap_err();
         for name in known {
             assert!(error.contains(name), "{text}: {error}");
         }

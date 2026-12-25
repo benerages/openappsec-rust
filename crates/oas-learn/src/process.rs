@@ -1,18 +1,18 @@
 //! One request from its first byte to the last verdict.
 
 use oas_engine::{
-    Engine, Evidence, Finding, Gap, Inspection, Phase, Reason, Report, RequestExceptions,
+    Effects, Engine, Evidence, Finding, Gap, Inspection, Phase, Reason, Report, RequestExceptions,
     RequestHead, Rules, Trace, Verdict, evaluate, normalise_uri,
 };
 
-use crate::{AssetState, commit};
+use crate::AssetState;
 
 /// How often a request changes the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitMode {
-    /// After the headers and at the end.
+    /// After each verdict: after the headers and at the end.
     Twice,
-    /// After the last verdict.
+    /// After the last verdict: at the end, or after the headers if the request is blocked there.
     Once,
 }
 
@@ -56,7 +56,14 @@ pub fn process<T: Trace>(
         any_score: engine.any_score,
     };
     let examined = Inspection::head(engine, head, trace);
-    in_order(state, &judge, examined, body, exceptions)
+    in_order(
+        state,
+        &judge,
+        examined,
+        body,
+        exceptions,
+        &mut crate::commit,
+    )
 }
 
 /// What gives the findings: an inspection whose head was examined.
@@ -85,18 +92,28 @@ impl<T: Trace> Examined for Inspection<'_, T> {
     }
 }
 
+/// `apply` gets the events that count.
 fn in_order(
     state: &mut AssetState,
     judge: &Judge<'_>,
     mut examined: impl Examined,
     body: &[u8],
     exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
+    apply: &mut dyn FnMut(&mut AssetState, &Effects),
 ) -> Processed {
     let is_limit = |gap: &Gap| matches!(gap.reason, Reason::Limit(_));
     let complete = !examined.gaps().iter().any(is_limit);
     let phase = Phase::AfterHeaders;
     let of_head = exceptions(phase);
-    let after_head = judge.verdict(state, examined.best(), complete, &of_head, phase);
+    let (after_head, effects) = judge.verdict(state, examined.best(), complete, &of_head, phase);
+    let applies = match judge.commit {
+        CommitMode::Twice => true,
+        // Only if it is the last verdict.
+        CommitMode::Once => after_head.block,
+    };
+    if applies {
+        apply(state, &effects);
+    }
     if after_head.block {
         return Processed {
             report: examined.finish(),
@@ -113,7 +130,8 @@ fn in_order(
         of_all.ids.extend(of_head.ids);
     }
     let complete = report.is_complete();
-    let last = judge.verdict(state, best, complete, &of_all, Phase::Final);
+    let (last, effects) = judge.verdict(state, best, complete, &of_all, Phase::Final);
+    apply(state, &effects);
     Processed {
         report,
         after_head,
@@ -131,15 +149,15 @@ struct Judge<'a> {
 }
 
 impl Judge<'_> {
-    /// Judges and applies the events.
+    /// Judges without changing the state.
     fn verdict(
         &self,
-        state: &mut AssetState,
+        state: &AssetState,
         best: Option<&Finding>,
         complete: bool,
         exceptions: &RequestExceptions,
         phase: Phase,
-    ) -> Verdict {
+    ) -> (Verdict, Effects) {
         let evidence = Evidence {
             source: self.client.source,
             user_agent: self.client.user_agent,
@@ -148,21 +166,19 @@ impl Judge<'_> {
             complete,
             any_score: self.any_score,
         };
-        let (verdict, effects) = evaluate(state, &evidence, self.rules, exceptions, phase);
-        match self.commit {
-            // Switch: task 32. `CommitMode::Once` acts like `Twice`.
-            CommitMode::Twice | CommitMode::Once => commit(state, &effects),
-        }
-        verdict
+        evaluate(state, &evidence, self.rules, exceptions, phase)
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use oas_decode::{FileType, LimitKind, Location, Skipped};
-    use oas_engine::{Cause, Confidence, FieldScore, Reputation, WhenIncomplete};
+    use oas_engine::{
+        Cause, Class, Confidence, FieldScore, Reputation, StateEvent, WhenIncomplete,
+    };
 
     use super::*;
 
@@ -242,6 +258,17 @@ mod tests {
         examined: ByHand<'_>,
         exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
     ) -> Processed {
+        run_seen(state, commit, examined, exceptions, &mut Vec::new())
+    }
+
+    /// `applied` gets the events of each change of the state.
+    fn run_seen(
+        state: &mut AssetState,
+        commit: CommitMode,
+        examined: ByHand<'_>,
+        exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
+        applied: &mut Vec<Effects>,
+    ) -> Processed {
         let judge = Judge {
             client: &Client {
                 source: b"1",
@@ -257,7 +284,11 @@ mod tests {
             commit,
             any_score: false,
         };
-        in_order(state, &judge, examined, b"body", exceptions)
+        let mut apply = |state: &mut AssetState, effects: &Effects| {
+            applied.push(effects.clone());
+            crate::commit(state, effects);
+        };
+        in_order(state, &judge, examined, b"body", exceptions, &mut apply)
     }
 
     #[test]
@@ -279,8 +310,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_request_counts_twice() {
-        for commit in [CommitMode::Twice, CommitMode::Once] {
+    fn a_clean_request_counts_for_each_change() {
+        for (commit, times) in [(CommitMode::Twice, 2), (CommitMode::Once, 1)] {
             let mut bodies = Vec::new();
             let mut state = AssetState::new();
             let examined = ByHand {
@@ -292,7 +323,8 @@ mod tests {
             assert!(processed.last.is_some_and(|last| !last.block));
             assert_eq!(bodies, [b"body"]);
             let view = state.view(b"1", b"a");
-            assert_eq!((view.both.legit, view.count), (2, 1002));
+            let counted = (view.both.legit, view.count);
+            assert_eq!(counted, (times, 1000 + u64::from(times)));
         }
     }
 
@@ -421,5 +453,183 @@ mod tests {
             assert_eq!((processed.after_head.complete, last), complete);
             assert_eq!(state.view(b"1", b"a").both.legit, legit);
         }
+    }
+
+    fn none(_: Phase) -> RequestExceptions {
+        RequestExceptions::default()
+    }
+
+    fn classes(effects: &Effects) -> Vec<Class> {
+        let classes = effects.events.iter().filter_map(|event| match event {
+            StateEvent::Classified { class, .. } => Some(*class),
+            _ => None,
+        });
+        classes.collect()
+    }
+
+    fn learned(effects: &Effects) -> Option<Class> {
+        effects.events.iter().find_map(|event| match event {
+            StateEvent::LearnScore { class, .. } => Some(*class),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn an_attack_in_a_header_is_classified_at_the_end() {
+        use Class::{TruePositive, Unknown};
+        // Too low to block after the headers.
+        let in_header = || Finding {
+            location: Location::Header,
+            ..finding(2.0)
+        };
+        let in_body = || Finding {
+            location: Location::Body,
+            ..finding(10.0)
+        };
+        let run = |attacks, commit, at_end| {
+            let mut state = AssetState::new();
+            for _ in 0..attacks {
+                let attack = StateEvent::Attack {
+                    source: b"1".to_vec(),
+                    user_agent: b"a".to_vec(),
+                    strength: 5.0,
+                    punish: true,
+                };
+                let events = vec![attack];
+                crate::commit(&mut state, &Effects { events });
+            }
+            let examined = ByHand {
+                after_head: Some(in_header()),
+                at_end: Some(at_end),
+                ..ByHand::default()
+            };
+            let mut applied = Vec::new();
+            let processed = run_seen(&mut state, commit, examined, &mut none, &mut applied);
+            assert!(!processed.after_head.block);
+            let classes: Vec<_> = applied.iter().map(classes).collect();
+            (classes, applied.iter().map(learned).collect::<Vec<_>>())
+        };
+        // The client is known for attacks. With `Twice` the first event takes the class away from
+        // the last one, and only that one is learned.
+        assert_eq!(
+            run(3, CommitMode::Twice, in_header()),
+            (
+                vec![vec![TruePositive], vec![Unknown]],
+                vec![None, Some(Unknown)]
+            )
+        );
+        assert_eq!(
+            run(3, CommitMode::Once, in_header()),
+            (vec![vec![TruePositive]], vec![Some(TruePositive)])
+        );
+        // A new client: with `Twice` the class of the first event is not the final one.
+        let (of_twice, _) = run(0, CommitMode::Twice, in_body());
+        assert_eq!(of_twice.first(), Some(&vec![Unknown]));
+        assert_eq!(
+            run(0, CommitMode::Once, in_body()),
+            (vec![vec![TruePositive]], vec![Some(TruePositive)])
+        );
+    }
+
+    /// Random numbers with a fixed start (xorshift).
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, end: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 33) % end
+        }
+
+        fn finding(&mut self) -> Option<Finding> {
+            let scores = [None, Some(1.0), Some(3.0), Some(5.0), Some(7.0), Some(10.0)];
+            let locations = [Location::Url, Location::Body, Location::Header];
+            let score = scores[usize::try_from(self.below(6)).unwrap()]?;
+            Some(Finding {
+                location: locations[usize::try_from(self.below(3)).unwrap()],
+                name: vec![b'p', u8::try_from(self.below(3)).unwrap()],
+                ..finding(score)
+            })
+        }
+
+        fn gaps(&mut self) -> Vec<Gap> {
+            if self.below(5) == 0 {
+                gap(Reason::Limit(LimitKind::Work))
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn exceptions(&mut self) -> RequestExceptions {
+            match self.below(8) {
+                0 => exceptions(true, false, "a"),
+                1 => exceptions(false, true, "b"),
+                2 => exceptions(true, true, "c"),
+                _ => RequestExceptions::default(),
+            }
+        }
+    }
+
+    #[test]
+    fn the_verdict_after_the_head_is_the_same_with_both() {
+        let mut random = Random(1);
+        let (mut blocked, mut passed) = (0, 0);
+        for _ in 0..500 {
+            // The same events for both.
+            let mut states = [AssetState::new(), AssetState::new()];
+            for _ in 0..random.below(20) {
+                let at_end = random.finding();
+                for state in &mut states {
+                    let examined = ByHand {
+                        at_end: at_end.clone(),
+                        ..ByHand::default()
+                    };
+                    let _ = run(state, CommitMode::Twice, examined);
+                }
+            }
+            let (after_head, at_end) = (random.finding(), random.finding());
+            let (gaps, gaps_of_body) = (random.gaps(), random.gaps());
+            let of_phases = [random.exceptions(), random.exceptions()];
+            let [twice, once] = &mut states;
+            let of_mode = [(twice, CommitMode::Twice), (once, CommitMode::Once)];
+            let [twice, once] = of_mode.map(|(state, commit)| {
+                let examined = ByHand {
+                    after_head: after_head.clone(),
+                    at_end: at_end.clone(),
+                    gaps: gaps.clone(),
+                    gaps_of_body: gaps_of_body.clone(),
+                    bodies: None,
+                };
+                let mut of_phase = |phase| match phase {
+                    Phase::AfterHeaders => of_phases[0].clone(),
+                    Phase::Final => of_phases[1].clone(),
+                };
+                run_with(state, commit, examined, &mut of_phase)
+            });
+            assert_eq!(twice.after_head, once.after_head);
+            assert_eq!(twice.last.is_none(), once.last.is_none());
+            if once.after_head.block {
+                blocked += 1;
+            } else {
+                passed += 1;
+            }
+        }
+        assert!(blocked > 50 && passed > 50, "{blocked} {passed}");
+    }
+
+    #[test]
+    fn once_visits_fewer_entries_for_a_clean_request() {
+        let visits = |commit| {
+            let mut state = AssetState::new();
+            let _ = run(&mut state, commit, ByHand::default());
+            // The entries are there now, as for most requests.
+            let before = state.visits();
+            let _ = run(&mut state, commit, ByHand::default());
+            state.visits() - before
+        };
+        // A verdict visits 3 entries, and an event 7.
+        assert_eq!(visits(CommitMode::Twice), 2 * (3 + 7));
+        assert_eq!(visits(CommitMode::Once), 2 * 3 + 7);
     }
 }

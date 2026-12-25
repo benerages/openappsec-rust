@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use flate2::read::GzDecoder;
-use oas_engine::{Confidence, Learned, Model, NothingLearned, Switches};
+use oas_engine::{Confidence, Learned, Model, NothingLearned};
 use oas_eval::compare::{Allowed, compare};
 use oas_eval::compare_requests::{
     Level, Setup, Summary, compare_all, compare_request_with, open_consents, replay_request,
@@ -19,7 +19,7 @@ use oas_eval::compare_requests::{
 use oas_eval::corpus::read_cases;
 use oas_eval::decoder_cases::decoder_cases;
 use oas_eval::import::import;
-use oas_eval::judge::{self, StateMode, judge, parse_switch};
+use oas_eval::judge::{self, Settings, StateMode, judge, parse_switch};
 use oas_eval::learned::TestLearned;
 use oas_eval::oracle::read_answers;
 use oas_eval::policy::TestPolicy;
@@ -42,6 +42,8 @@ usage:
   oas-eval apply-cases ANSWERS.jsonl OUT.jsonl
   oas-eval judge --cases CASES.jsonl --model WAAP.DATA --switch NAME=VALUE
                   --confidence critical|high|medium --state fresh|sequence
+                  (--switch commit=twice|once: change the state after each verdict, or once
+                  for each request; an unknown NAME or VALUE lists the known ones)
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed,
@@ -487,7 +489,7 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let mut arguments = Arguments::parse(arguments, &known)?;
     let cases = arguments.required("cases")?;
     let model = arguments.required("model")?;
-    let switched = parse_switch(&arguments.required("switch")?, Switches::ACCEPTED)?;
+    let switched = parse_switch(&arguments.required("switch")?, Settings::ACCEPTED)?;
     let confidences = [
         ("critical", Confidence::Critical),
         ("high", Confidence::High),
@@ -507,7 +509,7 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let model = load_model(&model, &read_model(&model)?)?;
     let options = judge::Options {
         model: &model,
-        switches: [Switches::ACCEPTED, switched],
+        settings: [Settings::ACCEPTED, switched],
         confidence,
         state,
     };
