@@ -298,6 +298,10 @@ fn an_entry_that_is_missing_is_an_error_with_its_name() {
         "comment_ev_pattern",
         "quotes_space_ev_fast_reg",
         "longtext_re",
+        "ignored_for_nospace_long_value",
+        "global_ignored",
+        "ignored_for_url",
+        "ignored_for_headers",
         "good_header_name_re",
         "headers_re",
         "format_magic_binary_re",
@@ -314,6 +318,63 @@ fn an_entry_that_is_missing_is_an_error_with_its_name() {
         assert!(
             matches!(&error, LoadError::Json(text) if text.contains(name)),
             "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_part_of_an_ignored_list_that_is_missing_is_an_error_with_its_name() {
+    for path in [
+        "global_ignored.keys",
+        "global_ignored.patterns",
+        "ignored_for_url.keys",
+        "ignored_for_url.patterns",
+        "ignored_for_url.regex",
+        "ignored_for_headers.keys",
+        "ignored_for_headers.patterns",
+        "ignored_for_headers.regex",
+    ] {
+        let (entry, part) = path.split_once('.').unwrap();
+        let error = error_after(|signatures| {
+            let parts = signatures[entry].as_object_mut().unwrap();
+            parts.remove(part).unwrap();
+        });
+        assert_eq!(error, LoadError::Missing(path));
+        for other in [json!(1), json!([1]), json!({})] {
+            let error = error_after(|signatures| signatures[entry][part] = other);
+            assert!(
+                matches!(&error, LoadError::Json(text) if text.contains(path)),
+                "{error}"
+            );
+        }
+    }
+    let error = error_after(|signatures| {
+        signatures["ignored_for_nospace_long_value"] = json!(["a", 1]);
+    });
+    assert!(matches!(&error, LoadError::Json(_)), "{error}");
+    let error = error_after(|signatures| signatures["ignored_for_url"]["regex"] = json!("(?=a)"));
+    let LoadError::Pattern { name, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(name, "ignored_for_url.regex");
+}
+
+#[test]
+fn a_type_of_a_sample_that_is_not_known_is_an_error() {
+    // The second one is a type, but it has no pattern in the model.
+    for name in ["other", "binary_input"] {
+        let error = error_after(|signatures| {
+            signatures["format_types_regex_list"][name] = json!("a");
+        });
+        let LoadError::Pattern {
+            list, name: found, ..
+        } = &error
+        else {
+            panic!("{error}");
+        };
+        assert_eq!(
+            (list.as_str(), found.as_str()),
+            ("format_types_regex_list", name)
         );
     }
 }
