@@ -55,6 +55,25 @@ URI, header names, header values and body are strings, or `{"b64": "..."}` when 
 
 In the report, `sent` includes `errors`. No answer and any status from 500 (other than the block status) are errors, and the rate leaves them out. The run is complete only if every request got a verdict. An incomplete run has `"complete": false` and ends with exit code 2.
 
+## Compare with the C++ parsers
+
+`compare` decodes inputs and compares the fields with the ones the C++ agent found in the same inputs:
+
+```sh
+oas-eval compare --oracle oracle.jsonl --cases cases.jsonl --allow docs/differences.md
+```
+
+Both files have one JSON object per line, in the same order:
+
+```json
+{"id":1,"parser":"urlencoded","chunks":["YT0x","JmI9Mg=="]}
+{"id":1,"fields":[["YQ==","MQ=="],["Yg==","Mg=="]],"error":false}
+```
+
+The first line is a case, the parser is `json` or `urlencoded`. The second one is the answer, with path and value of each field. The tool `parser_oracle` in the agent's repository writes the answers.
+
+[docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). Parts are ported from open-appsec, Copyright (C) 2022 Check Point Software Technologies Ltd.

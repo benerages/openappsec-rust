@@ -4,7 +4,9 @@
 //! `{"id":1,"parser":"json","chunks":["<base64>"]}`, the parser is `json` or `urlencoded`. An
 //! answer is `{"id":1,"fields":[["<base64 path>","<base64 value>"]],"error":false}`.
 
-use std::collections::BTreeMap;
+mod rules;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, BufRead};
 
@@ -12,6 +14,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
 use serde::Deserialize;
+
+use rules::Match;
 
 /// So many differences without an explanation are kept, the others are only counted.
 const KEPT: usize = 20;
@@ -64,34 +68,45 @@ fn base64_pairs<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Field>,
         .collect()
 }
 
-/// A known way in which the results differ. Each looks at the whole result, so a field that is
-/// missing for another reason is never explained.
-struct Rule {
-    id: &'static str,
-    explains: fn(&Case, &Answer, &[Field]) -> bool,
+/// Names the listed rules that explain the result, or none.
+fn explain(case: &Case, answer: &Answer, allowed: &Allowed) -> BTreeSet<&'static str> {
+    let input = case.chunks.concat();
+    let rewritten = match case.parser {
+        Parser::Json => rules::json(&input, answer.error, &allowed.0),
+        Parser::Urlencoded => rules::urlencoded(&input, &allowed.0),
+    };
+    let mut used = rewritten.used;
+    let expected = decode_chunks(case.parser, &[&rewritten.input]).fields;
+    let mut fields = answer.fields.clone();
+    if matches!(case.parser, Parser::Json) && allowed.0.contains(&rules::JSON_EMPTY_NAME) {
+        for ((path, _), (expected, _)) in fields.iter_mut().zip(&expected) {
+            if path.strip_prefix(b".") == Some(expected) {
+                path.remove(0);
+                used.insert(rules::JSON_EMPTY_NAME);
+            }
+        }
+    }
+    let explained = match rewritten.matches {
+        Match::Equal => fields == expected,
+        Match::Beginning => expected.starts_with(&fields),
+        Match::LastIsCut => is_cut(&fields, &expected),
+    };
+    if explained { used } else { BTreeSet::new() }
 }
 
-const RULES: &[Rule] = &[Rule {
-    id: "url-raw-byte",
-    explains: url_raw_byte,
-}];
-
-/// C++ stops at a byte that is not printable ASCII and reports the beginning of the field there.
-fn url_raw_byte(case: &Case, answer: &Answer, found: &[Field]) -> bool {
-    let is_raw = |byte: &u8| !(b' '..=b'~').contains(byte);
-    let Some(((path, value), before)) = answer.fields.split_last() else {
+/// Whether `fields` are the `expected` ones up to the last, and of that at least the beginning.
+fn is_cut(fields: &[Field], expected: &[Field]) -> bool {
+    let Some(((path, value), before)) = fields.split_last() else {
         return false;
     };
-    let Some((same, [(whole_path, whole_value), ..])) = found.split_at_checked(before.len()) else {
-        return false;
-    };
-    matches!(case.parser, Parser::Urlencoded)
-        && answer.error
-        && case.chunks.iter().flatten().any(is_raw)
-        && same == before
-        && whole_path.starts_with(path)
-        && whole_value.starts_with(value)
-        && (whole_path == path || value.is_empty())
+    expected
+        .split_last()
+        .is_some_and(|((whole_path, whole_value), same)| {
+            before == same
+                && whole_path.starts_with(path)
+                && whole_value.starts_with(value)
+                && (whole_path == path || value.is_empty())
+        })
 }
 
 /// The ids of the differences that are listed in a document.
@@ -106,7 +121,7 @@ impl Allowed {
         let mut ids = Vec::new();
         for entry in format!("\n{document}").split("\n## ").skip(1) {
             let heading = entry.lines().next().unwrap_or_default().trim();
-            let Some(rule) = RULES.iter().find(|rule| rule.id == heading) else {
+            let Some(id) = rules::IDS.iter().find(|id| **id == heading) else {
                 return Err(format!("{heading}: no difference has this id"));
             };
             for label in ["Reason:", "Example:"] {
@@ -115,10 +130,10 @@ impl Allowed {
                     return Err(format!("{heading}: a line with \"{label}\" is missing"));
                 }
             }
-            if ids.contains(&rule.id) {
+            if ids.contains(id) {
                 return Err(format!("{heading} is listed twice"));
             }
-            ids.push(rule.id);
+            ids.push(*id);
         }
         Ok(Self(ids))
     }
@@ -135,6 +150,8 @@ struct Difference {
     extra: Vec<Field>,
     /// The limit that stopped the decoder.
     limit: Option<LimitKind>,
+    /// The fields are equal, but C++ reports an error and the decoder does not.
+    same_fields: bool,
 }
 
 /// The result for all inputs.
@@ -144,8 +161,12 @@ pub struct Comparison {
     pub inputs: u64,
     /// Fields that C++ found in them.
     pub fields: u64,
-    /// How many inputs each listed difference explains.
+    /// How many inputs without a limit each listed difference explains. An input can show several.
     pub explained: BTreeMap<&'static str, u64>,
+    /// Inputs with the same result as C++.
+    pub equal: u64,
+    /// Inputs that hit a limit, with the same fields as C++ up to there.
+    pub over_a_limit: u64,
     /// Inputs with a difference that is not listed.
     pub unexplained: u64,
     /// Why the comparison ended before the last input.
@@ -201,29 +222,43 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
     let fields = u64::try_from(answer.fields.len()).unwrap_or(u64::MAX);
     result.fields = result.fields.saturating_add(fields);
 
-    let (found, outcome) = decode_case(case);
-    if found == answer.fields {
-        return;
-    }
-    let rule = RULES
-        .iter()
-        .find(|rule| allowed.0.contains(&rule.id) && (rule.explains)(case, answer, &found));
-    if let Some(rule) = rule {
-        let count = result.explained.entry(rule.id).or_default();
-        *count = count.saturating_add(1);
-        return;
+    let chunks: Vec<_> = case.chunks.iter().map(Vec::as_slice).collect();
+    let decoded = decode_chunks(case.parser, &chunks);
+    let found = &decoded.fields;
+    let limit = match decoded.outcome {
+        Outcome::Incomplete(kind) => Some(kind),
+        Outcome::Complete | Outcome::Malformed { .. } => None,
+    };
+    if limit.is_some() {
+        // Never equal, and no listed difference applies: nobody compared the rest.
+        if decoded.is_beginning_of(&answer.fields) {
+            result.over_a_limit = result.over_a_limit.saturating_add(1);
+            return;
+        }
+    } else {
+        let only_cpp_error = answer.error && decoded.outcome == Outcome::Complete;
+        if *found == answer.fields && !only_cpp_error {
+            result.equal = result.equal.saturating_add(1);
+            return;
+        }
+        let rules = explain(case, answer, allowed);
+        for id in &rules {
+            let count = result.explained.entry(id).or_default();
+            *count = count.saturating_add(1);
+        }
+        if !rules.is_empty() {
+            return;
+        }
     }
     result.unexplained = result.unexplained.saturating_add(1);
     if result.differences.len() < KEPT {
         result.differences.push(Difference {
             id: case.id,
             parser: case.parser,
-            missing: without(&answer.fields, &found),
-            extra: without(&found, &answer.fields),
-            limit: match outcome {
-                Outcome::Incomplete(kind) => Some(kind),
-                Outcome::Complete | Outcome::Malformed { .. } => None,
-            },
+            missing: without(&answer.fields, found),
+            extra: without(found, &answer.fields),
+            limit,
+            same_fields: *found == answer.fields,
         });
     }
 }
@@ -256,27 +291,52 @@ impl Sink for Collect {
     }
 }
 
-fn decode_case(case: &Case) -> (Vec<Field>, Outcome) {
+/// What a decoder reported.
+struct Decoded {
+    fields: Vec<Field>,
+    /// How many of them were reported before the end of the input.
+    before_end: usize,
+    outcome: Outcome,
+}
+
+impl Decoded {
+    /// Whether C++ found the same fields up to the limit that was hit. If the limit cut a field,
+    /// the decoder reports the beginning of it at the end.
+    fn is_beginning_of(&self, all: &[Field]) -> bool {
+        let Some(expected) = all.get(..self.fields.len()) else {
+            return false;
+        };
+        self.fields == expected
+            || (self.before_end < self.fields.len() && is_cut(&self.fields, expected))
+    }
+}
+
+fn decode_chunks(parser: Parser, chunks: &[&[u8]]) -> Decoded {
     let mut budget = Budget::new(Limits::default());
     let mut sink = Collect::default();
     // `finish` names the limit again if `push` hits one.
-    let outcome = match case.parser {
+    let (before_end, outcome) = match parser {
         Parser::Json => {
-            let mut decoder = Json::new(b"json");
-            for chunk in &case.chunks {
+            // C++ reports the path without its root.
+            let mut decoder = Json::new(b"");
+            for chunk in chunks {
                 let _ = decoder.push(chunk, &mut budget, &mut sink);
             }
-            decoder.finish(&mut budget, &mut sink)
+            (sink.0.len(), decoder.finish(&mut budget, &mut sink))
         }
         Parser::Urlencoded => {
             let mut decoder = UrlEncoded::new(b'&');
-            for chunk in &case.chunks {
+            for chunk in chunks {
                 let _ = decoder.push(chunk, &mut budget, &mut sink);
             }
-            decoder.finish(&mut budget, &mut sink)
+            (sink.0.len(), decoder.finish(&mut budget, &mut sink))
         }
     };
-    (sink.0, outcome)
+    Decoded {
+        fields: sink.0,
+        before_end,
+        outcome,
+    }
 }
 
 /// Reads one JSON value per line and names the line of an error.
@@ -332,6 +392,9 @@ impl fmt::Display for Difference {
         if let Some(kind) = self.limit {
             writeln!(f, "{start} the decoder stopped at a limit: {kind:?}")?;
         }
+        if self.same_fields {
+            return writeln!(f, "{start} only C++ reports an error");
+        }
         if self.missing.is_empty() && self.extra.is_empty() {
             return writeln!(f, "{start} same fields in another order");
         }
@@ -361,9 +424,11 @@ impl fmt::Display for Comparison {
             "{} inputs compared, C++ found {} fields in them",
             self.inputs, self.fields
         )?;
+        writeln!(f, "equal: {}", self.equal)?;
         for (id, count) in &self.explained {
             writeln!(f, "{id}: {count}")?;
         }
+        writeln!(f, "over a limit: {}", self.over_a_limit)?;
         writeln!(f, "unexplained: {}", self.unexplained)?;
         for difference in &self.differences {
             write!(f, "{difference}")?;
