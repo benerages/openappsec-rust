@@ -139,7 +139,7 @@ Each value, also one that a decoder reports, is handled in parts of 65536 bytes.
 
 ## Limits
 
-- One budget counts the whole request. Bytes count as input only in the first layer, deeper ones count as work and output.
+- One budget counts the whole request, only the input of head and body is counted apart, see `limits.md`. Bytes count as input only in the first layer, deeper ones count as work and output.
 - Open objects, arrays and elements count for `depth` over all layers.
 - Each statistics pass, Base64 test, choice of a decoder, decoding of entities, split and test for `name={...` counts the length of the value as work.
 - The full name of each value counts as work too, because the learned types are looked up with it.
@@ -159,6 +159,7 @@ Full name and value of each leaf, in their order:
 |---|---|---|
 | `body` | `{"a":"x=1&y=2"}` | `a.x` `1`, `a.y` `2` |
 | `body` | `{"a":1,"bc":"de"} x` | `a` `1`, `bc` `de`, then the whole text with an empty name |
+| `body` | `{"a":1,"b":"x"}` and `{"a":2,"b":"y"}`, each on its own line | `a` `1`, `b` `x`, `a` `2`, `b` `y`. The whole text is no leaf |
 | `body` | `{"a":1} x` | the whole text with an empty name. The first 16 bytes do not look like JSON |
 | `url_param`, `q` | `aGVsbG8gd29ybGQ=` | `q.#base64` `hello world` |
 | `url_param`, `q` | `k=aGVsbG8gd29ybGQ=` | `q.k` `hello world` |

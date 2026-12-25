@@ -93,7 +93,10 @@ impl<'a, T: Trace> Inspection<'a, T> {
 
     /// Examines the next piece of the body.
     pub fn body(&mut self, part: &[u8]) {
-        let deep = self.body.get_or_insert_with(|| Deep::new(b""));
+        let deep = self.body.get_or_insert_with(|| {
+            self.budget.begin_body();
+            Deep::new(b"")
+        });
         let context = self.setting.context(Location::Body);
         let sink = &mut self.scanner.sink(&self.setting.keys);
         // `finish` names the limit too.

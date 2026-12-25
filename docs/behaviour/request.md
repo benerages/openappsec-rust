@@ -28,7 +28,7 @@ The values of a request are examined in this order:
 
 Within one value: first a decoded Base64 text that comes in addition, then the fields of the decoder, the pieces of a split or the value itself. A name comes before its value.
 
-The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`. The limit `body_bytes` of 1 MiB holds for all that the decoders of the first layer get in URI, headers and body together. So a body that is only a little shorter than 1 MiB can end with a gap for the limit `Body`, because the query and the cookies count too.
+The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`. Only the input is counted apart: the decoders of the first layer can get up to `body_bytes`, 1 MiB, from URI and headers together, and as much from the body. So a body of 1 MiB is read to its end, whatever the length of the query and the cookies is.
 
 ## URI
 
@@ -125,7 +125,7 @@ Steps 5 and 6 are left out if an exception ignores the field.
 
 The name that step 7 tests and scans is the key of the leaf (`deep.md`), also for `name_is_harmless`. For `?q=aGVsbG8gd29ybGQ%3d` it is `q`, which needs no scan, and not `q.#base64`.
 
-A long value has one leaf for each of its parts, and all of them have the same name. The name goes through step 7 and the steps after it for each part, but it is scanned only once: the scans of the last two names are kept, and an equal text in the same stage gets the same result. This holds also for a list whose items have one name, and for a value that is the same text as its name. The trace is told each result.
+A long value has one leaf for each of its parts, and all of them have the same name. The name goes through step 7 and the steps after it for each part, but it is scanned only once: the scans of the last two names are kept, and an equal text in the same stage gets the same result. Names that differ are each scanned in full, also if they have a long start in common, as in a document with many fields under one long path. The limits `work_bytes` and `output_bytes` bound this, because each field counts its path as output and its full name as work. This holds also for a list whose items have one name, and for a value that is the same text as its name. The trace is told each result.
 
 | The name is scanned if | Conditions |
 |---|---|

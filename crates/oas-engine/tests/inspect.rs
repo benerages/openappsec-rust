@@ -1005,12 +1005,25 @@ fn only_name_and_data_of_a_part_are_values() {
 }
 
 #[test]
-fn head_and_body_share_the_limit_for_input() {
+fn head_and_body_each_have_the_whole_limit_for_input() {
     let mut engine = engine();
     engine.limits.body_bytes = 20;
-    let body = &b"a=12345678&b=901234"[..];
-    assert!(trace(&engine, &head(b"", &[]), &[body]).1.is_complete());
-    let (_, report) = trace(&engine, &head(b"/?c=1", &[]), &[body]);
-    let kinds = report.gaps.iter().map(|gap| (gap.location, gap.reason));
-    assert!(kinds.eq([(Location::Body, Reason::Limit(LimitKind::Body))]));
+    let body = &b"a=12345678&b=9012345"[..];
+    let gaps = |uri: &[u8], pieces: &[&[u8]]| {
+        let (_, report) = trace(&engine, &head(uri, &[]), pieces);
+        let gaps = report.gaps.iter().map(|gap| (gap.location, gap.reason));
+        gaps.collect::<Vec<_>>()
+    };
+    let is_over = |location| (location, Reason::Limit(LimitKind::Body));
+    assert_eq!(gaps(b"/?c=1", &[body]), []);
+    let (start, end) = body.split_at(7);
+    assert_eq!(gaps(b"/?c=1", &[b"", start, end]), []);
+    assert_eq!(
+        gaps(b"/?c=1", &[start, end, b"6"]),
+        [is_over(Location::Body)]
+    );
+    // The head can go over it too. The body is still read then.
+    let uri = b"/?c=1234567890123456789";
+    assert_eq!(gaps(uri, &[]), gaps(uri, &[body]));
+    assert!(gaps(uri, &[body]).contains(&is_over(Location::UrlParam)));
 }

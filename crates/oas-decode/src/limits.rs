@@ -8,7 +8,7 @@ const RATIO_FREE_BYTES: u64 = 64 * 1024;
 /// For the numbers of bytes, `u64::MAX` means one less.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes given to the decoders of the first layer.
+    /// Bytes given to the decoders of the first layer, for the head and for the body each.
     pub body_bytes: u64,
     /// Objects and arrays that are open at the same time.
     pub depth: u16,
@@ -55,6 +55,8 @@ pub enum LimitKind {
 pub struct Budget {
     limits: Limits,
     input: u64,
+    /// Counted before `begin_body`.
+    input_of_head: u64,
     output: u64,
     /// Bytes counted by `repeat`.
     repeated: u64,
@@ -80,6 +82,7 @@ impl Budget {
                 ..limits
             },
             input: 0,
+            input_of_head: 0,
             output: 0,
             repeated: 0,
             work: 0,
@@ -106,6 +109,13 @@ impl Budget {
             self.limits.body_bytes,
             LimitKind::Body,
         )
+    }
+
+    /// From here on the body is read. `body_bytes` holds for the head and for the body, each alone.
+    /// All other counters go on, and `ratio` depends on the input of both.
+    pub fn begin_body(&mut self) {
+        self.input_of_head = self.input_of_head.saturating_add(self.input);
+        self.input = 0;
     }
 
     /// Counts `data` as input and as work, in an inner layer only as work. Returns the part that
@@ -138,7 +148,8 @@ impl Budget {
         }
         let limit = self.limits.output_bytes.saturating_sub(self.repeated);
         let result = add(&mut self.output, bytes(n), limit, LimitKind::Output).and_then(|()| {
-            let allowed = self.input.saturating_mul(u64::from(self.limits.ratio));
+            let input = self.input.saturating_add(self.input_of_head);
+            let allowed = input.saturating_mul(u64::from(self.limits.ratio));
             if self.output > RATIO_FREE_BYTES && self.output > allowed {
                 Err(LimitKind::Ratio)
             } else {

@@ -94,6 +94,46 @@ fn a_hit_ratio_stays_hit_after_more_input() {
 }
 
 #[test]
+fn head_and_body_each_have_the_whole_limit_for_input() {
+    let mut b = Budget::new(Limits {
+        body_bytes: 4,
+        ..Limits::default()
+    });
+    assert_eq!(b.input(4), Ok(()));
+    b.begin_body();
+    assert_eq!(b.input(4), Ok(()));
+    assert_eq!(b.input(1), Err(LimitKind::Body));
+    // Also after too much input in the head.
+    let mut b = Budget::new(Limits {
+        body_bytes: 4,
+        ..Limits::default()
+    });
+    assert_eq!(b.input(5), Err(LimitKind::Body));
+    b.begin_body();
+    assert_eq!(b.input(4), Ok(()));
+}
+
+#[test]
+fn head_and_body_share_all_other_counters() {
+    let mut b = Budget::new(Limits {
+        ratio: 32,
+        work_bytes: 10,
+        fields: 1,
+        ..Limits::default()
+    });
+    b.input(2_048).unwrap();
+    b.work(10).unwrap();
+    b.field().unwrap();
+    b.output(65_536).unwrap();
+    b.begin_body();
+    b.input(2_048).unwrap();
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+    assert_eq!(b.field(), Err(LimitKind::Fields));
+    assert_eq!(b.output(65_536), Ok(()));
+    assert_eq!(b.output(1), Err(LimitKind::Ratio));
+}
+
+#[test]
 fn a_hit_output_limit_keeps_its_reason() {
     let mut b = Budget::new(Limits::default());
     b.input(1_048_576).unwrap();
