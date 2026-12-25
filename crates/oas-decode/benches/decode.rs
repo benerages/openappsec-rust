@@ -15,7 +15,7 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::Duration;
 
-use oas_decode::{Budget, Json, Limits, Outcome, Sink, UrlEncoded, ValueKind};
+use oas_decode::{Budget, Decoder, Json, Limits, Outcome, Sink, Skipped, UrlEncoded, ValueKind};
 
 const ROUNDS: usize = 9;
 /// Long enough that the steps in which the kernel counts, a few milliseconds, do not matter.
@@ -40,6 +40,10 @@ impl Sink for Fields {
         self.count += 1;
         self.bytes += path.len() + value.len();
     }
+
+    fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+    fn external_entity(&mut self, _path: &[u8]) {}
 }
 
 fn main() {

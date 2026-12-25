@@ -10,8 +10,87 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 oas-decode = { path = "../crates/oas-decode" }
+oas-engine = { path = "../crates/oas-engine" }
+
+[[bin]]
+name = "base64"
+path = "fuzz_targets/base64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "binary"
+path = "fuzz_targets/binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "confluence"
+path = "fuzz_targets/confluence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep"
+path = "fuzz_targets/deep.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "delimited"
+path = "fuzz_targets/delimited.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "detect"
+path = "fuzz_targets/detect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graphql"
+path = "fuzz_targets/graphql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gzip"
+path = "fuzz_targets/gzip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header_value"
+path = "fuzz_targets/header_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inspect"
+path = "fuzz_targets/inspect.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "json"
@@ -21,8 +100,78 @@ doc = false
 bench = false
 
 [[bin]]
+name = "load"
+path = "fuzz_targets/load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multipart"
+path = "fuzz_targets/multipart.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairs"
+path = "fuzz_targets/pairs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "percent"
+path = "fuzz_targets/percent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "php"
+path = "fuzz_targets/php.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan"
+path = "fuzz_targets/scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "screened"
+path = "fuzz_targets/screened.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skipped"
+path = "fuzz_targets/skipped.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unescape"
+path = "fuzz_targets/unescape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "urlencoded"
 path = "fuzz_targets/urlencoded.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
 test = false
 doc = false
 bench = false

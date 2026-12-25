@@ -1,0 +1,16 @@
+[package]
+name = "oas-learn"
+description = "Holds what was learned and applies the events of the engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oas-decode = { path = "../oas-decode" }
+oas-engine = { path = "../oas-engine" }
+
+[lints]
+workspace = true

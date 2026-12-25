@@ -1,17 +1,29 @@
 //! Helpers that several test files share. Not every file uses all of them.
 #![allow(dead_code)]
 
-use oas_decode::{Sink, ValueKind};
+use oas_decode::{Sink, Skipped, ValueKind};
 
 pub type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// Collects every field in the order it is reported.
-#[derive(Default)]
-pub struct Collect(pub Fields);
+/// Collects everything a decoder reports, in order.
+#[derive(Debug, Default)]
+pub struct Collect {
+    pub fields: Fields,
+    pub skipped: Vec<(Skipped, u64)>,
+    pub entities: Vec<Vec<u8>>,
+}
 
 impl Sink for Collect {
     fn field(&mut self, path: &[u8], value: &[u8], _kind: ValueKind) {
-        self.0.push((path.to_vec(), value.to_vec()));
+        self.fields.push((path.to_vec(), value.to_vec()));
+    }
+
+    fn skipped(&mut self, what: Skipped, bytes: u64) {
+        self.skipped.push((what, bytes));
+    }
+
+    fn external_entity(&mut self, path: &[u8]) {
+        self.entities.push(path.to_vec());
     }
 }
 

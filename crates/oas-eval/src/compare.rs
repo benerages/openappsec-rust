@@ -12,7 +12,9 @@ use std::io::{self, BufRead};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
+use oas_decode::{
+    Budget, Decoder, Json, LimitKind, Limits, Outcome, Sink, Skipped, UrlEncoded, ValueKind,
+};
 use serde::{Deserialize, Serialize};
 
 use rules::Match;
@@ -288,6 +290,11 @@ impl Sink for Collect {
     fn field(&mut self, path: &[u8], value: &[u8], _kind: ValueKind) {
         self.0.push((path.to_vec(), value.to_vec()));
     }
+
+    /// The decoders that are compared so far never call the other two.
+    fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+    fn external_entity(&mut self, _path: &[u8]) {}
 }
 
 /// What a decoder reported.

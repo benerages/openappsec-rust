@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Collect, Fields, JSON_DOES_NOT_FIT, JSON_ENDS_TOO_EARLY, kv};
-use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, UrlEncoded};
+use oas_decode::{Budget, Decoder, Json, LimitKind, Limits, Outcome, UrlEncoded};
 
 fn urlencoded(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
     let mut budget = Budget::new(limits);
@@ -15,7 +15,7 @@ fn urlencoded(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
         }
     }
     let outcome = decoder.finish(&mut budget, &mut sink);
-    (sink.0, outcome)
+    (sink.fields, outcome)
 }
 
 fn json(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
@@ -28,7 +28,7 @@ fn json(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
         }
     }
     let outcome = decoder.finish(&mut budget, &mut sink);
-    (sink.0, outcome)
+    (sink.fields, outcome)
 }
 
 const URLENCODED: &[&[u8]] = &[

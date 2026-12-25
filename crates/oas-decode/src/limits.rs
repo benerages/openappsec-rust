@@ -6,13 +6,13 @@ const RATIO_FREE_BYTES: u64 = 64 * 1024;
 /// The most that decoding may use. A count equal to its limit is still allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes given to the decoders.
+    /// Bytes given to the decoders of the first layer.
     pub body_bytes: u64,
     /// Objects and arrays that are open at the same time.
     pub depth: u16,
     /// Fields reported to the sink.
     pub fields: u32,
-    /// Encodings inside each other. `Budget` does not count them yet, so this has no effect so far.
+    /// Encodings inside each other, also parts of a split value and Base64 pairs.
     pub layers: u8,
     /// Bytes the decoders produce.
     pub output_bytes: u64,
@@ -28,7 +28,7 @@ impl Default for Limits {
             body_bytes: 1024 * 1024,
             depth: 40,
             fields: 10_000,
-            layers: 8,
+            layers: 7,
             output_bytes: 8 * 1024 * 1024,
             ratio: 32,
             work_bytes: 64 * 1024 * 1024,
@@ -60,6 +60,8 @@ pub struct Budget {
     fields: u64,
     depth: u16,
     depth_hit: bool,
+    layers: u8,
+    layers_hit: bool,
     /// `Output` or `Ratio`, whichever was hit first.
     output_hit: Option<LimitKind>,
 }
@@ -75,12 +77,20 @@ impl Budget {
             fields: 0,
             depth: 0,
             depth_hit: false,
+            layers: 0,
+            layers_hit: false,
             output_hit: None,
         }
     }
 
     /// Counts input bytes. Call it before `output` for the same bytes, the ratio depends on it.
+    ///
+    /// With two or more open layers the bytes were counted as input before, in the value around
+    /// them. They count only as work then.
     pub fn input(&mut self, n: usize) -> Result<(), LimitKind> {
+        if self.is_inner() {
+            return self.work(n);
+        }
         add(
             &mut self.input,
             bytes(n),
@@ -89,12 +99,16 @@ impl Budget {
         )
     }
 
-    /// Counts `data` as input and as work. Returns the part that fits both limits, and which
-    /// limit cut the rest off.
+    /// Counts `data` as input and as work, in an inner layer only as work. Returns the part that
+    /// fits the limits, and which limit cut the rest off.
     pub(crate) fn accept<'a>(&mut self, data: &'a [u8]) -> (&'a [u8], Result<(), LimitKind>) {
-        let left = self.limits.body_bytes.saturating_sub(self.input);
-        let input = self.input(data.len());
-        let data = prefix(data, left);
+        let (data, input) = if self.is_inner() {
+            (data, Ok(()))
+        } else {
+            let left = self.limits.body_bytes.saturating_sub(self.input);
+            let input = self.input(data.len());
+            (prefix(data, left), input)
+        };
         let left = self.limits.work_bytes.saturating_sub(self.work);
         let work = self.work(data.len());
         (prefix(data, left), work.and(input))
@@ -164,9 +178,28 @@ impl Budget {
     pub fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
     }
+
+    /// Opens a layer. Each `Ok` needs one `leave_layer`, also when the decoder stops early.
+    pub fn enter_layer(&mut self) -> Result<(), LimitKind> {
+        if self.layers_hit || self.layers >= self.limits.layers {
+            self.layers_hit = true;
+            return Err(LimitKind::Layers);
+        }
+        self.layers = self.layers.saturating_add(1);
+        Ok(())
+    }
+
+    /// Closes a layer.
+    pub fn leave_layer(&mut self) {
+        self.layers = self.layers.saturating_sub(1);
+    }
+
+    fn is_inner(&self) -> bool {
+        self.layers >= 2
+    }
 }
 
-fn bytes(n: usize) -> u64 {
+pub(crate) fn bytes(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 

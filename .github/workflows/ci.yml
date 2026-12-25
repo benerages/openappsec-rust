@@ -72,6 +72,7 @@ jobs:
     uses: ./.github/workflows/fuzz.yml
     with:
       seconds: 60
+      jobs: 4
 
   # The branch rule requires only this job.
   ci:

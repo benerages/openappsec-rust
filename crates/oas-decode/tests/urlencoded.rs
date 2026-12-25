@@ -1,7 +1,9 @@
 mod common;
 
 use common::{Collect, Fields, kv};
-use oas_decode::{Budget, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
+use oas_decode::{
+    Budget, Decoder, LimitKind, Limits, Outcome, Sink, Skipped, UrlEncoded, ValueKind,
+};
 
 fn run_with(separator: u8, limits: Limits, input: &[u8]) -> (Fields, Outcome) {
     let mut budget = Budget::new(limits);
@@ -12,7 +14,7 @@ fn run_with(separator: u8, limits: Limits, input: &[u8]) -> (Fields, Outcome) {
     if let Err(kind) = pushed {
         assert_eq!(outcome, Outcome::Incomplete(kind));
     }
-    (sink.0, outcome)
+    (sink.fields, outcome)
 }
 
 fn run(input: &[u8]) -> (Fields, Outcome) {
@@ -119,6 +121,10 @@ fn values_are_text() {
         fn field(&mut self, _path: &[u8], _value: &[u8], kind: ValueKind) {
             self.0.push(kind);
         }
+
+        fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+        fn external_entity(&mut self, _path: &[u8]) {}
     }
     let mut budget = Budget::new(Limits::default());
     let mut sink = Kinds(vec![]);
@@ -138,6 +144,10 @@ fn a_whole_field_without_escapes_is_not_copied() {
         fn field(&mut self, path: &[u8], value: &[u8], _kind: ValueKind) {
             self.0.extend([path.as_ptr(), value.as_ptr()]);
         }
+
+        fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+        fn external_entity(&mut self, _path: &[u8]) {}
     }
     let input = b"key=value&";
     let mut budget = Budget::new(Limits::default());
@@ -294,7 +304,7 @@ fn a_limit_hit_by_a_field_in_two_pieces_is_named_at_once() {
             decoder.finish(&mut budget, &mut sink),
             Outcome::Incomplete(kind)
         );
-        assert_eq!(sink.0, kv(&[("a", "1")]));
+        assert_eq!(sink.fields, kv(&[("a", "1")]));
     }
 }
 
@@ -334,5 +344,38 @@ fn nothing_is_decoded_after_a_limit_was_hit() {
         decoder.finish(&mut budget, &mut sink),
         Outcome::Incomplete(LimitKind::Body)
     );
-    assert_eq!(sink.0, kv(&[("a", "1")]));
+    assert_eq!(sink.fields, kv(&[("a", "1")]));
+}
+
+/// C++ stops at them with an error, so that the source is examined too.
+#[test]
+fn a_raw_byte_is_malformed_but_decoding_goes_on() {
+    for (input, fields, offset) in [
+        ("a=1&b=\u{fc}", kv(&[("a", "1"), ("b", "\u{fc}")]), 6),
+        (
+            "a\n=1&b=\x7f&c=3",
+            kv(&[("a\n", "1"), ("b", "\x7f"), ("c", "3")]),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            run(input.as_bytes()),
+            (fields, Outcome::Malformed { offset }),
+            "{input:?}"
+        );
+    }
+    assert_eq!(run(b"a=%00%ff").1, Outcome::Complete);
+    assert_eq!(run(b" ~=1").1, Outcome::Complete);
+}
+
+#[test]
+fn a_limit_counts_more_than_a_raw_byte() {
+    let limits = Limits {
+        body_bytes: 3,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_with(b'&', limits, b"a=\n1"),
+        (kv(&[("a", "\n")]), Outcome::Incomplete(LimitKind::Body))
+    );
 }

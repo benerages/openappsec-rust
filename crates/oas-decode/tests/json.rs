@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Collect, Fields, JSON_DOES_NOT_FIT, JSON_ENDS_TOO_EARLY, kv};
-use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, ValueKind};
+use oas_decode::{Budget, Decoder, Json, LimitKind, Limits, Outcome, Sink, Skipped, ValueKind};
 
 fn run_with(root: &[u8], limits: Limits, input: &[u8]) -> (Fields, Outcome) {
     let mut budget = Budget::new(limits);
@@ -12,7 +12,7 @@ fn run_with(root: &[u8], limits: Limits, input: &[u8]) -> (Fields, Outcome) {
     if let Err(kind) = pushed {
         assert_eq!(outcome, Outcome::Incomplete(kind));
     }
-    (sink.0, outcome)
+    (sink.fields, outcome)
 }
 
 fn run(input: &[u8]) -> (Fields, Outcome) {
@@ -137,12 +137,18 @@ fn invalid_utf8_is_passed_on() {
 
 #[test]
 fn control_bytes_in_strings_are_passed_on() {
-    assert_eq!(value(b"\"a\0b\n\t\x7f\""), b"a\0b\n\t\x7f");
+    assert_eq!(
+        run(b"\"a\0b\n\t\x7f\""),
+        (
+            vec![(b"json".to_vec(), b"a\0b\n\t\x7f".to_vec())],
+            Outcome::Malformed { offset: 2 }
+        )
+    );
     assert_eq!(
         run(b"{\"k\0\":\"\0\"}"),
         (
             vec![(b"json.k\0".to_vec(), b"\0".to_vec())],
-            Outcome::Complete
+            Outcome::Malformed { offset: 3 }
         )
     );
 }
@@ -154,7 +160,10 @@ fn literals_and_numbers_are_reported_as_written() {
         kv(&[("json.a", "true"), ("json.b", "null"), ("json.c", "false")])
     );
     for number in ["0", "-0", "12", "-1.50", "1e5", "1E+05", "0.1e-10"] {
-        assert_eq!(value(number.as_bytes()), number.as_bytes());
+        assert_eq!(
+            run(format!("[{number}]").as_bytes()),
+            (kv(&[("json", number)]), Outcome::Complete)
+        );
     }
 }
 
@@ -165,6 +174,10 @@ fn values_have_the_kind_they_had_in_the_input() {
         fn field(&mut self, _path: &[u8], _value: &[u8], kind: ValueKind) {
             self.0.push(kind);
         }
+
+        fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+        fn external_entity(&mut self, _path: &[u8]) {}
     }
     let mut budget = Budget::new(Limits::default());
     let mut sink = Kinds(vec![]);
@@ -253,7 +266,7 @@ fn input_after_a_malformed_byte_is_ignored() {
         decoder.finish(&mut budget, &mut sink),
         Outcome::Malformed { offset: 3 }
     );
-    assert_eq!(sink.0, kv(&[("json", "1")]));
+    assert_eq!(sink.fields, kv(&[("json", "1")]));
 }
 
 #[test]
@@ -422,6 +435,10 @@ fn a_string_without_escapes_is_not_copied() {
         fn field(&mut self, _path: &[u8], value: &[u8], _kind: ValueKind) {
             self.0.push(value.as_ptr());
         }
+
+        fn skipped(&mut self, _what: Skipped, _bytes: u64) {}
+
+        fn external_entity(&mut self, _path: &[u8]) {}
     }
     let input = br#"["abc",12]"#;
     let mut budget = Budget::new(Limits::default());
@@ -450,5 +467,71 @@ fn the_byte_that_does_not_fit_is_known_also_after_a_limit() {
             Err(LimitKind::Body)
         );
         assert_eq!(decoder.stopped_at(), stopped_at, "{input:?}");
+    }
+}
+
+/// C++ reports an error for them, so that the source is examined too.
+#[test]
+fn a_control_byte_in_a_string_is_malformed_but_decoding_goes_on() {
+    for (input, fields, offset) in [
+        (&b"{\"a\":\"x\ny\"}"[..], kv(&[("json.a", "x\ny")]), 7),
+        (
+            b"{\"a\nb\":1,\"c\":\"\x1f\"}",
+            kv(&[("json.a\nb", "1"), ("json.c", "\x1f")]),
+            3,
+        ),
+        // The first byte that does not fit counts, whatever the reason.
+        (b"[1 \"\n\"]", kv(&[("json", "1")]), 3),
+        (b"1 \"\n\"", kv(&[("json", "1"), ("json", "\n")]), 2),
+        (b"\"\n\" 1", kv(&[("json", "\n"), ("json", "1")]), 1),
+        (b"[\"\n", kv(&[]), 2),
+        (b"\"\\n\n\"", kv(&[("json", "\n\n")]), 3),
+    ] {
+        assert_eq!(
+            run(input),
+            (fields, Outcome::Malformed { offset }),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn control_bytes_outside_strings_are_whitespace() {
+    assert_eq!(
+        run(b"[1,\n\t2 /*\x01*/]"),
+        (kv(&[("json", "1"), ("json", "2")]), Outcome::Complete)
+    );
+}
+
+/// C++ reports an error for them and finds nothing.
+#[test]
+fn json_of_one_byte_is_decoded_and_malformed() {
+    assert_eq!(
+        run(b"1"),
+        (kv(&[("json", "1")]), Outcome::Malformed { offset: 1 })
+    );
+    assert_eq!(run(b"1 "), (kv(&[("json", "1")]), Outcome::Complete));
+}
+
+#[test]
+fn json_knows_an_error_before_its_end() {
+    for (input, is_malformed) in [
+        (&b"[1}"[..], true),
+        (b"\"\n", true),
+        (b"\"\n\"", true),
+        (b"{\"a\":", false),
+        (b"{\"a\":1}", false),
+        (b"", false),
+        (b"1", false),
+        // C++ takes several values as valid.
+        (b"1 2", false),
+    ] {
+        let mut budget = Budget::new(Limits::default());
+        let mut decoder = Json::new(b"");
+        assert_eq!(
+            decoder.push(input, &mut budget, &mut Collect::default()),
+            Ok(())
+        );
+        assert_eq!(decoder.is_malformed(), is_malformed, "{input:?}");
     }
 }

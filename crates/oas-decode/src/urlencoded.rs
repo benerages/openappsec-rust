@@ -1,14 +1,16 @@
 //! Fields in the form `key=value&key=value`.
 
-use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
+use crate::limits::bytes;
+use crate::{Budget, Decoder, LimitKind, Outcome, Sink, ValueKind};
 
 /// Decodes URL-encoded fields.
 ///
 /// - The first `=` ends the key. A field without `=` has an empty value.
 /// - Nothing between two separators is a field with an empty key and an empty value. The same goes
 ///   for nothing before the first or after the last separator, and for empty input.
-/// - `%XX` becomes a byte and `+` a space, in keys and values. An invalid `%` stays as it is, so
-///   no input is malformed.
+/// - `%XX` becomes a byte and `+` a space, in keys and values. An invalid `%` stays as it is.
+/// - Control characters and bytes above `~` are decoded like any other byte, but the input counts
+///   as malformed from the first of them on.
 ///
 /// After a limit was hit, `finish` still reports the beginning of the field where the input was
 /// cut, as far as the budget allows. An escape that is cut in the middle is left out of it. At the
@@ -19,6 +21,11 @@ pub struct UrlEncoded {
     /// The undecoded beginning of a field whose end is not known yet. Fields with something to
     /// decode are decoded in here. The memory is kept to be used again.
     open: Vec<u8>,
+    /// Number of input bytes before the ones that are decoded next. Not needed once `malformed` is
+    /// known.
+    offset: u64,
+    /// The first byte that has to be escaped.
+    malformed: Option<u64>,
     hit: Option<LimitKind>,
 }
 
@@ -28,36 +35,27 @@ impl UrlEncoded {
         Self {
             separator,
             open: Vec::new(),
+            offset: 0,
+            malformed: None,
             hit: None,
         }
     }
 
-    /// Decodes the next piece of input and reports each field that ends in it. After an error,
-    /// further input is ignored and gives the same error.
-    pub fn push(
-        &mut self,
-        data: &[u8],
-        budget: &mut Budget,
-        sink: &mut dyn Sink,
-    ) -> Result<(), LimitKind> {
-        if let Some(kind) = self.hit {
-            return Err(kind);
+    /// `percent` tells whether `%XX` is decoded, `plus` whether `+` is a space.
+    // Stub: task 05. It decodes both, and says that the input is malformed if it should not.
+    pub fn with_decoding(separator: u8, percent: bool, plus: bool) -> Self {
+        Self {
+            malformed: (!percent || !plus).then_some(0),
+            ..Self::new(separator)
         }
-        let (data, accepted) = budget.accept(data);
-        let result = self.fields(data, budget, sink).and(accepted);
-        self.hit = result.err();
-        result
     }
 
-    /// Reports the last field and says how decoding ended.
-    pub fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
-        if self.hit.is_some() {
-            self.open.truncate(without_cut_escape(&self.open).len());
-        }
-        let last = report_encoded(&mut self.open, budget, sink);
-        match self.hit.or(last.err()) {
-            Some(kind) => Outcome::Incomplete(kind),
-            None => Outcome::Complete,
+    /// Finds the first byte that has to be escaped.
+    fn check(&mut self, data: &[u8]) {
+        if self.malformed.is_none() {
+            let raw = data.iter().position(|byte| !(b' '..=b'~').contains(byte));
+            self.malformed = raw.map(|at| self.offset.saturating_add(bytes(at)));
+            self.offset = self.offset.saturating_add(bytes(data.len()));
         }
     }
 
@@ -81,6 +79,36 @@ impl UrlEncoded {
         }
         self.open.extend_from_slice(data);
         Ok(())
+    }
+}
+
+impl Decoder for UrlEncoded {
+    fn push(
+        &mut self,
+        data: &[u8],
+        budget: &mut Budget,
+        sink: &mut dyn Sink,
+    ) -> Result<(), LimitKind> {
+        if let Some(kind) = self.hit {
+            return Err(kind);
+        }
+        let (data, accepted) = budget.accept(data);
+        self.check(data);
+        let result = self.fields(data, budget, sink).and(accepted);
+        self.hit = result.err();
+        result
+    }
+
+    fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
+        if self.hit.is_some() {
+            self.open.truncate(without_cut_escape(&self.open).len());
+        }
+        let last = report_encoded(&mut self.open, budget, sink);
+        match (self.hit.or(last.err()), self.malformed) {
+            (Some(kind), _) => Outcome::Incomplete(kind),
+            (None, Some(offset)) => Outcome::Malformed { offset },
+            (None, None) => Outcome::Complete,
+        }
     }
 }
 

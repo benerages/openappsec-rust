@@ -1,7 +1,18 @@
-//! What the fuzz targets of the decoders have in common.
+//! What the fuzz targets have in common.
+
+use std::fs::File;
+use std::io::Read;
+use std::sync::OnceLock;
 
 use libfuzzer_sys::arbitrary::{self, Arbitrary};
-use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
+use oas_decode::{
+    Budget, ContentType, Context, Decoder, Deep, Leaf, LeafSink, LearnedTypes, LimitKind, Limits,
+    Location, LongValues, Note, Outcome, Samples, Sink, Skipped, TypeSet, ValueKind,
+};
+use oas_engine::{
+    Engine, Inspection, Model, NoExceptions, NoTrace, NothingLearned, Report, RequestHead,
+    Switches, inspect,
+};
 
 /// What the fuzzer chooses.
 #[derive(Arbitrary, Debug)]
@@ -19,6 +30,7 @@ struct SmallLimits {
     body_bytes: u8,
     depth: u8,
     fields: u8,
+    layers: u8,
     output_bytes: u8,
     work_bytes: u8,
 }
@@ -29,42 +41,13 @@ impl From<SmallLimits> for Limits {
             body_bytes: small.body_bytes.into(),
             depth: small.depth.into(),
             fields: small.fields.into(),
+            layers: small.layers,
             output_bytes: small.output_bytes.into(),
             work_bytes: small.work_bytes.into(),
             ..Self::default()
         }
     }
 }
-
-pub trait Decoder {
-    fn push(
-        &mut self,
-        data: &[u8],
-        budget: &mut Budget,
-        sink: &mut dyn Sink,
-    ) -> Result<(), LimitKind>;
-    fn finish(self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome;
-}
-
-macro_rules! impl_decoder {
-    ($($name:ty),*) => {$(
-        impl Decoder for $name {
-            fn push(
-                &mut self,
-                data: &[u8],
-                budget: &mut Budget,
-                sink: &mut dyn Sink,
-            ) -> Result<(), LimitKind> {
-                self.push(data, budget, sink)
-            }
-
-            fn finish(self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
-                self.finish(budget, sink)
-            }
-        }
-    )*};
-}
-impl_decoder!(Json, UrlEncoded);
 
 /// Fails if the result depends on how the input is cut into pieces, or if the decoder reports
 /// more than the limits allow.
@@ -76,7 +59,7 @@ pub fn check<D: Decoder>(input: &Input, new: impl Fn() -> D) {
 
     let output: usize = whole
         .fields
-        .0
+        .found
         .iter()
         .map(|(p, v, _)| p.len() + v.len())
         .sum();
@@ -84,7 +67,7 @@ pub fn check<D: Decoder>(input: &Input, new: impl Fn() -> D) {
         output as u64 <= limits.output_bytes,
         "{output} bytes of output"
     );
-    assert!(whole.fields.0.len() as u64 <= u64::from(limits.fields));
+    assert!(whole.fields.found.len() as u64 <= u64::from(limits.fields));
 }
 
 /// All that a decoder said about an input.
@@ -96,11 +79,23 @@ struct Found {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Fields(Vec<(Vec<u8>, Vec<u8>, ValueKind)>);
+struct Fields {
+    found: Vec<(Vec<u8>, Vec<u8>, ValueKind)>,
+    skipped: Vec<(Skipped, u64)>,
+    entities: Vec<Vec<u8>>,
+}
 
 impl Sink for Fields {
     fn field(&mut self, path: &[u8], value: &[u8], kind: ValueKind) {
-        self.0.push((path.to_vec(), value.to_vec(), kind));
+        self.found.push((path.to_vec(), value.to_vec(), kind));
+    }
+
+    fn skipped(&mut self, what: Skipped, bytes: u64) {
+        self.skipped.push((what, bytes));
+    }
+
+    fn external_entity(&mut self, path: &[u8]) {
+        self.entities.push(path.to_vec());
     }
 }
 
@@ -144,4 +139,108 @@ fn pieces(mut data: &[u8], sizes: [u8; 4]) -> Vec<&[u8]> {
     }
     pieces.push(data);
     pieces
+}
+
+/// Knows no type.
+struct NoTypes;
+
+impl Samples for NoTypes {
+    fn types(&self, _value: &[u8]) -> TypeSet {
+        TypeSet::default()
+    }
+
+    fn is_binary(&self, _value: &[u8]) -> bool {
+        false
+    }
+}
+
+impl LearnedTypes for NoTypes {
+    fn learned(&self, _location: Location, _name: &[u8]) -> TypeSet {
+        TypeSet::default()
+    }
+}
+
+/// Every leaf and note as text.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Leaves(Vec<String>);
+
+impl LeafSink for Leaves {
+    fn leaf(&mut self, leaf: &Leaf<'_>) {
+        self.0.push(format!("{leaf:?}"));
+    }
+
+    fn note(&mut self, location: Location, note: &Note<'_>) {
+        self.0.push(format!("{location:?} {note:?}"));
+    }
+}
+
+/// Fails if the leaves depend on how the input is cut into pieces.
+pub fn check_deep(input: &Input) {
+    let limits = input.limits.map_or_else(Limits::default, Limits::from);
+    let context = Context {
+        location: Location::Body,
+        content_type: ContentType::Unknown,
+        boundary: Some(b"B"),
+        samples: &NoTypes,
+        learned: &NoTypes,
+        long_values: LongValues::Parts,
+    };
+    let decode = |pieces: Vec<&[u8]>| {
+        let mut budget = Budget::new(limits);
+        let mut leaves = Leaves::default();
+        let mut deep = Deep::new(b"");
+        for piece in pieces {
+            let _ = deep.push(&context, piece, &mut budget, &mut leaves);
+        }
+        let outcome = deep.finish(&context, &mut budget, &mut leaves);
+        (leaves, outcome)
+    };
+    let whole = decode(vec![input.data]);
+    let cut = decode(pieces(input.data, input.sizes));
+    assert_eq!(whole, cut, "the whole input and its pieces");
+}
+
+/// The model from `testdata`.
+// Stub: task 25. Until the loader is finished there is none, and the targets that need it do
+// nothing. After that a missing model must be an error.
+pub fn model() -> Option<&'static Model> {
+    static MODEL: OnceLock<Option<Model>> = OnceLock::new();
+    let load = || {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/waap.data.gz");
+        let mut data = Vec::new();
+        let mut file = flate2::read::GzDecoder::new(File::open(path).ok()?);
+        file.read_to_end(&mut data).ok()?;
+        Model::load(&data).ok()
+    };
+    MODEL.get_or_init(load).as_ref()
+}
+
+/// Uses the input as URI, header and body. Fails if the report depends on how the body is cut.
+pub fn check_inspect(input: &Input) {
+    let Some(model) = model() else {
+        return;
+    };
+    let engine = Engine {
+        model,
+        learned: &NothingLearned,
+        exceptions: &NoExceptions,
+        limits: input.limits.map_or_else(Limits::default, Limits::from),
+        switches: Switches::CPP,
+        any_score: true,
+    };
+    let head = RequestHead {
+        method: b"POST",
+        uri: input.data,
+        headers: &[(b"cookie", input.data), (b"x-a", input.data)],
+    };
+    let whole = inspect(&engine, &head, input.data);
+    let cut: Report = {
+        let mut trace = NoTrace;
+        let mut inspection = Inspection::head(&engine, &head, &mut trace);
+        for piece in pieces(input.data, input.sizes) {
+            inspection.body(piece);
+        }
+        inspection.finish()
+    };
+    assert_eq!(whole, cut, "the whole body and its pieces");
 }

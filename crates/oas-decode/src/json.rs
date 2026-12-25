@@ -2,7 +2,8 @@
 
 use std::mem;
 
-use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
+use crate::limits::bytes;
+use crate::{Budget, Decoder, LimitKind, Outcome, Sink, ValueKind};
 
 /// Decodes JSON without recursion.
 ///
@@ -10,10 +11,12 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 ///   keys add nothing to it. An object or array without values is not a field.
 /// - Numbers, `true`, `false` and `null` are reported as they are written.
 /// - Strings are reported decoded. A surrogate without its partner becomes U+FFFD. All other
-///   bytes are passed on, also control bytes and invalid UTF-8.
+///   bytes are passed on, also control characters and invalid UTF-8. The input counts as malformed
+///   from the first control character on.
 /// - Comments (`/* */` and `//` up to the end of the line) are skipped like whitespace.
 /// - If more values follow the first one they are reported too, but the input counts as malformed
 ///   from the second value on.
+/// - Input of one byte is always malformed.
 ///
 /// Nothing is decoded after the first byte that does not fit. After a limit was hit, `finish`
 /// still reports the beginning of the string value where the input was cut, as far as the budget
@@ -32,6 +35,9 @@ pub struct Json {
     offset: u64,
     /// Where a further value starts after the first one.
     second_value: Option<u64>,
+    /// The first control character in a string.
+    control_byte: Option<u64>,
+    /// Where decoding stopped at a byte that does not fit.
     malformed: Option<u64>,
     hit: Option<LimitKind>,
 }
@@ -143,27 +149,10 @@ impl Json {
             open: Vec::new(),
             offset: 0,
             second_value: None,
+            control_byte: None,
             malformed: None,
             hit: None,
         }
-    }
-
-    /// Decodes the next piece of input and reports each value that ends in it. After an error,
-    /// further input is ignored and gives the same error. Malformed input is not an error here,
-    /// `finish` reports it.
-    pub fn push(
-        &mut self,
-        data: &[u8],
-        budget: &mut Budget,
-        sink: &mut dyn Sink,
-    ) -> Result<(), LimitKind> {
-        if let Some(kind) = self.hit {
-            return Err(kind);
-        }
-        let (data, accepted) = budget.accept(data);
-        let result = self.decode(data, budget, sink).and(accepted);
-        self.hit = result.err();
-        result
     }
 
     /// The offset of the first byte that does not fit, if decoding stopped there. Unlike the
@@ -172,23 +161,10 @@ impl Json {
         self.malformed
     }
 
-    /// Reports a number that ends with the input and says how decoding ended.
-    pub fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
-        let last = self.last(budget, sink);
-        for _ in &self.levels {
-            budget.leave();
-        }
-        if let Some(kind) = self.hit.or(last.err()) {
-            return Outcome::Incomplete(kind);
-        }
-        let ended = self.levels.is_empty()
-            && self.expect == Expect::Next
-            && matches!(self.token, Token::None | Token::LineComment);
-        let end = (!ended).then_some(self.offset);
-        match self.second_value.or(self.malformed).or(end) {
-            Some(offset) => Outcome::Malformed { offset },
-            None => Outcome::Complete,
-        }
+    /// Whether a byte in the input so far does not fit, also if decoding went on after it. Input
+    /// that only stops early and further values are no error here.
+    pub fn is_malformed(&self) -> bool {
+        self.malformed.or(self.control_byte).is_some()
     }
 
     /// Reports what is known of the last value.
@@ -381,6 +357,10 @@ impl Json {
                     Some((plain, byte, rest)) => (plain, Some(byte), rest),
                     None => (data, None, &[][..]),
                 };
+                if self.control_byte.is_none() {
+                    let at = plain.iter().position(|byte| *byte < b' ');
+                    self.control_byte = at.map(|at| self.offset.saturating_add(bytes(at)));
+                }
                 if byte == Some(b'"') && self.open.is_empty() && high.is_none() {
                     self.token = Token::None;
                     self.text_ended(is_key, plain, budget, sink)?;
@@ -580,6 +560,43 @@ impl Json {
     }
 }
 
+impl Decoder for Json {
+    fn push(
+        &mut self,
+        data: &[u8],
+        budget: &mut Budget,
+        sink: &mut dyn Sink,
+    ) -> Result<(), LimitKind> {
+        if let Some(kind) = self.hit {
+            return Err(kind);
+        }
+        let (data, accepted) = budget.accept(data);
+        let result = self.decode(data, budget, sink).and(accepted);
+        self.hit = result.err();
+        result
+    }
+
+    fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
+        let last = self.last(budget, sink);
+        for _ in &self.levels {
+            budget.leave();
+        }
+        if let Some(kind) = self.hit.or(last.err()) {
+            return Outcome::Incomplete(kind);
+        }
+        let ended = self.levels.is_empty()
+            && self.expect == Expect::Next
+            && matches!(self.token, Token::None | Token::LineComment);
+        let end = (!ended || self.offset == 1).then_some(self.offset);
+        let stop = self.malformed.or(end);
+        let first = [self.second_value, self.control_byte, stop];
+        match first.into_iter().flatten().min() {
+            Some(offset) => Outcome::Malformed { offset },
+            None => Outcome::Complete,
+        }
+    }
+}
+
 impl Token {
     fn text(is_key: bool) -> Self {
         Self::Text {
@@ -636,5 +653,5 @@ fn split_at_byte(data: &[u8], matches: impl Fn(u8) -> bool) -> Option<(&[u8], u8
 
 /// How many bytes are between `from` and its end part `to`.
 fn distance(from: &[u8], to: &[u8]) -> u64 {
-    u64::try_from(from.len().saturating_sub(to.len())).unwrap_or(u64::MAX)
+    bytes(from.len().saturating_sub(to.len()))
 }

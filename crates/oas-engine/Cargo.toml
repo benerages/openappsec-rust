@@ -1,0 +1,23 @@
+[package]
+name = "oas-engine"
+description = "Finds attacks in requests and judges them, without side effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aho-corasick = "1.1"
+libm = "0.2"
+oas-decode = { path = "../oas-decode" }
+regex = "1.13"
+# Without "float_roundtrip" the last bit of a number can be wrong.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
+[lints]
+workspace = true

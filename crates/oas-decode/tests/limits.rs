@@ -1,4 +1,7 @@
-use oas_decode::{Budget, LimitKind, Limits};
+mod common;
+
+use common::Collect;
+use oas_decode::{Budget, Decoder, LimitKind, Limits, UrlEncoded};
 
 #[test]
 fn defaults_are_the_documented_values() {
@@ -8,7 +11,7 @@ fn defaults_are_the_documented_values() {
             body_bytes: 1_048_576,
             depth: 40,
             fields: 10_000,
-            layers: 8,
+            layers: 7,
             output_bytes: 8_388_608,
             ratio: 32,
             work_bytes: 67_108_864,
@@ -168,4 +171,92 @@ fn the_largest_depth_is_still_a_limit() {
         assert_eq!(b.enter(), Ok(()));
     }
     assert_eq!(b.enter(), Err(LimitKind::Depth));
+}
+
+#[test]
+fn the_eighth_layer_is_too_much() {
+    let mut b = Budget::new(Limits::default());
+    for _ in 0..7 {
+        assert_eq!(b.enter_layer(), Ok(()));
+    }
+    assert_eq!(b.enter_layer(), Err(LimitKind::Layers));
+    b.leave_layer();
+    assert_eq!(b.enter_layer(), Err(LimitKind::Layers));
+}
+
+#[test]
+fn a_layer_that_was_left_can_be_entered_again() {
+    let mut b = Budget::new(Limits {
+        layers: 1,
+        ..Limits::default()
+    });
+    b.leave_layer();
+    for _ in 0..3 {
+        assert_eq!(b.enter_layer(), Ok(()));
+        b.leave_layer();
+    }
+}
+
+#[test]
+fn layers_and_depth_are_counted_apart() {
+    let mut b = Budget::new(Limits {
+        depth: 1,
+        layers: 1,
+        ..Limits::default()
+    });
+    assert_eq!(b.enter(), Ok(()));
+    assert_eq!(b.enter_layer(), Ok(()));
+    b.leave_layer();
+    assert_eq!(b.enter(), Err(LimitKind::Depth));
+}
+
+/// Gives a decoder `n` bytes without a field.
+fn push(b: &mut Budget, n: usize) -> Result<(), LimitKind> {
+    UrlEncoded::new(b'&').push(&vec![b'a'; n], b, &mut Collect::default())
+}
+
+#[test]
+fn bytes_in_an_inner_layer_are_not_input() {
+    let limits = Limits {
+        body_bytes: 10,
+        ..Limits::default()
+    };
+    for count in [push, Budget::input] {
+        let mut b = Budget::new(limits);
+        assert_eq!(b.enter_layer(), Ok(()));
+        assert_eq!(count(&mut b, 8), Ok(()));
+        assert_eq!(b.enter_layer(), Ok(()));
+        assert_eq!(count(&mut b, 8), Ok(()));
+        b.leave_layer();
+        assert_eq!(count(&mut b, 3), Err(LimitKind::Body));
+    }
+}
+
+#[test]
+fn bytes_in_an_inner_layer_count_once_as_work() {
+    let limits = Limits {
+        body_bytes: 1,
+        work_bytes: 10,
+        ..Limits::default()
+    };
+    for count in [push, Budget::input] {
+        let mut b = Budget::new(limits);
+        b.enter_layer().unwrap();
+        b.enter_layer().unwrap();
+        assert_eq!(count(&mut b, 10), Ok(()));
+        assert_eq!(count(&mut b, 1), Err(LimitKind::Work));
+    }
+}
+
+#[test]
+fn bytes_in_an_inner_layer_do_not_allow_more_output() {
+    let mut b = Budget::new(Limits {
+        ratio: 1,
+        ..Limits::default()
+    });
+    b.input(1).unwrap();
+    b.enter_layer().unwrap();
+    b.enter_layer().unwrap();
+    b.input(100_000).unwrap();
+    assert_eq!(b.output(65_537), Err(LimitKind::Ratio));
 }
