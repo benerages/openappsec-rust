@@ -4,6 +4,7 @@
 //! `{"id":1,"parser":"json","chunks":["<base64>"]}`, the parser is `json` or `urlencoded`. An
 //! answer is `{"id":1,"fields":[["<base64 path>","<base64 value>"]],"error":false}`.
 
+mod fields;
 mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,18 +80,17 @@ fn explain(
     allowed: &Allowed,
 ) -> BTreeSet<&'static str> {
     let none = BTreeSet::new();
-    if !is_right(case, decoded) {
+    let input = case.chunks.concat();
+    if !is_right(case.parser, &input, decoded) {
         return none;
     }
     let rewritten = match case.parser {
-        Parser::Json => rules::json(&case.chunks.concat(), answer.error, &allowed.0),
+        Parser::Json => rules::json(&input, answer.error, &allowed.0),
         Parser::Urlencoded => rules::urlencoded(&case.chunks, &allowed.0),
     };
-    let Some(expected) = decode_long(case.parser, &rewritten.input) else {
-        return none;
-    };
+    let expected = fields::find(case.parser, &rewritten.input);
     let has_reason = match case.parser {
-        Parser::Json => !answer.error || expected.outcome != Outcome::Complete,
+        Parser::Json => !answer.error || !expected.is_complete,
         Parser::Urlencoded => answer.error == rewritten.used.contains(rules::URL_RAW_BYTE),
     };
     if !has_reason {
@@ -107,43 +107,21 @@ fn explain(
     let explained = explained
         && match case.parser {
             Parser::Json => are_forms_of(&answer.fields, &decoded.fields, &rewritten.used),
-            // `is_right` has compared these with fields that are found without the decoder.
             Parser::Urlencoded => true,
         };
     if explained { rewritten.used } else { none }
 }
 
-/// Whether the decoder found in the pieces of the input what is in the whole.
-fn is_right(case: &Case, decoded: &Decoded) -> bool {
-    let input = case.chunks.concat();
-    let whole = decode_chunks(case.parser, &[&input], Limits::default());
-    if decoded.fields != whole.fields || decoded.outcome != whole.outcome {
-        return false;
-    }
-    match case.parser {
-        Parser::Json => decode_long(case.parser, &rules::plain_json(&input)).is_some_and(|plain| {
-            let is_complete = |found: &Decoded| found.outcome == Outcome::Complete;
-            plain.fields == whole.fields && is_complete(&plain) == is_complete(&whole)
-        }),
-        Parser::Urlencoded => {
-            whole.outcome == Outcome::Complete && whole.fields == rules::urlencoded_fields(&input)
-        }
-    }
-}
-
-/// Decodes an input that a rule can have made longer than the limits allow. `None` if it is over
-/// a limit all the same.
-fn decode_long(parser: Parser, input: &[u8]) -> Option<Decoded> {
-    let len = u64::try_from(input.len()).ok()?;
-    let limits = Limits::default();
-    let limits = Limits {
-        body_bytes: limits.body_bytes.max(len),
-        output_bytes: limits.output_bytes.saturating_add(len),
-        work_bytes: limits.work_bytes.max(len),
-        ..limits
+/// Whether the decoder found what is in the input. The decoder is not asked again: a fault can be
+/// in all of its results.
+fn is_right(parser: Parser, input: &[u8], decoded: &Decoded) -> bool {
+    let found = fields::find(parser, input);
+    let is_complete = match decoded.outcome {
+        Outcome::Complete => true,
+        Outcome::Malformed { .. } => false,
+        Outcome::Incomplete(_) => return false,
     };
-    let decoded = decode_chunks(parser, &[input], limits);
-    (!matches!(decoded.outcome, Outcome::Incomplete(_))).then_some(decoded)
+    decoded.fields == found.fields && is_complete == found.is_complete
 }
 
 /// Whether each JSON field of C++ has its own of the decoder at the same place, equal or in the
@@ -552,6 +530,15 @@ mod tests {
             &[(b".a", b"1"), (b".\xed\xb0\x80", b"2"), (b"b", b"x?")],
             false,
         ),
+        // The fault can be in a field that only the decoder finds.
+        (Parser::Json, &[b"[1,\"x\ny\",2,3]"], &[(b"", b"1")], true),
+        (
+            Parser::Json,
+            &[b"{\"a\":{\"b\":1},\"k\":\"x\ny\",\"c\":{\"d\":2},\"e\":3}"],
+            &[(b"a.b", b"1")],
+            true,
+        ),
+        (Parser::Json, &[b"3"], &[], true),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {

@@ -1,11 +1,8 @@
 //! The known ways in which the C++ parsers differ from the decoders.
 //!
-//! Each rule rewrites the input so that the decoder finds in it what C++ finds in the original.
-//! A difference is explained only if the decoder then finds the same fields as C++, so a field
-//! that is missing for another reason is never explained.
-//!
-//! `urlencoded_fields` and `plain_json` do not follow C++. They show that the decoder is right about
-//! the original input.
+//! Each rule rewrites the input so that its fields are what C++ finds in the original. A
+//! difference is explained only if these are the fields of C++, so a field that is missing for
+//! another reason is never explained.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::{iter, mem};
@@ -148,40 +145,10 @@ impl Name {
 }
 
 /// The byte of an escape with these digits.
-fn escaped_byte(high: u8, low: u8) -> Option<u8> {
+pub fn escaped_byte(high: u8, low: u8) -> Option<u8> {
     let digit = |byte: u8| char::from(byte).to_digit(16);
     let byte = digit(high)?.checked_mul(16)?.checked_add(digit(low)?)?;
     u8::try_from(byte).ok()
-}
-
-/// The fields of URL-encoded input, found without the decoder.
-pub fn urlencoded_fields(input: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let unescape = |mut text: &[u8]| {
-        let mut out = Vec::new();
-        while let Some((&byte, after)) = text.split_first() {
-            let escaped = match text {
-                [b'%', high, low, after @ ..] => escaped_byte(*high, *low).map(|b| (b, after)),
-                _ => None,
-            };
-            let (byte, after) = match byte {
-                b'+' => (b' ', after),
-                _ => escaped.unwrap_or((byte, after)),
-            };
-            out.push(byte);
-            text = after;
-        }
-        out
-    };
-    input
-        .split(|byte| *byte == b'&')
-        .map(|field| {
-            let mut parts = field.splitn(2, |byte| *byte == b'=').map(unescape);
-            (
-                parts.next().unwrap_or_default(),
-                parts.next().unwrap_or_default(),
-            )
-        })
-        .collect()
 }
 
 /// Rewrites URL-encoded input by the listed rules.
@@ -319,34 +286,28 @@ pub fn json(input: &[u8], stopped: bool, listed: &[&'static str]) -> Rewritten {
     out
 }
 
-/// The same JSON with every string decoded and written in a form that needs little decoding. The
-/// decoder must find the same in both.
-pub fn plain_json(input: &[u8]) -> Vec<u8> {
-    let plain = |token| match string_text(token).and_then(text) {
-        Some(text) => quoted(&text),
-        None => token.to_vec(),
-    };
-    tokens(input).flat_map(plain).collect()
-}
-
-/// Splits JSON into strings, comments and single bytes.
 fn tokens(mut rest: &[u8]) -> impl Iterator<Item = &[u8]> {
     iter::from_fn(move || {
-        let (_, after) = rest.split_first()?;
-        let len = match rest {
-            [b'"', ..] => string_len(after).saturating_add(2),
-            [b'/', b'/', ..] => find(rest, b"\n"),
-            [b'/', b'*', body @ ..] => find(body, b"*/").saturating_add(4),
-            _ => 1,
-        };
-        let (token, after) = rest.split_at_checked(len).unwrap_or((rest, &[]));
+        let (token, after) = next_token(rest)?;
         rest = after;
         Some(token)
     })
 }
 
+/// Splits JSON after a string, a comment or a single byte.
+pub fn next_token(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (_, after) = rest.split_first()?;
+    let len = match rest {
+        [b'"', ..] => string_len(after).saturating_add(2),
+        [b'/', b'/', ..] => find(rest, b"\n"),
+        [b'/', b'*', body @ ..] => find(body, b"*/").saturating_add(4),
+        _ => 1,
+    };
+    Some(rest.split_at_checked(len).unwrap_or((rest, &[])))
+}
+
 /// What is between the quotes of a string. `None` for other tokens and without its end.
-fn string_text(token: &[u8]) -> Option<&[u8]> {
+pub fn string_text(token: &[u8]) -> Option<&[u8]> {
     let after = token.strip_prefix(b"\"")?;
     let (text, end) = after.split_at_checked(string_len(after))?;
     (!end.is_empty()).then_some(text)
@@ -461,7 +422,7 @@ fn escaped_name(name: u8) -> Option<u8> {
 }
 
 /// Decodes a string. `None` if an escape is not valid.
-fn text(mut text: &[u8]) -> Option<Vec<u8>> {
+pub fn text(mut text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut units = Vec::new();
     loop {
