@@ -1,7 +1,7 @@
 //! The points for a list of words.
 
-use libm as _;
-use serde_json::Value; // Stub: task 18
+use libm as _; // Stub: task 18
+use serde_json::Value;
 
 use crate::LoadError;
 

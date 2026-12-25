@@ -1,7 +1,7 @@
 //! Decides which patterns run.
 
-use aho_corasick as _;
-use oas_decode::{Budget, LimitKind}; // Stub: task 16
+use aho_corasick as _; // Stub: task 16
+use oas_decode::{Budget, LimitKind};
 
 use crate::Signatures;
 
