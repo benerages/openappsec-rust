@@ -14,7 +14,7 @@ The deep decoder chooses this format only for parameters whose type was learned 
 - At the end of the input, all open elements are closed, the innermost first.
 - Text outside of all elements: if there was no tag before it, it belongs to an element `p` that is added. Otherwise all text of this kind is one value, reported at the end.
 - Open elements count for the limit `depth`.
-- If a limit cuts the input, the part before it is decoded. The last field is then the beginning of the attribute value or of the text where the input was cut. A reference that is cut is left out, and so are the texts of the elements around it, since other fields can come before them. If another limit is hit, nothing is reported after it.
+- If a limit cuts the input, the part before it is decoded. The last field is then the beginning of the attribute value or of the text where the input was cut. A reference, a character or the beginning of a tag that is cut is left out. So are the texts of the elements around it, since other fields can come before them. If another limit is hit, nothing is reported after it.
 
 Not reported are comments, processing instructions and `DOCTYPE`.
 

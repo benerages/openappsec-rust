@@ -520,6 +520,40 @@ fn a_limit_in_the_input_keeps_the_beginning_of_what_it_cuts() {
         (b"<b>x<i", &[]),
         (b"<b>x</b", &[]),
         (b"<b>x", &[]),
+        // The beginning of a tag. Two of them are text and then the beginning of a tag.
+        (b"<p>abc<", &[b"abc"]),
+        (b"<p>abc</", &[b"abc"]),
+        (b"<p>abc<<", &[b"abc<"]),
+        (b"<b k='a<", &[b"a<"]),
+        // The beginning of the end tag of `script` or `style`, also in upper case.
+        (b"<script>abc<", &[b"abc"]),
+        (b"<script>abc</", &[b"abc"]),
+        (b"<script>abc</SCrip", &[b"abc"]),
+        (b"<script>abc</script", &[]),
+        (b"<style>a</b></sty", &[b"a</b>"]),
+        (b"<style>a</b", &[b"a</b"]),
+        // The beginning of a character.
+        (b"<b k='a\xc3", &[b"a"]),
+        (b"<b k='a\xf0\x9f\x98", &[b"a"]),
+        (b"<b k='a&;\xe0\xa4", &[b"a&;"]),
+        (b"<b k='a&b\xe0\xa4", &[b"a"]),
+        (b"<b k='\xe4b", &[b"\xc3\xa4b"]),
+        // A reference is only left out if it can go on.
+        (b"<b>a &", &[b"a"]),
+        (b"<b>a &#", &[b"a"]),
+        (b"<b>a &#x", &[b"a"]),
+        (b"<b k='a&#X", &[b"a"]),
+        (b"<b>a &lt;", &[b"a<"]),
+        (b"<b>a &#60;", &[b"a<"]),
+        (b"<b>a &x;", &[b"a&x;"]),
+        (b"<b>a &#g", &[b"a&#g"]),
+        (b"<b>a &#65g", &[b"aAg"]),
+        (
+            b"<p>a &\xe3\x80\x81\xe6\x97\xa5",
+            &[b"a&\xe3\x80\x81\xe6\x97\xa5"],
+        ),
+        (b"<style>&abcd", &[b"&abcd"]),
+        (b"<script>go&&run", &[b"go&&run"]),
     ] {
         let limits = Limits {
             body_bytes: input.len() as u64,
@@ -532,6 +566,47 @@ fn a_limit_in_the_input_keeps_the_beginning_of_what_it_cuts() {
             "{}",
             input.escape_ascii()
         );
+    }
+}
+
+/// The fields before the last one are those of the whole input. The last one is the beginning of a
+/// field there, but others can come before it: those of elements that begin after the cut.
+#[test]
+fn every_cut_gives_the_beginning_of_the_whole() {
+    let more: [&[u8]; 6] = [
+        b"<p>a<<b>c</b>&<i>d<e</i></p>",
+        b"<style>a</b>&lt;<</STYLE>b",
+        b"<script>\xc3\xa4</scr</sc</script>",
+        b"<b k='&\xe0\xa4\x85&a\xd7\x90;\xf0\x9f\x98\x80' l=\xf0\x9f\x98>x</b>",
+        b"<b>&\xe0\xa4\x85&a\xd7\x90;\xf0\x9f\x98\x80&\xf0\x9f\x98 x</b>",
+        "<p>a &\u{3001}\u{65e5}\u{672c}&\u{e4}\u{3001}</p>".as_bytes(),
+    ];
+    for input in all().chain(more) {
+        let (whole, _) = run(input);
+        for at in 0..input.len() {
+            let body = Limits {
+                body_bytes: at as u64,
+                ..Limits::default()
+            };
+            let work = Limits {
+                work_bytes: at as u64,
+                ..Limits::default()
+            };
+            for (limits, kind) in [(body, LimitKind::Body), (work, LimitKind::Work)] {
+                let (fields, outcome) = run_with(&[input], limits);
+                let text = input[..at].escape_ascii();
+                assert_eq!(outcome, Outcome::Incomplete(kind), "{text}");
+                let Some(((_, last), before)) = fields.split_last() else {
+                    continue;
+                };
+                assert!(whole.starts_with(before), "{text}: {fields:?}");
+                let mut rest = whole[before.len()..].iter();
+                assert!(
+                    rest.any(|(_, value)| value.starts_with(last)),
+                    "{text}: {fields:?}"
+                );
+            }
+        }
     }
 }
 

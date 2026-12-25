@@ -17,7 +17,8 @@ use crate::{Budget, Decoder, LimitKind, Outcome, Sink, ValueKind};
 ///
 /// If a limit cut the input, the part before it is decoded. The last field is then the beginning of
 /// the attribute value or of the text where the input was cut. The texts of the elements around it
-/// are left out, since other fields can come before them. A reference that is cut is left out too.
+/// are left out, since other fields can come before them. A reference, tag or character that is cut
+/// is left out too.
 /// If a limit is hit while decoding, nothing is reported after it.
 #[derive(Debug, Default)]
 pub struct Html {
@@ -86,6 +87,7 @@ impl Decoder for Html {
 /// An open element.
 struct Element<'a> {
     name: Name<'a>,
+    rank: u8,
     text: Vec<u8>,
     has_children: bool,
 }
@@ -186,7 +188,7 @@ impl<'a> Page<'a, '_> {
 
     fn decode(&mut self) -> Result<(), LimitKind> {
         if self.is_cut {
-            self.input = without_cut_reference(self.input);
+            self.input = without_cut_character(self.input);
         }
         while !self.rest().is_empty() {
             let end = self.step()?;
@@ -236,6 +238,8 @@ impl<'a> Page<'a, '_> {
             }
             [b'<', b'?', ..] => self.skip_past(b">"),
             [b'<', next, ..] if next.is_ascii_alphabetic() => return self.start_tag(),
+            // The beginning of a tag, or text. What it would have been is not known.
+            [b'<'] if self.is_cut => self.skip(1),
             [b'<', ..] => {
                 self.error(at);
                 self.skip(1);
@@ -244,11 +248,9 @@ impl<'a> Page<'a, '_> {
                 }
             }
             [b'&', ..] => {
-                let (reference, len) = Reference::read(self.rest());
-                self.reference_error(&reference);
-                self.skip(len);
-                let mut buffer = [0; 4];
-                self.text(reference.text(&mut buffer))?;
+                if let Some(reference) = self.reference() {
+                    self.text(reference.text(&mut [0; 4]))?;
+                }
             }
             _ => {
                 let piece = self.take_while(|byte| !matches!(byte, b'<' | b'&'));
@@ -277,13 +279,22 @@ impl<'a> Page<'a, '_> {
                 self.characters(at, rest.get(..len).unwrap_or_default())?;
                 return Ok(End::Closed);
             }
+            let can_be_end = name
+                .get(..after.len())
+                .is_some_and(|start| start.as_bytes().eq_ignore_ascii_case(after));
+            if self.is_cut && can_be_end {
+                self.at = self.input.len();
+                self.characters(at, rest.get(..len).unwrap_or_default())?;
+                return Ok(End::Closed);
+            }
             if after.first().is_some_and(u8::is_ascii_alphabetic) {
                 self.error(at.saturating_add(len));
             }
             len = len.saturating_add(2);
         }
         self.at = self.input.len();
-        self.characters(at, rest)?;
+        let text = rest.strip_suffix(b"<").filter(|_| self.is_cut);
+        self.characters(at, text.unwrap_or(rest))?;
         Ok(End::Closed)
     }
 
@@ -318,10 +329,22 @@ impl<'a> Page<'a, '_> {
         Ok(())
     }
 
-    fn reference_error(&mut self, reference: &Reference<'_>) {
+    /// Takes the reference that begins here. There is none if a limit cut it.
+    fn reference(&mut self) -> Option<Reference<'a>> {
+        let rest = self.rest();
+        let (reference, len) = Reference::read(rest);
+        let (taken, after) = rest.split_at_checked(len).unwrap_or((rest, &[]));
+        let is_open = after.is_empty() && !taken.ends_with(b";");
+        // Without a digit, the `x` does not belong to the reference.
+        if self.is_cut && (is_open || matches!(rest, b"&#x" | b"&#X")) {
+            self.at = self.input.len();
+            return None;
+        }
         if reference.is_error {
             self.error(self.at);
         }
+        self.skip(len);
+        Some(reference)
     }
 
     fn enter(&mut self, name: Name<'a>) -> Result<(), LimitKind> {
@@ -331,6 +354,7 @@ impl<'a> Page<'a, '_> {
         }
         self.open.push(Element {
             name,
+            rank: rank(name.known()),
             text: Vec::new(),
             has_children: false,
         });
@@ -490,10 +514,9 @@ impl<'a> Page<'a, '_> {
             self.push_part(at, part, value);
             match self.rest() {
                 [b'&', ..] => {
-                    let (reference, len) = Reference::read(self.rest());
-                    self.reference_error(&reference);
-                    self.skip(len);
-                    value.extend_from_slice(reference.text(&mut [0; 4]));
+                    if let Some(reference) = self.reference() {
+                        value.extend_from_slice(reference.text(&mut [0; 4]));
+                    }
                 }
                 [] => {
                     self.error(self.at);
@@ -559,6 +582,7 @@ impl<'a> Page<'a, '_> {
 
     /// Closes the innermost element with this name and all elements in it.
     fn close_named(&mut self, at: usize, name: Name<'a>) -> Result<(), LimitKind> {
+        let rank = rank(name.known());
         let mut inner = 0_usize;
         for element in self.open.iter().rev() {
             if element.name.is(name) {
@@ -575,7 +599,7 @@ impl<'a> Page<'a, '_> {
                 }
                 return self.close();
             }
-            if rank(element.name.known()) > rank(name.known()) {
+            if element.rank > rank {
                 self.error(at);
                 // Whether an element with this name is open only matters for `p`.
                 let is_open = self.open.iter().any(|element| element.name.is(name));
@@ -708,11 +732,19 @@ fn first_char(data: &[u8]) -> Option<(char, usize)> {
     Some((char, char.len_utf8()))
 }
 
-/// Removes the beginning of a reference at the end.
-fn without_cut_reference(data: &[u8]) -> &[u8] {
-    let is_inside = |byte: &u8| is_name_byte(*byte) || *byte == b'#' || !byte.is_ascii();
-    match data.iter().rposition(|byte| !is_inside(byte)) {
-        Some(at) if data.get(at) == Some(&b'&') => data.get(..at).unwrap_or(data),
+/// Removes the beginning of a character at the end.
+fn without_cut_character(data: &[u8]) -> &[u8] {
+    // Only the last three bytes can be the beginning of one.
+    let from = data.len().saturating_sub(3);
+    let is_first = |byte: &u8| *byte >= 0xc0;
+    let last = data.get(from..).unwrap_or_default();
+    let Some(at) = last.iter().rposition(is_first) else {
+        return data;
+    };
+    match last.get(at..).map(str::from_utf8) {
+        Some(Err(error)) if error.valid_up_to() == 0 && error.error_len().is_none() => {
+            data.get(..from.saturating_add(at)).unwrap_or(data)
+        }
         _ => data,
     }
 }
