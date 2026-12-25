@@ -206,6 +206,21 @@ fn a_linear_model() {
 }
 
 #[test]
+fn a_pool_without_keywords_is_not_linear() {
+    let scores = pools(&[
+        ("base_scores", pool(&[keyword("a", 1.0, 1)])),
+        ("headers_scores", linear_pool(&[])),
+    ]);
+    let model = load(&scores).unwrap();
+    let list = words(&["nosuch"]);
+    check(&model.score(Pool::Headers, &list), &[2.0], 1.5625);
+    check(&model.score(Pool::Headers, &[]), &[], 1.0);
+    // The same for the only pool of version 0.
+    let model = load(&linear_pool(&[])).unwrap();
+    check(&model.score(Pool::Base, &list), &[2.0], 1.5625);
+}
+
+#[test]
 fn a_coefficient_alone_does_not_count() {
     for name in ["coef", "new_score"] {
         let mut entry = linear_keyword("a", 4.0, 0.5);

@@ -90,6 +90,8 @@ An entry that is missing, or has another form or another `version`, is an error 
 | Keyword | `false_positives`, `true_positives`, `score`, `type` | `coef` and `new_score` together, else both 0; `special_links` |
 | Statistics | `false_positives`, `true_positives` | `intercept` and `log_nnz_coef`; if both exist, the pool is linear |
 
+A pool with an empty `keyword_data` is never linear, whatever its statistics say.
+
 The kinds are 0 unknown, 1 keyword, 2 combination and 3 special combination. The score of an entry is `new_score` if the pool is linear, else `score`. A number that is not finite, a score below 0, and any other value in the place of a number are the error `LoadError::Number`. A `type` that is none of the four numbers is another form.
 
 | Lookup | No such pool | No such keyword in the pool |

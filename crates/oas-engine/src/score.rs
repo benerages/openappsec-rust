@@ -237,6 +237,8 @@ impl Points {
         for (key, entry) in cut_keys {
             entries.entry(key).or_insert(entry);
         }
+        // The statistics of a pool without keywords do not count.
+        let linear = linear.filter(|_| !entries.is_empty());
         Ok(Self { entries, linear })
     }
 
