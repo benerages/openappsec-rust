@@ -706,9 +706,21 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        (Parser::Gzip, &[HELLO, HELLO], &[(b"gzip", b"hello")], false),
+        // The checksum has a wrong last byte, because one is missing.
+        (
+            Parser::Gzip,
+            &[b"\x1f\x8b\x08\0\0\0\0\0\0\xff\xcbH\xcd\xc9\xc9\x07\0\x86\xa6\x10\x05\0\0\0"],
+            &[(b"gzip", b"")],
+            true,
+        ),
         // HTML.
         (Parser::Html, &[b"<p>x</p></p>"], &[(b"html", b"x")], true),
     ];
+
+    /// `hello` as a gzip member.
+    const HELLO: &[u8] =
+        b"\x1f\x8b\x08\0\0\0\0\0\0\xff\xcbH\xcd\xc9\xc9\x07\0\x86\xa6\x106\x05\0\0\0";
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
         fields
