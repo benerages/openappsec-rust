@@ -155,12 +155,6 @@ impl Json {
         }
     }
 
-    /// The offset of the first byte that does not fit, if decoding stopped there. Unlike the
-    /// outcome, this also tells it if a limit was hit later.
-    pub fn stopped_at(&self) -> Option<u64> {
-        self.malformed
-    }
-
     /// Whether a byte in the input so far does not fit, also if decoding went on after it. Input
     /// that only stops early and further values are no error here.
     pub fn is_malformed(&self) -> bool {
@@ -574,6 +568,10 @@ impl Decoder for Json {
         let result = self.decode(data, budget, sink).and(accepted);
         self.hit = result.err();
         result
+    }
+
+    fn stopped_at(&self) -> Option<u64> {
+        self.malformed
     }
 
     fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {

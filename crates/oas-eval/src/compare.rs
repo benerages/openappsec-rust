@@ -492,44 +492,35 @@ impl Decoded {
 pub(crate) fn decode(parser: Parser, args: &Args, chunks: &[&[u8]]) -> Decoded {
     match parser {
         // C++ reports the path without its root.
-        Parser::Json => run_decoder(Json::new(b""), chunks, |json| json.stopped_at().is_some()),
+        Parser::Json => run_decoder(Json::new(b""), chunks),
         Parser::Urlencoded => {
             let (separator, percent, plus) = args.url_encoded();
-            run_simple(UrlEncoded::with_decoding(separator, percent, plus), chunks)
+            run_decoder(UrlEncoded::with_decoding(separator, percent, plus), chunks)
         }
-        Parser::Pairs => run_simple(Pairs::new(), chunks),
-        Parser::Percent => run_simple(Percent::new(), chunks),
+        Parser::Pairs => run_decoder(Pairs::new(), chunks),
+        Parser::Percent => run_decoder(Percent::new(), chunks),
         Parser::Delimiter => {
             let (separator, name) = args.delimiter();
-            run_simple(Delimited::new(separator, name), chunks)
+            run_decoder(Delimited::new(separator, name), chunks)
         }
-        Parser::Multipart => run_simple(Multipart::new(args.boundary()), chunks),
-        Parser::Xml => run_simple(Xml::new(), chunks),
-        Parser::Html => run_simple(Html::new(), chunks),
-        Parser::Confluence => run_simple(Confluence::new(), chunks),
-        Parser::Pdf => run_simple(PdfTail::new(), chunks),
-        Parser::File => run_simple(FileTail::new(args.file_type()), chunks),
-        Parser::Sensor => run_simple(SensorData::new(), chunks),
-        Parser::Binary => run_simple(BinaryText::new(), chunks),
-        Parser::Gzip => run_simple(Gzip::new(), chunks),
-        Parser::ScreenedJson => run_simple(ScreenedJson::new(), chunks),
-        Parser::Php => run_simple(Php::new(), chunks),
-        Parser::Graphql => run_simple(GraphQl::new(), chunks),
-        Parser::HeaderValue => run_simple(HeaderValue::new(), chunks),
+        Parser::Multipart => run_decoder(Multipart::new(args.boundary()), chunks),
+        Parser::Xml => run_decoder(Xml::new(), chunks),
+        Parser::Html => run_decoder(Html::new(), chunks),
+        Parser::Confluence => run_decoder(Confluence::new(), chunks),
+        Parser::Pdf => run_decoder(PdfTail::new(), chunks),
+        Parser::File => run_decoder(FileTail::new(args.file_type()), chunks),
+        Parser::Sensor => run_decoder(SensorData::new(), chunks),
+        Parser::Binary => run_decoder(BinaryText::new(), chunks),
+        Parser::Gzip => run_decoder(Gzip::new(), chunks),
+        Parser::ScreenedJson => run_decoder(ScreenedJson::new(), chunks),
+        Parser::Php => run_decoder(Php::new(), chunks),
+        Parser::Graphql => run_decoder(GraphQl::new(), chunks),
+        Parser::HeaderValue => run_decoder(HeaderValue::new(), chunks),
         Parser::ContentType => content_type(&chunks.concat()),
     }
 }
 
-fn run_simple(decoder: impl Decoder, chunks: &[&[u8]]) -> Decoded {
-    run_decoder(decoder, chunks, |_| false)
-}
-
-/// `stopped` tells before the end whether the decoder stopped at a byte that does not fit.
-fn run_decoder<D: Decoder>(
-    mut decoder: D,
-    chunks: &[&[u8]],
-    stopped: impl Fn(&D) -> bool,
-) -> Decoded {
+fn run_decoder(mut decoder: impl Decoder, chunks: &[&[u8]]) -> Decoded {
     let mut budget = Budget::new(Limits::default());
     let mut sink = Collect::default();
     for chunk in chunks {
@@ -537,7 +528,7 @@ fn run_decoder<D: Decoder>(
         let _ = decoder.push(chunk, &mut budget, &mut sink);
     }
     let before_end = sink.0.len();
-    let is_malformed = stopped(&decoder);
+    let is_malformed = decoder.stopped_at().is_some();
     let outcome = decoder.finish(&mut budget, &mut sink);
     Decoded {
         fields: sink.0,
@@ -760,6 +751,55 @@ mod tests {
                 decoded.outcome = outcome;
                 assert!(explain(&decoded).is_empty(), "{fields:?}: {outcome:?}");
             }
+        }
+    }
+
+    /// Reports the first byte. Stops at the second one if it is not `a`.
+    #[derive(Default)]
+    struct FirstByte {
+        offset: u64,
+        stopped: Option<u64>,
+        hit: Option<LimitKind>,
+    }
+
+    impl Decoder for FirstByte {
+        fn push(
+            &mut self,
+            data: &[u8],
+            budget: &mut Budget,
+            sink: &mut dyn Sink,
+        ) -> Result<(), LimitKind> {
+            for byte in data {
+                match self.offset {
+                    0 => sink.field(b"", &[*byte], ValueKind::Text),
+                    1 if *byte != b'a' => self.stopped = Some(1),
+                    _ => {}
+                }
+                self.offset = self.offset.saturating_add(1);
+            }
+            let result = budget.input(data.len());
+            self.hit = result.err();
+            result
+        }
+
+        fn stopped_at(&self) -> Option<u64> {
+            self.stopped
+        }
+
+        fn finish(self, _budget: &mut Budget, _sink: &mut dyn Sink) -> Outcome {
+            self.hit.map_or(Outcome::Complete, Outcome::Incomplete)
+        }
+    }
+
+    #[test]
+    fn a_limit_hides_no_missing_field_if_any_decoder_stopped_before() {
+        let long = vec![b'a'; 2 * 1024 * 1024];
+        let cpp = owned(&[(b"", b"1"), (b"", b"2")]);
+        for (start, is_beginning) in [(&b"1a"[..], true), (b"1x", false)] {
+            let decoded = run_decoder(FirstByte::default(), &[start, &long]);
+            assert_eq!(decoded.outcome, Outcome::Incomplete(LimitKind::Body));
+            assert_eq!(decoded.is_beginning_of(&cpp), is_beginning);
+            assert!(decoded.is_beginning_of(&cpp[..1]));
         }
     }
 }

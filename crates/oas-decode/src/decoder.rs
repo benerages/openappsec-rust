@@ -14,6 +14,10 @@ pub trait Decoder {
         sink: &mut dyn Sink,
     ) -> Result<(), LimitKind>;
 
+    /// The offset of the first byte that does not fit, if decoding stopped there. `None` if it goes
+    /// on after such bytes. The outcome does not tell it any more once a limit was hit too.
+    fn stopped_at(&self) -> Option<u64>;
+
     /// Reports what is left and says how decoding ended. If a limit was hit, the outcome names it,
     /// also if the input is malformed.
     fn finish(self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome

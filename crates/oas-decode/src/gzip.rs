@@ -24,6 +24,10 @@ impl Decoder for Gzip {
         Ok(())
     }
 
+    fn stopped_at(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn finish(self, _budget: &mut Budget, _sink: &mut dyn Sink) -> Outcome {
         Outcome::Malformed { offset: 0 }
     }

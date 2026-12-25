@@ -99,6 +99,11 @@ impl Decoder for UrlEncoded {
         result
     }
 
+    /// Every byte fits somehow, so it never stops.
+    fn stopped_at(&self) -> Option<u64> {
+        None
+    }
+
     fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
         if self.hit.is_some() {
             self.open.truncate(without_cut_escape(&self.open).len());

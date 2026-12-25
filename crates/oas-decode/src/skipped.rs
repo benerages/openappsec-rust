@@ -23,6 +23,10 @@ impl Decoder for PdfTail {
         Ok(())
     }
 
+    fn stopped_at(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn finish(self, _budget: &mut Budget, _sink: &mut dyn Sink) -> Outcome {
         Outcome::Malformed { offset: 0 }
     }
@@ -49,6 +53,10 @@ impl Decoder for FileTail {
         Ok(())
     }
 
+    fn stopped_at(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn finish(self, _budget: &mut Budget, _sink: &mut dyn Sink) -> Outcome {
         Outcome::Malformed { offset: 0 }
     }
@@ -73,6 +81,10 @@ impl Decoder for SensorData {
         _sink: &mut dyn Sink,
     ) -> Result<(), LimitKind> {
         Ok(())
+    }
+
+    fn stopped_at(&self) -> Option<u64> {
+        Some(0)
     }
 
     fn finish(self, _budget: &mut Budget, _sink: &mut dyn Sink) -> Outcome {
