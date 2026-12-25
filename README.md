@@ -85,7 +85,7 @@ Both files have one JSON object per line, in the same order:
 {"id":1,"fields":[["YQ==","MQ=="],["Yg==","Mg=="]],"error":false}
 ```
 
-The first line is a case. The second one is the answer, with path and value of each field. The parsers have the names of the tool in the agent's repository that writes the answers. Some need arguments, such as `"args":{"boundary":"Qg=="}` for `multipart`. So far only `json` and `urlencoded` have a decoder here, the others report every input as malformed.
+The first line is a case. The second one is the answer, with path and value of each field. The parsers have the names of the tool in the agent's repository that writes the answers. Some need arguments, such as `"args":{"boundary":"Qg=="}` for `multipart`.
 
 `decoder-cases` makes such cases from the requests that `import` writes:
 
