@@ -410,6 +410,19 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
+        "json-cut-end",
+        &[
+            (
+                "json",
+                b"{\"a\":1}\n{\"b\":2} /* x",
+                &[(b"a", b"1"), (b"b", b"2")],
+                false,
+            ),
+            ("json", b"{\"a\":1} \"x", &[(b"a", b"1")], false),
+            ("json", b"1/* x", &[(b"", b"1")], false),
+        ],
+    ),
+    (
         "json-control-byte",
         &[("json", b"[1,\"x\ny\",2]", &[(b"", b"1")], true)],
     ),
@@ -896,6 +909,22 @@ fn a_limit_does_not_excuse_fields_after_a_byte_that_does_not_fit() {
     let cases = case(1, "json", &[input.as_bytes()]);
     let run = compare("malformed_not", &cases, &oracle(1, both, false), "");
     assert_eq!(run.code, Some(0), "{}", run.stdout);
+}
+
+/// An error makes the caller examine the source as well, so this can show in whole requests.
+#[test]
+fn an_error_that_only_the_decoder_reports_needs_an_entry() {
+    let cases = case(7, "json", &[b"[1] /* x"]);
+    let oracle = oracle(7, &[(b"", b"1")], false);
+    let run = compare("only_the_decoder_reports", &cases, &oracle, LISTED);
+    assert_eq!(run.code, Some(3), "{}", run.stdout);
+    let line = "id 7 json: only the decoder reports an error\n";
+    assert!(run.stdout.contains(line), "{}", run.stdout);
+
+    let allow = listed("json-cut-end");
+    let run = compare("the_error_is_listed", &cases, &oracle, &allow);
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+    assert!(run.stdout.contains("json-cut-end: 1"), "{}", run.stdout);
 }
 
 #[test]

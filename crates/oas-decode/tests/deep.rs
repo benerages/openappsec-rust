@@ -299,6 +299,12 @@ fn the_examples() {
         BODY.texts(two),
         pairs(&[("a", "1"), ("bc", "de"), ("", two)])
     );
+    // Several values, one on each line.
+    let lines = "{\"a\":1,\"b\":\"x\"}\n{\"a\":2,\"b\":\"y\"}\n";
+    assert_eq!(
+        BODY.texts(lines),
+        pairs(&[("a", "1"), ("b", "x"), ("a", "2"), ("b", "y")])
+    );
     assert_eq!(
         param().texts("aGVsbG8gd29ybGQ="),
         pairs(&[("q.#base64", "hello world")])

@@ -206,15 +206,20 @@ fn what_was_found_before_malformed_input_stays() {
     );
 }
 
+/// C++ takes them as valid, whatever stands between them.
 #[test]
-fn further_values_are_reported_but_the_input_is_malformed() {
-    assert_eq!(
-        run(br#"{"a":1} {"b":2} x"#),
-        (
-            kv(&[("json.a", "1"), ("json.b", "2")]),
-            Outcome::Malformed { offset: 8 }
-        )
-    );
+fn several_values_are_complete() {
+    for input in [
+        "{\"a\":1}\n{\"b\":2}\n",
+        "{\"a\":1}{\"b\":2}",
+        "{\"a\":1} /**/ {\"b\":2} // x",
+    ] {
+        assert_eq!(
+            run(input.as_bytes()),
+            (kv(&[("json.a", "1"), ("json.b", "2")]), Outcome::Complete),
+            "{input}"
+        );
+    }
     assert_eq!(
         run(b"01-2\"x\"true"),
         (
@@ -225,9 +230,24 @@ fn further_values_are_reported_but_the_input_is_malformed() {
                 ("json", "x"),
                 ("json", "true")
             ]),
-            Outcome::Malformed { offset: 1 }
+            Outcome::Complete
         )
     );
+    // The error is in a later value.
+    for (input, offset) in [
+        (&br#"{"a":1} {"b":2} x"#[..], 16),
+        (br#"{"a":1} {"b":2},{"#, 15),
+        (br#"{"a":1} {"b":2} {"#, 17),
+    ] {
+        assert_eq!(
+            run(input),
+            (
+                kv(&[("json.a", "1"), ("json.b", "2")]),
+                Outcome::Malformed { offset }
+            ),
+            "{input:?}"
+        );
+    }
 }
 
 #[test]
@@ -483,7 +503,7 @@ fn a_control_byte_in_a_string_is_malformed_but_decoding_goes_on() {
         ),
         // The first byte that does not fit counts, whatever the reason.
         (b"[1 \"\n\"]", kv(&[("json", "1")]), 3),
-        (b"1 \"\n\"", kv(&[("json", "1"), ("json", "\n")]), 2),
+        (b"1 \"\n\"", kv(&[("json", "1"), ("json", "\n")]), 3),
         (b"\"\n\" 1", kv(&[("json", "\n"), ("json", "1")]), 1),
         (b"[\"\n", kv(&[]), 2),
         (b"\"\\n\n\"", kv(&[("json", "\n\n")]), 3),
