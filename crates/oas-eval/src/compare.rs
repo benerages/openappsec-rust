@@ -86,6 +86,14 @@ fn explain(case: &Case, answer: &Answer, allowed: &Allowed) -> BTreeSet<&'static
             }
         }
     }
+    if matches!(case.parser, Parser::Urlencoded) && allowed.0.contains(&rules::URL_LONG_NAME) {
+        for ((name, _), (expected, _)) in fields.iter_mut().zip(&expected) {
+            if rules::is_kept_of_long_name(name, expected) {
+                name.clone_from(expected);
+                used.insert(rules::URL_LONG_NAME);
+            }
+        }
+    }
     let explained = match rewritten.matches {
         Match::Equal => fields == expected,
         Match::LastIsCut => is_cut(&fields, &expected),

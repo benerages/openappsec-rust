@@ -10,6 +10,7 @@ pub const URL_RAW_BYTE: &str = "url-raw-byte";
 pub const URL_CUT_ESCAPE: &str = "url-cut-escape";
 pub const URL_PERCENT_SIGN: &str = "url-percent-sign";
 pub const URL_NAME_SPACE: &str = "url-name-space";
+pub const URL_LONG_NAME: &str = "url-long-name";
 pub const JSON_ONE_BYTE: &str = "json-one-byte";
 pub const JSON_EMPTY_NAME: &str = "json-empty-name";
 pub const JSON_SURROGATE: &str = "json-surrogate";
@@ -20,6 +21,7 @@ pub const IDS: &[&str] = &[
     URL_CUT_ESCAPE,
     URL_PERCENT_SIGN,
     URL_NAME_SPACE,
+    URL_LONG_NAME,
     JSON_ONE_BYTE,
     JSON_EMPTY_NAME,
     JSON_SURROGATE,
@@ -111,6 +113,17 @@ pub fn urlencoded(input: &[u8], listed: &[&'static str]) -> Rewritten {
         out.input.push(*byte);
     }
     out
+}
+
+/// C++ drops each piece of a name that would bring it to this length.
+const CPP_NAME_BYTES: usize = 64 * 1024;
+
+/// Whether `found` is what C++ can keep of the longer `name`.
+pub fn is_kept_of_long_name(found: &[u8], name: &[u8]) -> bool {
+    let mut left = name.iter();
+    name.len() >= CPP_NAME_BYTES
+        && found.len() < CPP_NAME_BYTES
+        && found.iter().all(|byte| left.any(|other| other == byte))
 }
 
 /// Rewrites JSON by the listed rules. `stopped` tells that C++ reported an error.

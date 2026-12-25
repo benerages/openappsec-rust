@@ -421,6 +421,41 @@ fn a_known_difference_explains_nothing_else() {
     }
 }
 
+/// C++ drops each piece of a name that would bring it to 64 KiB.
+#[test]
+fn a_long_name_passes_only_with_what_cpp_kept_of_it() {
+    let name = |len: usize| -> Vec<u8> { (b'a'..=b'z').cycle().take(len).collect() };
+    let long = name(70_000);
+    let (first, rest) = long.split_at(30_000);
+    let (second, last) = rest.split_at(30_000);
+    let kept = [first, second].concat();
+    let gap = [first, last].concat();
+    let list = listed("url-long-name");
+    for (id, chunks, found, value, allow, code) in [
+        ("whole", vec![&long[..]], &b""[..], &b""[..], &list, 0),
+        ("pieces", vec![first, second, last], &kept, b"", &list, 0),
+        ("gap", vec![first, second, last], &gap, b"", &list, 0),
+        ("not_listed", vec![&long[..]], b"", b"", &String::new(), 3),
+        ("other_name", vec![&long[..]], b"zzz-", b"", &list, 3),
+        ("other_value", vec![&long[..]], b"", b"1", &list, 3),
+        ("short", vec![&long[..65_535]], b"", b"", &list, 3),
+        ("limit", vec![&long[..65_536]], b"", b"", &list, 0),
+    ] {
+        let run = compare(
+            &format!("long_name_{id}"),
+            &case(1, "urlencoded", &chunks),
+            &oracle(1, &[(found, value)], false),
+            allow,
+        );
+        assert_eq!(run.code, Some(code), "{id}: {}", run.stdout);
+        assert_eq!(
+            run.stdout.contains("\nurl-long-name: 1\n"),
+            code == 0,
+            "{id}"
+        );
+    }
+}
+
 #[test]
 fn several_listed_differences_can_be_in_one_input() {
     let list: String = KNOWN.iter().map(|(id, _)| listed(id)).collect();
