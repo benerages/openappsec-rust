@@ -6,6 +6,7 @@
 )]
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use flate2::Compression;
@@ -76,6 +77,8 @@ impl LeafSink for Items {
 #[derive(Default)]
 struct Types {
     learned: TypeSet,
+    /// The only name with learned types. `None`: all names have them.
+    only: Option<&'static str>,
     /// Bytes of all names that were looked up.
     names: Cell<usize>,
 }
@@ -96,6 +99,9 @@ impl Samples for Types {
 impl LearnedTypes for Types {
     fn learned(&self, _location: Location, name: &[u8]) -> TypeSet {
         self.names.set(self.names.get() + name.len());
+        if self.only.is_some_and(|only| only.as_bytes() != name) {
+            return TypeSet::default();
+        }
         self.learned
     }
 }
@@ -309,6 +315,7 @@ fn the_examples() {
         param().texts("<abcd>x</abcd>"),
         pairs(&[("q", "<abcd>x</abcd>")])
     );
+    assert_eq!(param().texts("100%"), pairs(&[("q", "100%")]));
 }
 
 #[test]
@@ -852,6 +859,163 @@ fn the_eighth_layer_is_a_leaf_and_incomplete() {
     assert_eq!(run(""), (pairs(&[("q", "")]), vec![0], limit));
 }
 
+/// `text` with so many layers of percent encoding around it. Only the `%` are encoded.
+fn percent_layers(text: &str, count: usize) -> String {
+    (0..count).fold(text.to_owned(), |value, _| value.replace('%', "%25"))
+}
+
+#[test]
+fn a_value_that_stays_the_same_is_complete() {
+    // Its decoder gives the same text again in each layer. One more layer would change nothing.
+    let last = |at: At, value: &str| {
+        let found = at.found(value);
+        assert_eq!(found.len(), 1, "{value}");
+        assert_eq!(found[0].depth, 7, "{value}");
+        texts(&found).remove(0)
+    };
+    let leaf = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    for value in ["%4", "100%", "a/b%%"] {
+        assert_eq!(last(BODY, value), leaf("", value));
+        assert_eq!(last(param(), value), leaf("q", value));
+    }
+    // The statistics see a `|` that the split does not find. Here the name gets longer.
+    let name = format!("q{}", ".pipe".repeat(7));
+    assert_eq!(last(param(), "a&#124;b"), leaf(&name, "a&#124;b"));
+    // The values after it are taken apart as usual.
+    let found = BODY.found(r#"{"k":"100%","l":"x=1&y=2"}"#);
+    let expected = pairs(&[("k", "100%"), ("l.x", "1"), ("l.y", "2")]);
+    assert_eq!(texts(&found), expected);
+    // An own name with an operator that repeats.
+    let found = at(UrlParam, "x[$ne]").found("{bcdef:12}");
+    assert_eq!(found.last().unwrap().depth, 7);
+}
+
+#[test]
+fn a_value_that_still_changes_in_the_eighth_layer_is_incomplete() {
+    let limit = Incomplete(LimitKind::Layers);
+    let run = |value: &str| param().limited(value, Limits::default());
+    let expected = (pairs(&[("q", "aA")]), Complete);
+    assert_eq!(run(&percent_layers("a%41", 5)), expected);
+    let expected = (pairs(&[("q", "aA")]), limit);
+    assert_eq!(run(&percent_layers("a%41", 6)), expected);
+    let expected = (pairs(&[("q", "a%41")]), limit);
+    assert_eq!(run(&percent_layers("a%41", 7)), expected);
+    // The value around it was Base64. Its text did not go through the Base64 test itself.
+    let text = base64(b"hello-world-100%");
+    assert_eq!(run(&layers(&text, 5)).1, Complete);
+    let (found, outcome) = run(&layers(&text, 6));
+    assert_eq!((&*found[0].1, outcome), ("hello-world-100%", limit));
+}
+
+#[test]
+fn only_the_same_value_in_the_same_place_is_a_repetition() {
+    let limit = Incomplete(LimitKind::Layers);
+    let run = |at: At, value: &str| at.limited(value, Limits::default()).1;
+    // The own name changes from `k` to `pipe`.
+    assert_eq!(run(param(), &layers("a&#124;b", 5)), Complete);
+    assert_eq!(run(param(), &layers("a&#124;b", 6)), limit);
+    // The value around it has more than one part.
+    let long = format!("a&#124;b{}", "a".repeat(PART));
+    let nested = (0..6).fold(long, |value, _| {
+        format!(r#"{{"pipe":{}}}"#, json_text(&value))
+    });
+    assert_eq!(run(BODY, &nested), limit);
+    // Another text of the same length, as long as its gzip data.
+    let mut random = Random(27);
+    let digits = loop {
+        let count = 30 + random.below(40);
+        let digits: Vec<u8> = (0..count).map(|_| random.pick(b"01234567")).collect();
+        if gzip(&digits).len() == count {
+            break digits;
+        }
+    };
+    let nested = (0..7).fold(digits, |value, _| gzip(&value));
+    assert_eq!(BODY.limited(nested, Limits::default()).1, limit);
+    // At depth 2 a cookie can have a text before JSON, at depth 1 it can not.
+    let limits = |layers| Limits {
+        layers,
+        ..Limits::default()
+    };
+    let cookie = At {
+        learned: Some(SampleType::HtmlInput),
+        ..at(Cookie, "html")
+    };
+    let value = r#"x-{"abc":"d e"}<"#;
+    assert_eq!(cookie.limited(value, limits(1)).1, limit);
+    let name = "html.html.abc";
+    assert_eq!(cookie.found(value)[0].name, name.as_bytes());
+}
+
+#[test]
+fn the_comparison_with_the_value_around_it_counts_as_work() {
+    let mut budget = Budget::new(Limits::default());
+    let value = [&b"100%"[..]];
+    assert_eq!(param().pieces(value, &mut budget).1, Complete);
+    let mut limits = Limits {
+        work_bytes: counted("work", &budget) as u64,
+        ..Limits::default()
+    };
+    assert_eq!(param().limited("100%", limits).1, Complete);
+    // Without it nobody knows whether the value would change.
+    limits.work_bytes -= 1;
+    let outcome = param().limited("100%", limits).1;
+    assert_eq!(outcome, Incomplete(LimitKind::Layers));
+}
+
+#[test]
+fn a_name_with_other_learned_types_is_no_repetition() {
+    let run = |count: usize| {
+        let name = format!("q{}", ".pipe".repeat(count));
+        let mut types = Types {
+            only: Some(name.leak()),
+            ..Types::default()
+        };
+        types.learned.insert(SampleType::AsteriskDelimiter);
+        let mut budget = Budget::new(Limits::default());
+        param().run(&types, [&b"a&#124;b"[..]], &mut budget).1
+    };
+    // In the eighth layer the name is the one that was learned.
+    assert_eq!(run(7), Incomplete(LimitKind::Layers));
+    assert_eq!(run(8), Complete);
+}
+
+#[test]
+fn a_complete_value_has_the_same_leaves_with_more_layers() {
+    let mut random = Random(26);
+    let (mut complete, mut deeper) = (0, 0);
+    for _ in 0..40_000 {
+        let (at, value) = (random_place(&mut random), random_value(&mut random));
+        let layers = 1 + random.below(7) as u8;
+        let run = |layers| {
+            let limits = Limits {
+                layers,
+                ..Limits::default()
+            };
+            let (items, outcome) = at.pieces([&*value], &mut Budget::new(limits));
+            let found = leaves(items);
+            let depth = found.iter().map(|leaf| leaf.depth).max();
+            // A value whose decoder ends with an error each time is a leaf in each layer.
+            let values: BTreeSet<_> = found.into_iter().map(|leaf| leaf.value).collect();
+            (values, outcome, depth)
+        };
+        let (values, outcome, depth) = run(layers);
+        if outcome != Complete {
+            continue;
+        }
+        let more = run(layers + 5);
+        assert_eq!(
+            (more.0, more.1),
+            (values, Complete),
+            "{} {layers} {:?}",
+            value.escape_ascii(),
+            at.location
+        );
+        complete += 1;
+        deeper += u32::from(more.2 != depth);
+    }
+    assert!(complete > 10_000 && deeper > 300, "{complete} {deeper}");
+}
+
 #[test]
 fn a_long_value_is_cut_into_windows_of_65536_bytes() {
     use Window::{First, Last, Middle, Only};
@@ -1107,6 +1271,10 @@ fn random_value(random: &mut Random) -> Vec<u8> {
         // Around the border of two parts.
         2 => [&b"-".repeat(PART - 20)[..], &parts.concat()].concat(),
         3 => [b"{\"a\":\"", &b"-".repeat(PART - 20)[..], &parts.concat()].concat(),
+        // Some of them have more than seven layers.
+        4 => (0..random.below(10)).fold(parts.concat(), |value, _| {
+            format!("k={}", base64(&value)).into_bytes()
+        }),
         _ => parts.concat(),
     }
 }
@@ -1200,11 +1368,11 @@ fn each_open_layer_and_level_is_closed() {
     }
 }
 
-/// The number of fields that a budget has counted.
-fn counted_fields(budget: &Budget) -> usize {
+/// What a budget has counted, such as `fields`.
+fn counted(what: &str, budget: &Budget) -> usize {
     let text = format!("{budget:?}");
-    let fields = text.rsplit(" fields: ").next().unwrap();
-    fields.split(',').next().unwrap().parse().unwrap()
+    let count = text.rsplit(&format!(" {what}: ")).next().unwrap();
+    count.split(',').next().unwrap().parse().unwrap()
 }
 
 #[test]
@@ -1225,7 +1393,7 @@ fn there_are_no_more_leaves_than_fields() {
             .iter()
             .filter(|leaf| matches!(leaf.window, Window::Middle | Window::Last));
         let count = found.len() - parts.count();
-        let fields = counted_fields(&budget).min(limits.fields as usize);
+        let fields = counted("fields", &budget).min(limits.fields as usize);
         assert!(count <= fields + 1, "{}: {count}", value.escape_ascii());
         most = most.max(count);
     }
@@ -1332,14 +1500,22 @@ fn a_limit_anywhere_in_a_long_value_loses_nothing() {
     let json = format!(r#"{{"a":"{inner}"}}"#);
     // The pairs would end without an error if the last part was missing.
     let pairs = format!("a=&b={inner}");
-    for value in [json, pairs] {
+    // The first decoder needs a boundary, the second one finds the pairs.
+    let form = format!("a=1&b={inner}");
+    let both = format!("1{inner}");
+    let cases = [
+        (BODY, &json, &inner, ""),
+        (BODY, &pairs, &inner, ""),
+        (FORM, &form, &both, &form),
+    ];
+    for (at, value, fields, body) in cases {
         let (mut complete, mut of_body) = (0, 0);
         for work_bytes in (0..1_600_000).step_by(9_973) {
             let limits = Limits {
                 work_bytes,
                 ..Limits::default()
             };
-            let (items, outcome) = BODY.pieces([value.as_bytes()], &mut Budget::new(limits));
+            let (items, outcome) = at.pieces([value.as_bytes()], &mut Budget::new(limits));
             let found = leaves(items);
             let joined = |depth: u8| {
                 let found = found.iter().filter(|leaf| leaf.depth == depth);
@@ -1348,16 +1524,26 @@ fn a_limit_anywhere_in_a_long_value_loses_nothing() {
             };
             if outcome == Complete {
                 complete += 1;
-                assert_eq!(joined(1), inner.as_bytes());
-                assert_eq!(joined(0), b"");
+                assert_eq!(joined(1), fields.as_bytes());
+                assert_eq!(joined(0), body.as_bytes());
             } else {
                 assert_eq!(outcome, Incomplete(LimitKind::Work));
                 // Either the field is whole, or the body is there.
                 let is_body = joined(0) == value.as_bytes();
-                assert!(is_body || joined(1) == inner.as_bytes(), "{work_bytes}");
+                assert!(is_body || joined(1) == fields.as_bytes(), "{work_bytes}");
                 of_body += u32::from(is_body);
             }
         }
         assert!(complete > 10 && of_body > 10, "{complete} {of_body}");
     }
+    // The second decoder does not get a layer.
+    let limits = Limits {
+        layers: 1,
+        ..Limits::default()
+    };
+    let (found, outcome) = FORM.limited(&form, limits);
+    assert_eq!(outcome, Incomplete(LimitKind::Layers));
+    let (first, last) = form.split_at(PART);
+    let (last, end) = last.split_at(PART);
+    assert_eq!(found, self::pairs(&[("", first), ("", last), ("", end)]));
 }

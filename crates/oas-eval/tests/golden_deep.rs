@@ -230,9 +230,11 @@ fn group(compared: Vec<Compared>) -> Groups {
 
 /// Checks the bodies over a limit and returns the ids for each one.
 ///
-/// At too many levels, only the body itself is there. At too many layers, both sides are equal up to
-/// the first value in the eighth layer.
+/// At too many levels, only the body itself is there. At too many layers, all our leaves are
+/// compared with what `eight_layers` expects, and all records of C++ with what the entries make of
+/// them.
 fn over_a_limit(incomplete: &[Compared]) -> (Vec<u64>, Vec<u64>) {
+    assert!(is_listed("name-restored") && is_listed("depth-lost"));
     let (mut depth, mut layers) = (Vec::new(), Vec::new());
     for one in incomplete {
         if one.outcome == Outcome::Incomplete(LimitKind::Depth) {
@@ -242,19 +244,85 @@ fn over_a_limit(incomplete: &[Compared]) -> (Vec<u64>, Vec<u64>) {
         }
         assert_eq!(one.outcome, Outcome::Incomplete(LimitKind::Layers));
         layers.push(one.id);
-        let eighth = one.ours.iter().position(|leaf| leaf.depth == Some(7));
-        let mut ours = one.ours[..eighth.unwrap()].to_vec();
-        if one.id == 4119 {
-            // The entry `url-raw-byte` too: C++ has only the name of the pair with the byte.
-            assert!(is_listed("url-raw-byte"));
-            assert_eq!(ours[1..3], [leaf("c.y", b"\xd8", 2), leaf("c.z", "", 2)]);
-            ours[1].value.clear();
-            ours.remove(2);
-        }
-        assert!(one.cpp.len() >= ours.len(), "{}", one.id);
-        assert!(are_same(&ours, &one.cpp[..ours.len()], true), "{}", one.id);
+        let expected = eight_layers(&one.body);
+        assert_eq!(one.ours, expected, "{}", one.id);
+        let cpp = expected.into_iter().map(|mut leaf| {
+            let depth = leaf.depth.unwrap();
+            if leaf.name.ends_with(b"b") {
+                // `name-restored`: C++ keeps names of values that are closed already.
+                let more: &[u8] = if depth == 7 { b"a." } else { b"a.a." };
+                leaf.name = [more, &leaf.name].concat();
+            }
+            // `depth-lost`: C++ counts one more in the eighth layer.
+            leaf.depth = Some(if depth == 7 { 8 } else { depth });
+            leaf
+        });
+        assert_eq!(one.cpp, cpp.collect::<Vec<_>>(), "{}", one.id);
     }
     (depth, layers)
+}
+
+/// The leaves of a value that is seven times inside another one. Each time it is the only field
+/// `a` of an object, or the field `a` of a query that ends with `&b=2`. The seventh one is a leaf
+/// as it is.
+fn eight_layers(body: &[u8]) -> Vec<Found> {
+    let mut text = String::from_utf8(body.to_vec()).unwrap();
+    // From the inside to the outside: the fields `b` come after everything in the field `a`.
+    let mut leaves = Vec::new();
+    for depth in 1..=7 {
+        if text.starts_with('{') {
+            let object: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
+            assert_eq!(object.len(), 1);
+            text = object["a"].clone();
+        } else {
+            let fields = query(text.as_bytes());
+            let [(a, value), (b, two)] = &*fields else {
+                unreachable!("{} fields", fields.len());
+            };
+            assert_eq!((&**a, &**b, &**two), ("a", "b", "2"));
+            let name = format!("{}b", "a.".repeat(depth - 1));
+            leaves.insert(0, leaf(&name, "2", u32::try_from(depth).unwrap()));
+            text = unescape(value);
+        }
+    }
+    leaves.insert(0, leaf("a.a.a.a.a.a.a", text, 7));
+    leaves
+}
+
+/// Decodes each `%XX` once.
+fn unescape(text: &str) -> String {
+    let mut pieces = text.split('%');
+    let mut out = pieces.next().unwrap().to_owned();
+    for piece in pieces {
+        let (code, rest) = piece.split_at(2);
+        out.push(char::from(u8::from_str_radix(code, 16).unwrap()));
+        out.push_str(rest);
+    }
+    out
+}
+
+/// A leaf of ours, and at which depth C++ has it.
+type Row<'a> = (&'a str, &'a [u8], u32, Option<u32>);
+
+/// Bodies with a value that ends with a cut escape, and all their leaves.
+///
+/// The escape stays, so the value is decoded in each layer until the last one, and nothing more is
+/// left to decode. C++ leaves the escape out after one layer. It has no field if only a digit is
+/// left of the value.
+fn cut_escapes(other: &mut BTreeMap<u64, Compared>, rows: &[(u64, &[Row<'_>])]) {
+    for (id, rows) in rows {
+        let one = take(other, "percent-cut-escape", &[*id]).remove(0);
+        let ours: Vec<_> = rows
+            .iter()
+            .map(|(name, value, depth, _)| leaf(name, value, *depth))
+            .collect();
+        assert_eq!(one.ours, ours, "{id}");
+        let cpp = rows.iter().filter_map(|(name, value, _, depth)| {
+            let value = if *value == b"100%" { b"100" } else { *value };
+            depth.map(|depth| leaf(name, value, depth))
+        });
+        assert_eq!(one.cpp, cpp.collect::<Vec<_>>(), "{id}");
+    }
 }
 
 /// A leaf without a split that is not from binary data.
@@ -376,18 +444,18 @@ fn request() {
     assert_eq!(
         layers,
         [
-            786, 787, 788, 789, 802, 803, 804, 805, 1852, 1854, 1855, 1857, 1858, 1860, 1861, 1863,
-            1864, 1866, 3090, 3091, 3920, 3943, 4119, 4321, 4724, 4957, 5164
+            1852, 1854, 1855, 1857, 1858, 1860, 1861, 1863, 1864, 1866, 3090, 3091
         ]
     );
 
     let other = &mut groups.other;
-    assert_eq!(other.len(), 28);
+    assert_eq!(other.len(), 43);
     xml_entries(other);
     names(other);
     borders(other);
     value_not_lost(other);
     url_raw_byte(other);
+    percent_cut_escape(other);
     let left: Vec<_> = other.keys().collect();
     assert!(left.is_empty(), "{left:?}");
 }
@@ -541,13 +609,112 @@ fn url_raw_byte(other: &mut BTreeMap<u64, Compared>) {
     }
 }
 
+fn percent_cut_escape(other: &mut BTreeMap<u64, Compared>) {
+    let file =
+        b"a a=%7b%22D%22%3a%20%22%3c%3fphp%20echo%201%3b%20%3f%3e%22%2c%20%22n%22%3a%2089%7d&d=1 b";
+    let rows: &[(u64, &[Row<'_>])] = &[
+        (786, &[("q", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
+        (
+            787,
+            &[("q", b"100%", 7, Some(2)), ("z", b"100%", 7, Some(2))],
+        ),
+        (788, &[("q", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
+        (789, &[("", b"100%", 7, Some(1))]),
+        (802, &[("q", b"%4", 7, None), ("z", b"1", 1, Some(1))]),
+        (803, &[("q", b"%4", 7, None), ("z", b"%4", 7, None)]),
+        (804, &[("q", b"%4", 7, None), ("z", b"1", 1, Some(1))]),
+        (805, &[("", b"%4", 7, None)]),
+        (
+            3920,
+            &[
+                ("c.a.item.b.c", b"1", 3, Some(3)),
+                ("c.a.item.b", b"100%", 7, Some(5)),
+                ("c.a.item.b.n", b"69", 4, Some(4)),
+                ("c.c", b"1", 2, Some(2)),
+                ("file.String", b"~/notes", 2, Some(2)),
+            ],
+        ),
+        (3943, &[("", b"%4", 7, None)]),
+        (
+            4321,
+            &[("b", b"100%", 7, Some(2)), ("file", file, 1, Some(1))],
+        ),
+        (
+            4724,
+            &[
+                ("a.item.b.c", b"1", 2, Some(2)),
+                ("a.item.b", b"2024-05-01T12:00:00Z", 3, Some(3)),
+                ("file.String", b"%4", 7, None),
+            ],
+        ),
+        (
+            4957,
+            &[
+                ("description.a", b"2001:db8::1", 2, Some(2)),
+                ("description.n", b"25", 2, Some(2)),
+                ("\u{e4}.a", b"drop me a line", 2, Some(2)),
+                ("\u{e4}.d", b"1", 2, Some(2)),
+                ("item.12.price.String", b"%4", 7, None),
+            ],
+        ),
+        (
+            5164,
+            &[
+                ("x1", b"<script>alert(1)</script>", 1, Some(1)),
+                ("csrf-token.a.#base64.a", b"%4", 7, None),
+                ("csrf-token.a.#base64.b", b"1", 3, Some(3)),
+                ("csrf-token.b", b"1", 2, Some(2)),
+            ],
+        ),
+    ];
+    cut_escapes(other, rows);
+
+    // The entry `url-raw-byte` too: C++ has only the name of the pair with the byte.
+    assert!(is_listed("url-raw-byte"));
+    let one = take(other, "percent-cut-escape", &[4119]).remove(0);
+    let source = leaf("c", b"x=1&y=\xd8&z", 1);
+    let (x, n) = (leaf("c.x", "1", 2), leaf("file.n", "41", 2));
+    let ours = [
+        x.clone(),
+        leaf("c.y", b"\xd8", 2),
+        leaf("c.z", "", 2),
+        source.clone(),
+        leaf("file.a", "%4", 7),
+        n.clone(),
+    ];
+    assert_eq!(one.ours, ours);
+    assert_eq!(one.cpp, [x, leaf("c.y", "", 2), source, n]);
+}
+
 #[test]
 fn request_policy() {
-    let groups = group(compare("request_policy", &TestLearned::default()));
+    let mut groups = group(compare("request_policy", &TestLearned::default()));
     assert_eq!((groups.bodies, groups.equal), (129, 126));
-    let (depth, layers) = over_a_limit(&groups.incomplete);
-    assert_eq!((depth, layers), (vec![], vec![302, 435, 469]));
-    assert_eq!((groups.depth.len(), groups.other.len()), (0, 0));
+    let rows: &[(u64, &[Row<'_>])] = &[
+        (
+            302,
+            &[
+                ("a", b"<svg/onload=alert(1)>", 1, Some(1)),
+                ("q", b"100%", 7, Some(2)),
+                ("words", b"a+b", 1, Some(1)),
+                ("z", b"1", 1, Some(1)),
+            ],
+        ),
+        (
+            435,
+            &[
+                ("harmless.c", b"1", 2, Some(2)),
+                ("words", b"%4", 7, None),
+                ("or", b"AAAA", 1, Some(1)),
+                ("z", b"1", 1, Some(1)),
+            ],
+        ),
+        (469, &[("a", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
+    ];
+    assert_eq!(groups.other.len(), 3);
+    cut_escapes(&mut groups.other, rows);
+    let left = [groups.depth.len(), groups.incomplete.len()];
+    assert_eq!((left, groups.other.len()), ([0, 0], 0));
 }
 
 #[test]

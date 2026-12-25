@@ -258,7 +258,7 @@ impl Deep {
                 Location::Url | Location::Referer | Location::Body
             );
             let is_named = !own.is_empty() || !has_base;
-            let mut root = self.value(None, &own, is_named, env);
+            let mut root = self.value(None, &own, is_named, false, env);
             if own.is_empty() && value.is_empty() {
                 root.close(env.budget);
                 return;
@@ -314,7 +314,8 @@ impl Deep {
             Item::Value { name, value, split } => {
                 let own = outer.queue.bytes(name);
                 let bytes = outer.queue.bytes(value);
-                let mut inner = self.value(Some(outer), own, true, env);
+                let is_repeated = self.is_repeated(outer, own, bytes, env);
+                let mut inner = self.value(Some(outer), own, true, is_repeated, env);
                 if own.is_empty() && bytes.is_empty() {
                     inner.close(env.budget);
                     return None;
@@ -338,16 +339,61 @@ impl Deep {
         None
     }
 
+    /// Whether no layer is left, but one more would only give the same value again.
+    ///
+    /// Then everything that decides about the value is the same as for the one around it. In every
+    /// other case the value counts as not decoded.
+    fn is_repeated(&self, outer: &Value, own: &[u8], bytes: &[u8], env: &mut Env<'_>) -> bool {
+        // At depth 1 and 2 the choice of a decoder depends on the depth. `Binary` is chosen only
+        // there, so further inside `in_binary` does not change.
+        if env.budget.has_layer_left() || self.depth() <= 2 {
+            return false;
+        }
+        let Some((part, _)) = &outer.part else {
+            return false;
+        };
+        // A decoded Base64 text took the place of the value, and nobody has tested it for Base64.
+        let is_decoded = part.name_len != outer.own.end;
+        if part.window != Window::Only || is_decoded || part.value.len() != bytes.len() {
+            return false;
+        }
+        let outer_own = self.name.get(outer.own.clone()).unwrap_or_default();
+        if !own.is_empty() && own != outer_own {
+            return false;
+        }
+        if env.budget.work(bytes.len()).is_err() || part.value != bytes {
+            return false;
+        }
+        if own.is_empty() {
+            return true;
+        }
+        // The types that were learned depend on the full name, which gets longer.
+        let outer_name = self.name.get(..part.name_len).unwrap_or_default();
+        let both = outer_name.len().saturating_mul(2).saturating_add(own.len());
+        if env.budget.work(both).is_err() {
+            return false;
+        }
+        let mut name = outer_name.to_vec();
+        add_name(&mut name, part.has_name, own);
+        let learned = |name: &[u8]| env.context.learned.learned(env.context.location, name);
+        learned(outer_name) == learned(&name)
+    }
+
     /// Opens a value, steps 1 and 3. `is_named` is false if it has no own name at all.
+    /// `is_repeated`: it needs no layer, because it is a leaf anyway.
     fn value(
         &mut self,
         outer: Option<&Value>,
         own: &[u8],
         is_named: bool,
+        is_repeated: bool,
         env: &mut Env<'_>,
     ) -> Value {
-        let layer = env.budget.enter_layer();
-        self.note_limit(layer);
+        let has_layer = !is_repeated && {
+            let layer = env.budget.enter_layer();
+            self.note_limit(layer);
+            layer.is_ok()
+        };
         let has_outer_name = outer.is_some_and(Value::has_name);
         self.name.truncate(outer.map_or(0, Value::name_len));
         add_name(&mut self.name, has_outer_name, own);
@@ -369,8 +415,8 @@ impl Deep {
             key_depth: key_depth.saturating_add(is_named.into()),
             split: None,
             in_binary: outer.is_some_and(is_binary),
-            has_layer: layer.is_ok(),
-            as_is: layer.is_err() || is_fixed,
+            has_layer,
+            as_is: !has_layer || is_fixed,
             decoding: Decoding::NotChosen,
             source: None,
             is_escaped: false,
@@ -419,7 +465,12 @@ impl Deep {
                 return Step::Decoded { is_hit: true };
             }
             value.decoding = Decoding::Failed;
-            Step::Leaf
+            // The kept parts have the text of this one too.
+            if value.kept.is_empty() {
+                Step::Leaf
+            } else {
+                Step::Itself
+            }
         })
     }
 
