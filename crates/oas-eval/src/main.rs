@@ -182,11 +182,12 @@ fn run_replay(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
         return Err(format!("--out {out} is the file with the cases").into());
     }
 
+    let target = Target::resolve(&target).map_err(|error| format!("{target}: {error}"))?;
     let cases = open(&cases)?;
     // Whoever reads the file during the run or after a kill must not find an older report.
     write_report(&out, &Report::default())?;
     let options = Options {
-        target: Target::resolve(&target).map_err(|error| format!("{target}: {error}"))?,
+        target,
         connections,
         block_status,
         source_header,
