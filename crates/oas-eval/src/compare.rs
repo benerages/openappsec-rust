@@ -133,6 +133,7 @@ fn base64_pairs<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Field>,
 
 /// An input with a difference, for the rules.
 pub(crate) struct Compared<'a> {
+    pub parser: Parser,
     pub input: &'a [u8],
     /// The pieces of the input. What C++ keeps can depend on them.
     pub chunks: &'a [Vec<u8>],
@@ -372,6 +373,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
             return;
         }
         let compared = Compared {
+            parser: case.parser,
             input: &case.chunks.concat(),
             chunks: &case.chunks,
             args: &case.args,
@@ -379,7 +381,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
             cpp_error: answer.error,
             ours: &decoded,
         };
-        let rules = rules::explain(case.parser, &compared, allowed);
+        let rules = rules::explain(&compared, allowed);
         for id in &rules {
             let count = result.explained.entry(id).or_default();
             *count = count.saturating_add(1);
@@ -715,6 +717,7 @@ mod tests {
             let cpp = owned(fields);
             let explain = |ours: &Decoded| {
                 let compared = Compared {
+                    parser: *parser,
                     input: &input,
                     chunks: &chunks,
                     args: &args,
@@ -722,7 +725,7 @@ mod tests {
                     cpp_error: *error,
                     ours,
                 };
-                rules::explain(*parser, &compared, &allowed)
+                rules::explain(&compared, &allowed)
             };
             let pieces: Vec<_> = chunks.iter().map(Vec::as_slice).collect();
             let decoded = || decode(*parser, &args, &pieces);

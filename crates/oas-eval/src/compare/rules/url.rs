@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use super::Rewritten;
-use crate::compare::{Allowed, Compared, Field, Parser, fields};
+use crate::compare::{Allowed, Compared, Field, fields};
 
 const RAW_BYTE: &str = "url-raw-byte";
 const CUT_ESCAPE: &str = "url-cut-escape";
@@ -24,7 +24,7 @@ pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static 
     if c.cpp_error != kept.rewritten.used.contains(RAW_BYTE) {
         return BTreeSet::new();
     }
-    let Some(mut expected) = fields::find(Parser::Urlencoded, c.args, &kept.rewritten.input) else {
+    let Some(mut expected) = fields::find(c.parser, c.args, &kept.rewritten.input) else {
         return BTreeSet::new();
     };
     kept.restore(&mut expected.fields);

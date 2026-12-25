@@ -80,15 +80,11 @@ pub(super) fn ids() -> impl Iterator<Item = &'static str> {
 }
 
 /// The listed ids that explain the whole difference, or none.
-pub(super) fn explain(
-    parser: Parser,
-    c: &Compared<'_>,
-    allowed: &Allowed,
-) -> BTreeSet<&'static str> {
-    if !is_right(parser, c) {
+pub(super) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static str> {
+    if !is_right(c) {
         return BTreeSet::new();
     }
-    let explain = match parser {
+    let explain = match c.parser {
         Parser::Json => json::explain,
         Parser::Urlencoded => url::explain,
         Parser::Pairs => pairs::explain,
@@ -112,13 +108,13 @@ pub(super) fn explain(
 
 /// Whether the decoder found what is in the input. The decoder is not asked again: a fault can be
 /// in all of its results.
-fn is_right(parser: Parser, c: &Compared<'_>) -> bool {
+fn is_right(c: &Compared<'_>) -> bool {
     let is_complete = match c.ours.outcome {
         Outcome::Complete => true,
         Outcome::Malformed { .. } => false,
         Outcome::Incomplete(_) => return false,
     };
-    fields::find(parser, c.args, c.input)
+    fields::find(c.parser, c.args, c.input)
         .is_some_and(|found| found.fields == c.ours.fields && found.is_complete == is_complete)
 }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::iter;
 
 use super::{Rewritten, are_in_place};
-use crate::compare::{Allowed, Compared, Field, Parser, fields};
+use crate::compare::{Allowed, Compared, Field, fields};
 
 const ONE_BYTE: &str = "json-one-byte";
 const EMPTY_NAME: &str = "json-empty-name";
@@ -15,7 +15,7 @@ pub(crate) const IDS: &[&str] = &[ONE_BYTE, EMPTY_NAME, SURROGATE, CONTROL_BYTE]
 
 pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static str> {
     let rewritten = rewrite(c.input, c.cpp_error, allowed);
-    let Some(mut expected) = fields::find(Parser::Json, c.args, &rewritten.input) else {
+    let Some(mut expected) = fields::find(c.parser, c.args, &rewritten.input) else {
         return BTreeSet::new();
     };
     let has_reason = !c.cpp_error || !expected.is_complete;
