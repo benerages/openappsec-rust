@@ -6,11 +6,24 @@ use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
 use crate::LoadError;
+use crate::sample_type::PATTERNS;
 use crate::signatures::gate::Tables;
 use crate::signatures::translate::{Pattern, Translated, compile, group_name, translate};
 use crate::signatures::{List, PatternId};
 
 const NO_REGEX: &str = "_noregex";
+
+// Patterns of the C++ code that are not in the model.
+const NOSPACES_LONG_VALUE: &str = r"^[^\s]{16,}$";
+const EVASION_HEX: &str = r"(?:(?<!(?<!0x|%u)[0-9a-f][0-9a-f])|(?<!(?<!%)[0-9a-f][0-9a-f]))(0x[0-9a-f][0-9a-f])[\w.%?*\/\\]|[\w.%?*\/\\](?:(?<!(?<!0x|%u)[0-9a-f][0-9a-f])|(?<!(?<!%)[0-9a-f][0-9a-f]))(0x[0-9a-f][0-9a-f])";
+const EVASION_BAD_HEX: &str = r"(%[cC]1%(([19][cC])|([pP][cC])|(8[sS])))[\w.%?*\/\\]|[\w.%?*\/\\](%[cC]1%(([19][cC])|([pP][cC])|(8[sS])))";
+const UTF_EVASION_FOR_DOT: &str =
+    r"(%[cC]0%[562aAfFeE][eE])[\w.%?*\/\\]|[\w.%?*\/\\](%[cC]0%[562aAfFeE][eE])";
+/// The part of `EVASION_BAD_HEX` that is replaced.
+const BAD_HEX: &str = r"%[cC]1%([19][cC]|[pP][cC]|8[sS])";
+/// The part of `UTF_EVASION_FOR_DOT` that is replaced.
+const DOT: &str = r"%[cC]0%[562aAfFeE][eE]";
+const QUOTED_COMMA: &str = r#""\s*,\s*""#;
 
 /// Immutable after loading. One value serves all threads.
 pub struct Signatures {
@@ -33,16 +46,29 @@ pub(crate) struct Lists {
 
 /// The single patterns that belong to no other module.
 pub(crate) struct Singles {
-    #[allow(dead_code)] // Stub: task 21
     pub un_escape: Regex,
-    #[allow(dead_code)] // Stub: task 21
     pub quotes: Regex,
-    #[allow(dead_code)] // Stub: task 21
     pub comment: Regex,
-    #[allow(dead_code)] // Stub: task 21
     pub quotes_space: Regex,
-    #[allow(dead_code)] // Stub: task 21
     pub long_text: Regex,
+    /// A long value without white space.
+    pub no_spaces: Pattern,
+    /// A `0x41` that stands next to a part of a path.
+    pub hex_near_path: Pattern,
+    /// The same for `bad_hex`.
+    pub bad_hex_near_path: Pattern,
+    /// The same for `dot`.
+    pub dot_near_path: Pattern,
+    /// A wrong escape of `/` or `\`.
+    pub bad_hex: Regex,
+    /// A wrong escape of `.`.
+    pub dot: Regex,
+    pub quoted_comma: Regex,
+    /// Keywords that say nothing in a long value without white space.
+    pub ignored_without_spaces: Vec<String>,
+    pub ignored: Ignored,
+    pub ignored_in_url: Ignored,
+    pub ignored_in_headers: Ignored,
     pub good_header_name: Regex,
     pub magic_binary: Regex,
     /// Matches the name of a pattern.
@@ -53,6 +79,16 @@ pub(crate) struct Singles {
     pub sample_types: BTreeMap<String, Pattern>,
     /// By the name of a pattern.
     pub attack_types: BTreeMap<String, Vec<String>>,
+}
+
+/// What does not count in some places of a request.
+pub(crate) struct Ignored {
+    /// Keywords.
+    pub keys: Vec<String>,
+    /// Names of patterns, and texts that a pattern found.
+    pub patterns: Vec<String>,
+    /// A value that needs no search.
+    pub harmless: Option<Regex>,
 }
 
 impl Signatures {
@@ -81,11 +117,37 @@ impl Signatures {
             comment: entry_pattern(model, "comment_ev_pattern")?,
             quotes_space: entry_pattern(model, "quotes_space_ev_fast_reg")?,
             long_text: entry_pattern(model, "longtext_re")?,
+            no_spaces: constant("nospaces_long_value_re", NOSPACES_LONG_VALUE)?,
+            hex_near_path: constant("evasion_hex_regex", EVASION_HEX)?,
+            bad_hex_near_path: constant("evasion_bad_hex_regex", EVASION_BAD_HEX)?,
+            dot_near_path: constant("utf_evasion_for_dot", UTF_EVASION_FOR_DOT)?,
+            bad_hex: single("bad_hex", BAD_HEX)?,
+            dot: single("dot", DOT)?,
+            quoted_comma: single("quoted_comma", QUOTED_COMMA)?,
+            ignored_without_spaces: owned_strings(model, "ignored_for_nospace_long_value")?,
+            ignored: ignored(
+                model,
+                "global_ignored",
+                ["global_ignored.keys", "global_ignored.patterns"],
+                None,
+            )?,
+            ignored_in_url: ignored(
+                model,
+                "ignored_for_url",
+                ["ignored_for_url.keys", "ignored_for_url.patterns"],
+                Some("ignored_for_url.regex"),
+            )?,
+            ignored_in_headers: ignored(
+                model,
+                "ignored_for_headers",
+                ["ignored_for_headers.keys", "ignored_for_headers.patterns"],
+                Some("ignored_for_headers.regex"),
+            )?,
             good_header_name: entry_pattern(model, "good_header_name_re")?,
             magic_binary: entry_pattern(model, "format_magic_binary_re")?,
             binary_keywords: entry_pattern(model, "binary_data_kw_filter")?,
             headers: named_patterns(model, "headers_re")?,
-            sample_types: named_patterns(model, "format_types_regex_list")?,
+            sample_types: sample_types(model)?,
             attack_types: attack_types(model)?,
         };
         let words = Words::new(model, &texts, &mut lists)?;
@@ -475,6 +537,34 @@ pub(crate) fn single(name: &str, pcre2: &str) -> Result<Regex, LoadError> {
     }
 }
 
+fn constant(name: &str, pcre2: &str) -> Result<Pattern, LoadError> {
+    Pattern::new(name, name, pcre2)
+}
+
+/// The names of the parts are those with the name of the entry before them.
+fn ignored(
+    model: &Value,
+    name: &'static str,
+    [keys, patterns]: [&'static str; 2],
+    harmless: Option<&'static str>,
+) -> Result<Ignored, LoadError> {
+    let parts = object(model, name)?;
+    let part = |path: &'static str| {
+        let key = path.rsplit('.').next().unwrap_or(path);
+        parts.get(key).ok_or(LoadError::Missing(path))
+    };
+    let list = |path| owned(part(path)?).ok_or_else(|| wrong_form(path));
+    let pattern = |path| {
+        let pcre2 = part(path)?.as_str();
+        single(path, pcre2.ok_or_else(|| wrong_form(path))?)
+    };
+    Ok(Ignored {
+        keys: list(keys)?,
+        patterns: list(patterns)?,
+        harmless: harmless.map(pattern).transpose()?,
+    })
+}
+
 fn entry<'m>(model: &'m Value, name: &'static str) -> Result<&'m Value, LoadError> {
     model.get(name).ok_or(LoadError::Missing(name))
 }
@@ -496,12 +586,21 @@ fn filled<'m>(model: &'m Value, name: &'static str) -> Result<Vec<&'m str>, Load
     Ok(list)
 }
 
+fn owned_strings(model: &Value, name: &'static str) -> Result<Vec<String>, LoadError> {
+    owned(entry(model, name)?).ok_or_else(|| wrong_form(name))
+}
+
 fn is_empty(name: &str) -> LoadError {
     LoadError::Json(format!("{name} is empty"))
 }
 
 fn string_list(list: &Value) -> Option<Vec<&str>> {
     list.as_array()?.iter().map(Value::as_str).collect()
+}
+
+fn owned(list: &Value) -> Option<Vec<String>> {
+    let texts = string_list(list)?.into_iter().map(str::to_owned);
+    Some(texts.collect())
 }
 
 fn object<'m>(model: &'m Value, name: &'static str) -> Result<&'m Map<String, Value>, LoadError> {
@@ -539,11 +638,26 @@ fn named_patterns(
     patterns.collect()
 }
 
+/// Every name must be known, because nothing would use another one.
+fn sample_types(model: &Value) -> Result<BTreeMap<String, Pattern>, LoadError> {
+    let list = "format_types_regex_list";
+    let types = named_patterns(model, list)?;
+    let is_known = |name: &str| PATTERNS.iter().any(|kind| kind.name() == name);
+    if let Some(name) = types.keys().find(|name| !is_known(name)) {
+        return Err(LoadError::Pattern {
+            list: list.to_owned(),
+            index: 0,
+            name: name.clone(),
+            reason: "the type is not known".to_owned(),
+        });
+    }
+    Ok(types)
+}
+
 fn attack_types(model: &Value) -> Result<BTreeMap<String, Vec<String>>, LoadError> {
     let name = "attack_types_map";
     let types = filled_object(model, name)?.iter().map(|(pattern, types)| {
-        let types = string_list(types).ok_or_else(|| wrong_form(name))?;
-        let types = types.into_iter().map(str::to_owned).collect();
+        let types = owned(types).ok_or_else(|| wrong_form(name))?;
         Ok((pattern.clone(), types))
     });
     types.collect()

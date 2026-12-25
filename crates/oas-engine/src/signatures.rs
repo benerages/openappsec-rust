@@ -10,7 +10,7 @@ pub mod translate;
 pub use find::{Match, MatchSink, find, record};
 pub use gate::Gate;
 pub use load::Signatures;
-pub(crate) use load::single;
+pub(crate) use load::{Ignored, single};
 
 /// A list of patterns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -8,7 +8,7 @@ use crate::Signatures;
 const NUL_BYTES: usize = 2;
 
 /// The types with a pattern in the model.
-const PATTERNS: [SampleType; 11] = [
+pub(crate) const PATTERNS: [SampleType; 11] = [
     SampleType::HtmlInput,
     SampleType::Urls,
     SampleType::FreeText,
