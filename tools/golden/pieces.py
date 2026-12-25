@@ -83,6 +83,8 @@ def make():
         request(header=JSON, body=cut(b'{"a":"' + words(65535) + b"." + code(b"This text is the end.") + b'","b":"end"}')),
         # 15: Base64 of a document in one value. The escape gives C++ two pieces, and it decodes only the first one.
         request(header=FORM, body=b"data=" + code(document).replace(b"/", b"%2F").replace(b"=", b"%3D")),
+        # 16: a control character in a string of JSON, after a field and before one.
+        request(header=JSON, body=b'{"a":"one","b":"two\x01","c":"three"}'),
     ]
 
 

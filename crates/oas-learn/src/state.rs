@@ -11,7 +11,7 @@ use crate::fp::FalsePositives;
 use crate::reputation::Clients;
 
 /// Lives in memory.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AssetState {
     clients: Clients,
     false_positives: FalsePositives,
@@ -101,7 +101,7 @@ struct Digest([u64; 2]);
 ///
 /// A cleanup only counts a number up. Entries that it removes are not found any more. Their memory
 /// is given back bit by bit, so that no step visits all entries.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Bounded<V> {
     entries: HashMap<Digest, Slot<V>>,
     /// One for each half of a digest.
@@ -115,7 +115,7 @@ pub(crate) struct Bounded<V> {
     visits: Cell<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Slot<V> {
     /// The number of this entry. No other one has it.
     made: u64,
@@ -124,7 +124,7 @@ struct Slot<V> {
     value: V,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Place {
     key: Digest,
     made: u64,

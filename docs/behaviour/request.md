@@ -299,7 +299,9 @@ The answers come from a run with `critical`. `T1` is the threat after the header
 | else `T2 >= L` | block at `end` |
 | else | pass |
 
-This holds for a new state for each request. For a sequence of requests with a state that goes on, each confidence needs its own run.
+This holds for a new state for each request. For a sequence of requests with a state that goes on, each confidence needs its own run. The answers then have only one confidence, and `critical` is the one that is compared.
+
+In a sequence the first line has `"isolate":"sequence"`. A run with exceptions has the SHA-256 of their file there, in `policy`; it has to be the same on both sides. If a user limit ends a request before a verdict, this verdict does not change the state.
 
 ### What must be equal
 

@@ -962,6 +962,24 @@ fn old_blocks_new_passes_is_counted_for_each_confidence() {
 }
 
 #[test]
+fn a_difference_that_follows_from_the_state_may_not_let_an_attack_pass() {
+    let with = |old, new| {
+        let mut summary = Summary::default();
+        add(&mut summary, "a", &RequestResult::Equal, old, new);
+        summary.add_follows(1);
+        let text = summary.to_string();
+        assert!(
+            text.contains("other only because of the state: 1, first ids 1\n"),
+            "{text}"
+        );
+        summary.exit_code()
+    };
+    assert_eq!(with(PASS, PASS), 0);
+    assert_eq!(with(PASS, BLOCK), 0);
+    assert_eq!(with(BLOCK, PASS), 3);
+}
+
+#[test]
 fn more_than_1_in_10000_unusable_fails_the_run() {
     let with = |unusable: u64, equal: u64| {
         let mut summary = Summary::default();
@@ -1124,11 +1142,11 @@ fn different_waap_data_is_refused() {
     std::fs::create_dir(allow).unwrap();
     std::fs::write(cases, format!("{}\n", case(1))).unwrap();
     std::fs::write(model, "{}").unwrap();
-    let run = |header: Option<Value>| {
+    let run_with = |header: Option<Value>, more: &[&str]| {
         let header = header.map(|header| format!("{header}\n"));
         let text = header.unwrap_or_default() + &format!("{}\n", answer(0, 0.0));
         std::fs::write(answers, text).unwrap();
-        let output = oas_eval(&[
+        let mut options = vec![
             "compare-requests",
             "--oracle",
             answers,
@@ -1138,10 +1156,13 @@ fn different_waap_data_is_refused() {
             allow,
             "--model",
             model,
-        ]);
+        ];
+        options.extend(more);
+        let output = oas_eval(&options);
         assert_eq!(output.status.code(), Some(1));
         String::from_utf8(output.stderr).unwrap()
     };
+    let run = |header| run_with(header, &[]);
     // The SHA-256 of `{}`.
     let right = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
     let header = |hash: &str| {
@@ -1160,11 +1181,40 @@ fn different_waap_data_is_refused() {
     tool["tool"] = json!("parser_oracle");
     assert!(run(Some(tool)).contains("request_oracle"));
     // With the right data, the next step is to load the model.
+    let is_accepted = |error: &str| error.contains("cannot load the model");
     let error = run(Some(header(right)));
-    assert!(
-        error.contains(model) && !error.contains("SHA-256"),
-        "{error}"
-    );
+    assert!(is_accepted(&error), "{error}");
+
+    // The state goes on for both sides or for none.
+    let mut sequence = header(right);
+    sequence["isolate"] = json!("sequence");
+    let error = run(Some(sequence.clone()));
+    assert!(error.contains("--sequence"), "{error}");
+    let error = run_with(Some(header(right)), &["--sequence"]);
+    assert!(error.contains("--sequence"), "{error}");
+    let error = run_with(Some(sequence.clone()), &["--sequence"]);
+    assert!(is_accepted(&error), "{error}");
+    let error = run_with(Some(sequence), &["--sequence", "--replay", "scans"]);
+    assert!(error.contains("--replay"), "{error}");
+
+    // Both sides have the same exceptions.
+    let policy = path("policy");
+    std::fs::write(&policy, r#"{"exceptions":[]}"#).unwrap();
+    let with_policy = |hash: &str| {
+        let mut header = header(right);
+        header["policy"] = json!(hash);
+        Some(header)
+    };
+    let hash = "c84e64c64d73897064be10f92295512afb24ce69b17405ffdcafa3dccb090620";
+    let error = run_with(with_policy(hash), &["--policy", &policy]);
+    assert!(is_accepted(&error), "{error}");
+    for error in [
+        run(with_policy(hash)),
+        run_with(Some(header(right)), &["--policy", &policy]),
+        run_with(with_policy(&other), &["--policy", &policy]),
+    ] {
+        assert!(error.contains("--policy"), "{error}");
+    }
 }
 
 fn verdict(threat: Threat, cause: Cause) -> Verdict {

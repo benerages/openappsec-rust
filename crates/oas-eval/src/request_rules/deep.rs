@@ -20,7 +20,7 @@ use oas_decode::{
     Sink, Skipped, Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
 };
 
-use crate::compare::{without_open_end, without_trailing_byte};
+use crate::compare::{without_control_byte, without_open_end, without_trailing_byte};
 
 const DEPTH_LOST: &str = "depth-lost";
 const EMPTY_PART: &str = "empty-part";
@@ -42,6 +42,7 @@ pub(crate) const IDS: &[&str] = &[
 
 // Entries of decoders. Their differences show inside requests too.
 const CONFLUENCE_TRAILING_BYTE: &str = "confluence-trailing-byte";
+const JSON_CONTROL_BYTE: &str = "json-control-byte";
 const JSON_CUT_END: &str = "json-cut-end";
 const JSON_EMPTY_NAME: &str = "json-empty-name";
 const PERCENT_CUT_ESCAPE: &str = "percent-cut-escape";
@@ -53,7 +54,7 @@ const XML_AFTER_ERROR: &str = "xml-after-error";
 const XML_REFERENCE_KEPT: &str = "xml-reference-kept";
 
 /// All ids that a request can show.
-pub(super) const OF_VALUES: [&str; 17] = [
+pub(super) const OF_VALUES: [&str; 18] = [
     DEPTH_LOST,
     EMPTY_PART,
     LONG_NAME,
@@ -62,6 +63,7 @@ pub(super) const OF_VALUES: [&str; 17] = [
     NOSQL_PREFIX,
     VALUE_NOT_LOST,
     CONFLUENCE_TRAILING_BYTE,
+    JSON_CONTROL_BYTE,
     JSON_CUT_END,
     JSON_EMPTY_NAME,
     PERCENT_CUT_ESCAPE,
@@ -925,6 +927,14 @@ impl<'a> Walk<'a> {
                 rules,
             )),
             Format::Json => {
+                // C++ stops at the first control character in a string.
+                if let Some(before) = without_control_byte(text)
+                    && rules.uses(JSON_CONTROL_BYTE)
+                {
+                    let mut decoded = json_of_cpp(before, self.name().is_empty(), rules)?;
+                    decoded.has_error = true;
+                    return Some(decoded);
+                }
                 let mut decoded = json_of_cpp(text, self.name().is_empty(), rules)?;
                 if decoded.has_error
                     && let Some(before) = without_open_end(text)

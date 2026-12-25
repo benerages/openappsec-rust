@@ -7,7 +7,7 @@ use crate::state::Bounded;
 /// All stored scores are computed again when so many events were counted.
 const COMPUTE_EVERY: u64 = 20;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct FalsePositives {
     uris: Bounded<Counter>,
     names: Bounded<Counter>,

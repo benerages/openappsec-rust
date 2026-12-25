@@ -8,7 +8,7 @@ use crate::state::{Age, Bounded};
 /// repeated while the count stays the same.
 const CLEANUP_EVERY: u64 = 200_000;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Clients {
     sources: Bounded<Entry>,
     user_agents: Bounded<Entry>,

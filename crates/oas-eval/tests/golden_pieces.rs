@@ -140,6 +140,15 @@ fn expected(id: u64, body: &[u8]) -> (Vec<Row>, &'static [&'static str]) {
             ];
             (fields, &["long-value-parts"])
         }
+        16 => (
+            vec![
+                row("a", "one"),
+                row("b", "two\x01"),
+                row("c", "three"),
+                row("", whole()),
+            ],
+            &["json-control-byte"],
+        ),
         _ => unreachable!("request {id}"),
     }
 }
@@ -153,7 +162,7 @@ fn long_values_and_errors_have_only_listed_differences() {
     let allowed = Allowed::read(&file("../../docs/differences")).unwrap();
     let cases: Vec<RequestCase> = read_lines("request_pieces.cases");
     let answers: Vec<OracleRequest> = read_lines("request_pieces.oracle");
-    assert_eq!((cases.len(), answers.len()), (15, 15));
+    assert_eq!((cases.len(), answers.len()), (16, 16));
     let mut wrong = Vec::new();
     for (case, cpp) in cases.iter().zip(&answers) {
         let (values, entries) = expected(case.id, &case.body());

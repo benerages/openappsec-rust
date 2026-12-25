@@ -118,6 +118,7 @@ oas-eval compare-requests --oracle answers.jsonl --cases requests.jsonl --allow 
 | `--policy FILE`, `--learned FILE` | exceptions and learned data, in the form of `policy.json` and `learned.json` in `crates/oas-eval/tests/golden` |
 | `--classes CASES` | the cases that the requests were made from. The result then counts for each class what only Rust blocks |
 | `--stage values`, `scans`, `scores`, `stage2` or `all` | compares up to this level. The default is `all` |
+| `--sequence` | the state goes on from one request to the next, on both sides. The answers have to be made with `--sequence` too. Only the confidence `critical` is compared |
 | `--replay scans` or `scores` | gives the inputs that C++ recorded to this step alone |
 
 A run in which more than 1 in 10,000 requests has no usable answer is incomplete, and so is one that has compared no request at all. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are not equal. The line `not compared` has their number.
@@ -127,10 +128,12 @@ The first exit code that fits counts:
 | Code | Meaning |
 |---|---|
 | 2 | the run is incomplete |
-| 3 | there is a difference that is not listed |
+| 3 | there is a difference that is not listed, or a request that Rust lets pass because of an earlier difference |
 | 4 | somebody has to agree to a listed difference |
 | 5 | the run is complete, but some requests were not compared |
 | 0 | all requests were compared, and every difference is listed |
+
+With `--sequence`, a listed difference or a limit can change the state, and later requests then have other numbers. `other only because of the state` counts the ones that are the same with the state of C++. Their verdicts are still those with our own state. The state of C++ is computed again from what C++ found in each request, and its numbers are compared after each verdict, also the mean and the variance.
 
 C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one. A join is doubtful if the value needs fewer records: one for each 65,536 bytes that have begun. Then the last record can also be a value that Rust did not report. `with doubtful joins` counts these requests, whatever their result is, and names the first 20 ids. If nothing else differs, they are under `equal but for doubtful joins` and not under `equal`.
 
