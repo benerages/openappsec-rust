@@ -12,6 +12,17 @@ Goals, in this order:
 
 It is built and tested on amd64 and arm64.
 
+## Build
+
+`rustup` installs the toolchain named in `rust-toolchain.toml`. The programs are static and use no C libraries.
+
+```sh
+rustup target add x86_64-unknown-linux-musl  # or aarch64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+```
+
+[CI](.github/workflows/ci.yml) lists the checks every change must pass.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). Parts are ported from open-appsec, Copyright (C) 2022 Check Point Software Technologies Ltd.
