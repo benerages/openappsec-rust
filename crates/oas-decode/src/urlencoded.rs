@@ -21,8 +21,7 @@ pub struct UrlEncoded {
     /// The undecoded beginning of a field whose end is not known yet. Fields with something to
     /// decode are decoded in here. The memory is kept to be used again.
     open: Vec<u8>,
-    /// Number of input bytes before the ones that are decoded next. Not needed once `malformed` is
-    /// known.
+    /// Number of input bytes before the ones that are decoded next.
     offset: u64,
     /// The first byte that has to be escaped.
     malformed: Option<u64>,
@@ -52,11 +51,14 @@ impl UrlEncoded {
 
     /// Finds the first byte that has to be escaped.
     fn check(&mut self, data: &[u8]) {
-        if self.malformed.is_none() {
-            let raw = data.iter().position(|byte| !(b' '..=b'~').contains(byte));
+        let is_raw = |byte: &u8| !(b' '..=b'~').contains(byte);
+        // Nearly always there is none, and to look at all bytes is faster than to stop at the first.
+        let has_raw = data.iter().fold(false, |has, byte| has | is_raw(byte));
+        if has_raw && self.malformed.is_none() {
+            let raw = data.iter().position(is_raw);
             self.malformed = raw.map(|at| self.offset.saturating_add(bytes(at)));
-            self.offset = self.offset.saturating_add(bytes(data.len()));
         }
+        self.offset = self.offset.saturating_add(bytes(data.len()));
     }
 
     fn fields(

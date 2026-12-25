@@ -487,6 +487,7 @@ fn a_control_byte_in_a_string_is_malformed_but_decoding_goes_on() {
         (b"\"\n\" 1", kv(&[("json", "\n"), ("json", "1")]), 1),
         (b"[\"\n", kv(&[]), 2),
         (b"\"\\n\n\"", kv(&[("json", "\n\n")]), 3),
+        (b"\"a\nb\x01\\n\x02\"", kv(&[("json", "a\nb\x01\n\x02")]), 2),
     ] {
         assert_eq!(
             run(input),

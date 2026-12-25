@@ -107,9 +107,9 @@ This prints the CPU time for one input, without the time of what receives the fi
 
 | Input | C++ | Rust |
 |---|---|---|
-| Query string, 33 bytes | 0.18 µs | 0.15 µs |
-| JSON, 9 KB | 18.5 µs | 12.2 µs |
-| JSON, 36 KB | 71 µs | 48 µs |
+| Query string, 33 bytes | 0.18 µs | 0.16 µs |
+| JSON, 9 KB | 18.5 µs | 12.6 µs |
+| JSON, 36 KB | 71 µs | 49 µs |
 
 The C++ parsers were built with `-O2` on Alpine and called in a loop, with a receiver that only counts. Their trace messages were compiled out. `parser_oracle` cannot give these numbers, because reading and writing its lines takes most of its time. A receiver that copies every field into its own memory is slower on musl because of its allocator, so receivers should not allocate per field.
 

@@ -346,15 +346,16 @@ impl Json {
     ) -> Step<'a> {
         let (escape, rest) = match escape {
             Escape::Outside { high } => {
-                let end = split_at_byte(data, |b| matches!(b, b'"' | b'\\'));
+                let mut end = split_at_byte(data, is_special);
+                if let Some((plain, ..b' ', _)) = end {
+                    let at = self.offset.saturating_add(bytes(plain.len()));
+                    self.control_byte.get_or_insert(at);
+                    end = split_at_byte(data, |b| matches!(b, b'"' | b'\\'));
+                }
                 let (plain, byte, rest) = match end {
                     Some((plain, byte, rest)) => (plain, Some(byte), rest),
                     None => (data, None, &[][..]),
                 };
-                if self.control_byte.is_none() {
-                    let at = plain.iter().position(|byte| *byte < b' ');
-                    self.control_byte = at.map(|at| self.offset.saturating_add(bytes(at)));
-                }
                 if byte == Some(b'"') && self.open.is_empty() && high.is_none() {
                     self.token = Token::None;
                     self.text_ended(is_key, plain, budget, sink)?;
@@ -632,6 +633,24 @@ impl Number {
             Self::Zero | Self::Integer | Self::Fraction | Self::ExponentDigits
         )
     }
+}
+
+/// Whether the byte ends what can be copied from a string, or is a control character. A table is
+/// faster than to compare each byte three times.
+fn is_special(byte: u8) -> bool {
+    #[allow(clippy::indexing_slicing)] // It is filled when this is compiled.
+    static TABLE: [bool; 256] = {
+        let mut table = [false; 256];
+        table[b'"' as usize] = true;
+        table[b'\\' as usize] = true;
+        let mut control = 0;
+        while control < b' ' as usize {
+            table[control] = true;
+            control += 1;
+        }
+        table
+    };
+    TABLE.get(usize::from(byte)).is_some_and(|special| *special)
 }
 
 /// Splits before the first byte that does not belong.
