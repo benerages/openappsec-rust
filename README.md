@@ -12,6 +12,12 @@ Goals, in this order:
 
 It is built and tested on amd64 and arm64.
 
+## About the test data
+
+A web application firewall has to recognise attacks, so the tests, the examples and the patterns contain short texts that look like attacks. They are artificial, they are only compared and searched, and nothing here runs them. Security scanners can report them all the same.
+
+[SECURITY.md](SECURITY.md) says how to report a weakness or anything about this content.
+
 ## Build
 
 `rustup` installs the toolchain named in `rust-toolchain.toml`. The programs are static and use no C libraries.
