@@ -156,6 +156,30 @@ fn every_split_gives_the_same_fields() {
 }
 
 /// This decoder opens no level, so nothing can stay open.
+/// The name counts for the ratio at the end, when a limit has cut the input already.
+#[test]
+fn input_that_was_cut_off_does_not_count_for_the_ratio() {
+    let input = vec![b'a'; 70_000];
+    for limits in [
+        Limits {
+            body_bytes: 65_537,
+            ratio: 1,
+            ..Limits::default()
+        },
+        Limits {
+            work_bytes: 65_537,
+            ratio: 1,
+            ..Limits::default()
+        },
+    ] {
+        let whole = run_with(limits, &[&input]);
+        for size in [1, 7, 65_536, 65_538] {
+            let pieces: Vec<_> = input.chunks(size).collect();
+            assert_eq!(run_with(limits, &pieces), whole, "pieces of {size}");
+        }
+    }
+}
+
 #[test]
 fn an_enter_has_a_leave() {
     let limits = Limits {

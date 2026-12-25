@@ -652,6 +652,27 @@ fn every_limit_ends_with_incomplete() {
 }
 
 #[test]
+fn input_that_was_cut_off_does_not_count_for_the_ratio() {
+    let input = format!(
+        "<!DOCTYPE a [<!ENTITY e '{}'>]><a>{}</a>{}",
+        "x".repeat(1000),
+        "<a>&e;</a>".repeat(200),
+        " ".repeat(200_000)
+    );
+    let limits = Limits {
+        body_bytes: 3500,
+        ratio: 20,
+        ..Limits::default()
+    };
+    let (whole, outcome) = run_with(limits, input.as_bytes());
+    for size in [1, 7, 3499, 3502] {
+        let pieces: Vec<_> = input.as_bytes().chunks(size).collect();
+        let (sink, cut) = run_pieces(limits, &pieces);
+        assert_eq!((&sink.fields, cut), (&whole, outcome), "pieces of {size}");
+    }
+}
+
+#[test]
 fn a_limit_counts_more_than_an_error() {
     let limits = Limits {
         body_bytes: 20,

@@ -110,17 +110,25 @@ impl Budget {
 
     /// Counts `data` as input and as work, in an inner layer only as work. Returns the part that
     /// fits the limits, and which limit cut the rest off.
+    ///
+    /// Of the rest only the first byte counts. So the counters are the same for every way to cut
+    /// the input into pieces.
     pub(crate) fn accept<'a>(&mut self, data: &'a [u8]) -> (&'a [u8], Result<(), LimitKind>) {
-        let (data, input) = if self.is_inner() {
-            (data, Ok(()))
+        let work_left = self.limits.work_bytes.saturating_sub(self.work);
+        let body_left = if self.is_inner() {
+            u64::MAX
         } else {
-            let left = self.limits.body_bytes.saturating_sub(self.input);
-            let input = self.input(data.len());
-            (prefix(data, left), input)
+            self.limits.body_bytes.saturating_sub(self.input)
         };
-        let left = self.limits.work_bytes.saturating_sub(self.work);
+        let data = prefix(data, work_left.min(body_left).saturating_add(1));
+        let input = if self.is_inner() {
+            Ok(())
+        } else {
+            self.input(data.len())
+        };
+        let data = prefix(data, body_left);
         let work = self.work(data.len());
-        (prefix(data, left), work.and(input))
+        (prefix(data, work_left), work.and(input))
     }
 
     /// Counts output bytes, for both `output_bytes` and `ratio`.

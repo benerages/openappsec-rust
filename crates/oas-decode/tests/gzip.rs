@@ -568,7 +568,7 @@ fn an_enter_has_a_leave() {
 }
 
 /// The work that a further block or member counts.
-const SETUP: u64 = 2048;
+const SETUP: u64 = 4096;
 
 /// `count` times five bytes with four empty blocks. They have the fixed codes, and none is the
 /// last one.
