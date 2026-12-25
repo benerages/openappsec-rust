@@ -1,10 +1,12 @@
 //! What a value looks like.
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use oas_decode::Samples;
@@ -73,5 +75,44 @@ fn each_type_has_its_pattern() {
 fn an_ordinary_value_has_no_type() {
     for value in [&b""[..], b"a", b"hello"] {
         assert!(SIGNATURES.types(value).is_empty());
+    }
+}
+
+/// Values of other shapes fill the states that a search keeps.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "only a release build has the speed")]
+fn the_values_before_do_not_make_types_slow() {
+    const PARTS: [&str; 24] = [
+        "server", "dir", "dir/", "error", "conf", "cat", "log", ".sh", ".exe", ".", ":", "$a",
+        "1.1.1.1", "1.", " >> ", " ", "\n", "<p", "~", "-", ",", "a", "/", "the ",
+    ];
+    let mut state = 1_u64;
+    let mut random = |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % most as u64).unwrap()
+    };
+    for _ in 0..200 {
+        let length = 300 + random(65_237);
+        let mut value = String::new();
+        while value.len() < length {
+            value.push_str(PARTS[random(PARTS.len())]);
+        }
+        SIGNATURES.types(value.as_bytes());
+    }
+    for unit in ["dir/dir/~\n", "dir/$a<p<p.dir/a.,$a-1.1.1.11.1.1.1~\n"] {
+        let value = unit.repeat((1 << 20) / unit.len());
+        let runs = (0..5).map(|_| {
+            let start = Instant::now();
+            SIGNATURES.types(value.as_bytes());
+            start.elapsed()
+        });
+        let fastest = runs.min().unwrap();
+        // More than ten times what it takes.
+        assert!(
+            fastest < Duration::from_millis(150),
+            "{unit:?}: {fastest:?}"
+        );
     }
 }

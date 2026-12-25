@@ -97,7 +97,7 @@ These patterns are rewritten by hand. The key is the exact text for PCRE2, so a 
 | 5 delimiter types `^(?>.{1,100}?C){2,}` | `\A(?:[^\n][^\nC]{0,99}C){2}` | the first byte may be C, then up to the next C; two rounds are enough for yes/no |
 | `html_input`, `html_regex` | the function below | the atomic groups stand before `\b` or have one byte in each round, so they change nothing; two tags are enough for yes/no |
 | `free_text` | see `testdata/patterns.tsv.gz` | the atomic list removes words |
-| `administration_config` | the table above |  |
+| `administration_config` | the function below | only yes or no counts, and each place has at most one word |
 | `evasion_hex_regex` | the function below |  |
 | 4 accept headers in `headers_re` | the function below | atomicity matters: `a=12=c` is refused |
 | confluence macro | `(?s-u)\A\{[^"]+:.+\|[^\|]+\}\z` | `.` includes LF; it must match the whole text |
@@ -126,6 +126,22 @@ true if:   a tag starts at most 400 bytes after an end, and has a ">" after it o
 ```
 
 `html_regex` is also true if `<html` is anywhere. Any byte may stand between an end and the next tag, also LF. For the distance only the last end before a tag matters.
+
+### `administration_config`
+
+A function. It reads the value once and keeps no states between calls. The word characters are `[A-Za-z0-9_]`.
+
+```text
+word:      one of:  error server boot local code conf admin enable disable log echo py ls dir cat
+                    .exe .sh .bin
+                    "$" then all following word characters, at least 1
+                    " >> "
+                    four numbers of 1 to 3 digits with "." between them
+           no word character directly before it and none directly after it
+true if:   six words in a row do not overlap, with at most 100 bytes and no LF between two of them
+```
+
+Words can overlap, as in `1.1.1.1.1`. So the function keeps for each number of words where the last chain of that length ended.
 
 ### Accept headers
 

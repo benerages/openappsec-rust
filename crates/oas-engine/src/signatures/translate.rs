@@ -19,7 +19,7 @@ pub use crate::signatures::special::Function;
 const PROGRAM_BYTES: usize = 1 << 20;
 /// For each pattern and thread. The default of 2 MiB is too much for 2000 patterns.
 const CACHE_BYTES: usize = 64 << 10;
-/// There are few patterns for the types of a sample, and one of them needs more states.
+/// There are few patterns for the types of a sample, so they have room for more states.
 const TYPE_CACHE_BYTES: usize = 256 << 10;
 const TYPES: &str = "format_types_regex_list";
 
