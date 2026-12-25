@@ -56,20 +56,21 @@ The patterns are written for PCRE2 without options: bytes, case-sensitive, ASCII
 
 | PCRE2 | Rust |
 |---|---|
-| start of pattern | `(?-u)` |
+| start of pattern | `(?-u)`. A single pattern that is used only for yes or no also gets `(?:` and `)` around it |
 | `(?<!\w)` | `\b{start-half}` |
 | `(?!\w)` | `\b{end-half}` |
 | `(?>\b)` | `\b` |
 | `(?>.\|[\r\n])` | `(?s:.)` |
-| `(?P<name>`, `(?:`, `(`, `)`, `\|`, `*`, `+`, `?` | unchanged |
+| `(?P<name>`, `(?:`, `(`, `)`, `\|`, `*`, `+`, `?` | unchanged. A possessive `+` after another quantifier only at the end of a single pattern, because nothing follows there that could take a part back. Elsewhere it is an error |
 | `{n}`, `{n,}`, `{n,m}` | unchanged |
+| `{,m}` and the forms above with blanks | error, because the versions of PCRE2 read them differently |
 | other `{`, `}` | `\x7B`, `\x7D` |
 | `.` | `[^\n]` |
 | `^` | `\A` |
 | `\w \W \d \D \s \S \b \B`, `\r \n \t`, `\xHH` | unchanged |
 | `\` + other letter or digit | error |
-| `\` + other character, or any literal that is not a letter, digit or `_` | `\xHH` |
-| in a class | members as above; ranges stay; `-` after `\w \d \s` = `\x2D`; `[` = `\x5B`; `[:` = error |
+| `\` + other character, or any literal | `_`, letters and digits as they are, others `\xHH` |
+| in a class | members as above; ranges stay; `-` after `\w \d \s` or a range = `\x2D`; `[` = `\x5B`; `[:`, `[.`, `[=` and a `]` at the start = error |
 | `$` | see below |
 
 `\<` and `\>` are the characters `<` and `>` in PCRE2. They fall under "other character". `\b{start-half}` is true if the byte before is no word character, `\b{end-half}` if the byte after is none.
@@ -90,7 +91,7 @@ These patterns are rewritten by hand. The key is the exact text for PCRE2, so a 
 | `pattern` 58 to 67 `evasion_wildcard_regex_0` to `_9` | look-ahead becomes `(?:[^\w?<>:]\|\z)` after the named group | LF is in the class, so `\z` is enough; the next search starts at the end of the group |
 | `specific` 280, 281, 282 | `\b` | atomic around a zero-width test changes nothing |
 | 5 delimiter types `^(?>.{1,100}?C){2,}` | `\A(?:[^\n][^\nC]{0,99}C){2}` | the first byte may be C, then up to the next C; two rounds are enough for yes/no |
-| `html_input` | see `testdata/patterns.tsv.gz` | same |
+| `html_input`, `html_regex` | see `testdata/patterns.tsv.gz` | the atomic groups stand before `\b` or have one byte in each round, so they change nothing |
 | `free_text` | see `testdata/patterns.tsv.gz` | the atomic list removes words |
 | `administration_config` | the table above |  |
 | `evasion_hex_regex` | the function below |  |
