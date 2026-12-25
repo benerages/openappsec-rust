@@ -28,6 +28,7 @@ One `Budget` counts what decoding and scanning a request uses. It is in `crates/
 | Counts the length of its text | Times |
 |---|---|
 | a decoder, for the bytes it gets | once |
+| a further block or member of compressed data | 2048 bytes each, see `gzip.md` |
 | statistics, Base64 test, choice of a decoder, decoding of entities | once each |
 | a step of `unescape` | once each |
 | a pass of the scan | once, whatever the number of patterns |
