@@ -118,18 +118,20 @@ enum Action {
 }
 
 /// What has to match. The depth is bounded: `serde_json` refuses more than 128 levels.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Condition {
+    /// The result is known already.
+    Known(bool),
     Test {
         key: Key,
         negated: bool,
-        values: Values,
+        values: Arc<Values>,
     },
     All(Vec<Condition>),
     Any(Vec<Condition>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum Values {
     Patterns(Vec<Pattern>),
     Networks(Vec<Network>),
@@ -149,7 +151,7 @@ impl Condition {
                 Ok(Self::Test {
                     key,
                     negated: op == Comparison::NotEquals,
-                    values,
+                    values: Arc::new(values),
                 })
             }
             Node::Operator { op, items } => {
@@ -164,19 +166,61 @@ impl Condition {
 
     fn uses(&self, wanted: &[Key]) -> bool {
         match self {
+            Self::Known(_) => false,
             Self::Test { key, .. } => wanted.contains(key),
             Self::All(items) | Self::Any(items) => items.iter().any(|item| item.uses(wanted)),
         }
     }
 
+    /// What is left if the keys other than `open` are compared with `facts`.
+    fn settle(&self, facts: &Facts<'_>, open: &[Key]) -> Self {
+        match self {
+            Self::Test { key, .. } if open.contains(key) => self.clone(),
+            Self::Known(_) | Self::Test { .. } => Self::Known(self.matches(facts)),
+            Self::All(items) => {
+                let items = items.iter().map(|item| item.settle(facts, open));
+                match rest(items, false) {
+                    Some(items) if items.is_empty() => Self::Known(true),
+                    Some(items) => Self::All(items),
+                    None => Self::Known(false),
+                }
+            }
+            Self::Any(items) => any(items.iter().map(|item| item.settle(facts, open))),
+        }
+    }
+
+    /// Compares what belongs to the request. Name and value have to be of the same header.
+    fn for_request(&self, facts: &Facts<'_>, headers: &[(&[u8], &[u8])]) -> Self {
+        let open = [
+            Key::ParamName,
+            Key::ParamValue,
+            Key::ParamLocation,
+            Key::Indicator,
+            Key::Keyword,
+        ];
+        if headers.is_empty() || !self.uses(&[Key::HeaderName, Key::HeaderValue]) {
+            return self.settle(facts, &open);
+        }
+        any(headers.iter().map(|(name, value)| {
+            // The agent has names and values of headers in lower case here.
+            let (name, value) = (name.to_ascii_lowercase(), value.to_ascii_lowercase());
+            let facts = Facts {
+                header: Some((&name, &value)),
+                ..facts.clone()
+            };
+            self.settle(&facts, &open)
+        }))
+    }
+
     fn matches(&self, facts: &Facts<'_>) -> bool {
         match self {
+            Self::Known(matches) => *matches,
             Self::Test {
                 key,
                 negated,
                 values,
             } => {
-                let found = match values {
+                let found = match &**values {
                     Values::Networks(networks) => facts
                         .source
                         .map(|source| networks.iter().any(|network| network.contains(source))),
@@ -195,6 +239,29 @@ impl Condition {
             Self::All(items) => items.iter().all(|item| item.matches(facts)),
             Self::Any(items) => items.iter().any(|item| item.matches(facts)),
         }
+    }
+}
+
+/// The conditions that are still open, each once. `None` if one of them is known to be `end`, which
+/// decides about all. The rest is not looked at then.
+fn rest(items: impl Iterator<Item = Condition>, end: bool) -> Option<Vec<Condition>> {
+    let mut open = Vec::new();
+    for item in items {
+        match item {
+            Condition::Known(known) if known == end => return None,
+            Condition::Known(_) => {}
+            item if open.contains(&item) => {}
+            item => open.push(item),
+        }
+    }
+    Some(open)
+}
+
+fn any(items: impl Iterator<Item = Condition>) -> Condition {
+    match rest(items, true) {
+        Some(items) if items.is_empty() => Condition::Known(false),
+        Some(items) => Condition::Any(items),
+        None => Condition::Known(true),
     }
 }
 
@@ -232,10 +299,12 @@ impl<'a> Facts<'a> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Exception {
     id: String,
     action: Action,
+    /// It takes out single words and not the field.
+    is_for_indicators: bool,
     condition: Condition,
 }
 
@@ -253,27 +322,8 @@ impl Exception {
         Ok(Self {
             id,
             action,
+            is_for_indicators: condition.uses(&[Key::Indicator, Key::Keyword]),
             condition,
-        })
-    }
-
-    /// Whether it takes out single words and not the field.
-    fn is_for_indicators(&self) -> bool {
-        self.condition.uses(&[Key::Indicator, Key::Keyword])
-    }
-
-    /// Whether it matches with one of the headers. Name and value have to be of the same one.
-    fn matches(&self, facts: &Facts<'_>, headers: &[(&[u8], &[u8])]) -> bool {
-        if headers.is_empty() || !self.condition.uses(&[Key::HeaderName, Key::HeaderValue]) {
-            return self.condition.matches(facts);
-        }
-        headers.iter().any(|(name, value)| {
-            // The agent has names and values of headers in lower case here.
-            let (name, value) = (name.to_ascii_lowercase(), value.to_ascii_lowercase());
-            self.condition.matches(&Facts {
-                header: Some((&name, &value)),
-                ..facts.clone()
-            })
         })
     }
 }
@@ -285,25 +335,61 @@ impl Exception {
 #[derive(Clone, Debug, Default)]
 pub struct TestPolicy {
     exceptions: Arc<[Exception]>,
-    case: Option<Arc<RequestCase>>,
+    /// Those that ignore something. What belongs to the request is compared already.
+    ignoring: Arc<[Exception]>,
+    request: Option<Arc<Request>>,
+}
+
+/// What is needed of a request.
+#[derive(Debug)]
+struct Request {
+    source: Option<IpAddr>,
+    client: Vec<u8>,
+    keys: Keys,
 }
 
 impl TestPolicy {
     pub fn from_json(text: &[u8]) -> Result<Self, String> {
         let file: File = serde_json::from_slice(text).map_err(|error| error.to_string())?;
         let exceptions = file.exceptions.into_iter().map(Exception::new);
+        let exceptions: Arc<[_]> = exceptions.collect::<Result<_, _>>()?;
+        let ignoring = exceptions.iter();
+        let ignoring = ignoring.filter(|exception| exception.action == Action::Ignore);
         Ok(Self {
-            exceptions: exceptions.collect::<Result<_, _>>()?,
-            case: None,
+            ignoring: ignoring.cloned().collect(),
+            exceptions,
+            request: None,
         })
     }
 
     /// The same exceptions for the fields and the client of this request.
     pub fn for_case(&self, case: &RequestCase) -> Self {
-        Self {
+        let mut policy = Self {
             exceptions: Arc::clone(&self.exceptions),
-            case: Some(Arc::new(case.clone())),
-        }
+            ignoring: Arc::default(),
+            request: Some(Arc::new(Request {
+                source: case.source.parse().ok(),
+                client: case.client().to_vec(),
+                keys: Keys::new(case),
+            })),
+        };
+        let headers = case.headers.iter();
+        let headers: Vec<_> = headers.map(|(name, value)| (&**name, &**value)).collect();
+        let head = RequestHead {
+            method: &case.method,
+            uri: &case.uri,
+            headers: &headers,
+        };
+        let facts = policy.facts(&head);
+        let ignoring = self.exceptions.iter();
+        let ignoring = ignoring.filter(|exception| exception.action == Action::Ignore);
+        let ignoring = ignoring.map(|exception| Exception {
+            condition: exception.condition.for_request(&facts, &headers),
+            ..exception.clone()
+        });
+        let ignoring = ignoring.collect();
+        policy.ignoring = ignoring;
+        policy
     }
 
     /// The exceptions that match the whole request.
@@ -315,14 +401,17 @@ impl TestPolicy {
         let parameters = names_in_head(head);
         let mut found = RequestExceptions::default();
         for exception in self.exceptions.iter() {
+            if exception.action == Action::Ignore {
+                continue;
+            }
+            let condition = exception.condition.for_request(&facts, head.headers);
             let matches = |names: &[&[u8]]| {
-                let facts = Facts {
+                condition.matches(&Facts {
                     names: names.to_vec(),
-                    ..facts.clone()
-                };
-                exception.matches(&facts, head.headers)
+                    ..Facts::default()
+                })
             };
-            let uses_names = exception.condition.uses(&[Key::ParamName]);
+            let uses_names = condition.uses(&[Key::ParamName]);
             let is_match = if uses_names && !parameters.is_empty() {
                 parameters.iter().any(|name| matches(&[name]))
             } else {
@@ -341,55 +430,39 @@ impl TestPolicy {
     }
 
     fn facts<'a>(&'a self, head: &RequestHead<'a>) -> Facts<'a> {
-        let case = self.case.as_deref();
+        let request = self.request.as_deref();
         Facts {
             url: Some(uri_base(head.uri)),
             host: last_header(head.headers.iter().copied(), "host"),
             method: Some(head.method),
-            source: case.and_then(|case| case.source.parse().ok()),
-            client: case.map(RequestCase::client),
+            source: request.and_then(|request| request.source),
+            client: request.map(|request| &*request.client),
             ..Facts::default()
         }
     }
 
-    /// Calls `each` with the exceptions that can ignore something in this field, and with a test
-    /// for a word.
-    fn for_field(
-        &self,
+    /// The exceptions that can ignore something in this field, with what is left of their
+    /// conditions for a word.
+    fn for_field<'a>(
+        &'a self,
         location: Location,
-        name: &[u8],
-        value: &[u8],
-        mut each: impl FnMut(&Exception, &dyn Fn(Option<&[u8]>) -> bool),
-    ) {
-        let case = self.case.as_deref();
-        let headers: Vec<_> = case
-            .iter()
-            .flat_map(|case| &case.headers)
-            .map(|(name, value)| (&**name, &**value))
-            .collect();
-        let mut facts = match case {
-            Some(case) => self.facts(&RequestHead {
-                method: &case.method,
-                uri: &case.uri,
-                headers: &headers,
-            }),
-            None => Facts::default(),
-        };
-        let key = case.map(|case| key_of(case, location, name));
-        facts.names = vec![name];
-        facts.names.extend(key.as_deref().and_then(name_in_key));
-        facts.value = Some(value);
-        facts.location = Some(location);
-        let ignoring = self.exceptions.iter();
-        for exception in ignoring.filter(|exception| exception.action == Action::Ignore) {
-            each(exception, &|indicator| {
-                let facts = Facts {
-                    indicator,
-                    ..facts.clone()
-                };
-                exception.matches(&facts, &headers)
-            });
-        }
+        name: &'a [u8],
+        value: &'a [u8],
+    ) -> impl Iterator<Item = (&'a Exception, Condition)> {
+        let request = self.request.as_deref();
+        let key = request.map(|request| request.keys.of(location, name));
+        self.ignoring.iter().map(move |exception| {
+            let mut names = vec![name];
+            names.extend(key.as_deref().and_then(name_in_key));
+            let facts = Facts {
+                names,
+                value: Some(value),
+                location: Some(location),
+                ..Facts::default()
+            };
+            let open = [Key::Indicator, Key::Keyword];
+            (exception, exception.condition.settle(&facts, &open))
+        })
     }
 }
 
@@ -402,11 +475,10 @@ impl FieldExceptions for TestPolicy {
             Ok(()) => &unescaped,
             Err(_) => value,
         };
-        let mut skips = false;
-        self.for_field(location, name, value, |exception, matches| {
-            skips |= !exception.is_for_indicators() && matches(None);
-        });
-        skips
+        let mut exceptions = self.for_field(location, name, value);
+        exceptions.any(|(exception, condition)| {
+            !exception.is_for_indicators && condition.matches(&Facts::default())
+        })
     }
 
     fn rule(&self, location: Location, name: &[u8], findings: &Findings) -> FieldRule {
@@ -415,28 +487,44 @@ impl FieldExceptions for TestPolicy {
             let names = findings.patterns.keys().map(String::as_bytes);
             findings.keywords.iter().map(Vec::as_slice).chain(names)
         };
-        self.for_field(location, name, &findings.unescaped, |exception, matches| {
-            if exception.is_for_indicators() {
+        for (exception, condition) in self.for_field(location, name, &findings.unescaped) {
+            let matches = |indicator| {
+                condition.matches(&Facts {
+                    indicator,
+                    ..Facts::default()
+                })
+            };
+            if exception.is_for_indicators {
                 let ignored = words().filter(|word| matches(Some(word)));
                 rule.ignored_indicators.extend(ignored.map(<[u8]>::to_vec));
             } else if rule.ignore.is_none() && matches(None) {
                 rule.ignore = Some(exception.id.clone());
             }
-        });
+        }
         rule
     }
 }
 
-/// The key of a field for what was learned.
-pub(crate) fn key_of(case: &RequestCase, location: Location, name: &[u8]) -> Vec<u8> {
-    let referer = case.header("referer").unwrap_or_default();
-    let host = case.header("host").unwrap_or_default();
-    filter_key(
-        location,
-        name,
-        uri_base(&case.uri),
-        referer_path(referer, host),
-    )
+/// Makes the keys of the fields of one request, for what was learned.
+#[derive(Debug)]
+pub(crate) struct Keys {
+    uri: Vec<u8>,
+    referer: Vec<u8>,
+}
+
+impl Keys {
+    pub(crate) fn new(case: &RequestCase) -> Self {
+        let referer = case.header("referer").unwrap_or_default();
+        let host = case.header("host").unwrap_or_default();
+        Self {
+            uri: uri_base(&case.uri).to_vec(),
+            referer: referer_path(referer, host).to_vec(),
+        }
+    }
+
+    pub(crate) fn of(&self, location: Location, name: &[u8]) -> Vec<u8> {
+        filter_key(location, name, &self.uri, &self.referer)
+    }
 }
 
 /// What follows the location in a key.
@@ -487,7 +575,7 @@ fn names_in_head<'a>(head: &RequestHead<'a>) -> BTreeSet<&'a [u8]> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Network {
     address: IpAddr,
     prefix: u32,
@@ -528,7 +616,7 @@ impl Network {
 }
 
 /// A step of a pattern. The numbers are distances to the next step.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Byte(u8),
     /// Every byte but LF.
@@ -541,7 +629,7 @@ enum Step {
 /// A pattern for a whole text: bytes, `.`, `\` before a byte that is no letter or digit, groups,
 /// `|`, `*`, `+` and `?`. The time to match is at most the length of the text times that of the
 /// pattern.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Pattern(Vec<Step>);
 
 /// A part of a pattern that is still open.

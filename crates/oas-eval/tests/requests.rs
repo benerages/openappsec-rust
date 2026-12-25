@@ -415,6 +415,71 @@ fn exceptions_for_a_field_ignore_it_or_some_indicators() {
 }
 
 #[test]
+fn a_condition_on_a_header_and_a_word_needs_both() {
+    let test = |op: &str, key: &str, value: &str| json!({"type": "condition", "op": op, "key": key, "value": [value]});
+    let ignored = |op: &str| {
+        let items = json!([
+            {"type": "operator", "op": op, "items": [
+                test("equals", "headerName", "x-one"), test("equals", "headerValue", "yes"),
+            ]},
+            test("not-equals", "indicator", "from"),
+            test("equals", "paramName", "q"),
+        ]);
+        let policy = json!({"exceptions": [{
+            "match": {"type": "operator", "op": "and", "items": items},
+            "behavior": {"id": "x", "key": "action", "value": "ignore"},
+        }]});
+        let policy = TestPolicy::from_json(policy.to_string().as_bytes()).unwrap();
+        let mut case = request("GET", "/", ("X-One", "no"), "192.0.2.1");
+        case["headers"] = json!([[b64("X-One"), b64("no")], [b64("X-Two"), b64("Yes")]]);
+        let policy = policy.for_case(&serde_json::from_value(case).unwrap());
+        let findings = Findings {
+            keywords: vec![b"from".to_vec(), b"select".to_vec()],
+            ..Findings::default()
+        };
+        let words = |name: &[u8]| {
+            let rule = policy.rule(Location::UrlParam, name, &findings);
+            assert!(rule.ignore.is_none());
+            rule.ignored_indicators.into_iter().collect::<Vec<_>>()
+        };
+        assert!(words(b"other").is_empty());
+        words(b"q")
+    };
+    // Name and value belong to different headers.
+    assert!(ignored("and").is_empty());
+    assert_eq!(ignored("or"), [b"select".to_vec()]);
+}
+
+/// The work for each field and each word does not grow with the head and the value. The limit is
+/// far above the time that this needs.
+#[test]
+fn many_fields_and_words_need_little_time() {
+    let start = std::time::Instant::now();
+    let referer = "a".repeat(100_000);
+    let uri = format!("/{}", "a".repeat(32_000));
+    let policy = policy_for(&request("GET", &uri, ("Referer", &referer), "192.0.2.1"));
+    for _ in 0..10_000 {
+        assert!(!policy.skips(Location::UrlParam, b"other", b"1"));
+    }
+
+    let test = |key: &str, value: &str| json!({"type": "condition", "op": "equals", "key": key, "value": [value]});
+    let items = json!([test("paramValue", ".*a"), test("indicator", "1|2")]);
+    let policy = json!({"exceptions": [{
+        "match": {"type": "operator", "op": "and", "items": items},
+        "behavior": {"id": "x", "key": "action", "value": "ignore"},
+    }]});
+    let policy = TestPolicy::from_json(policy.to_string().as_bytes()).unwrap();
+    let findings = Findings {
+        keywords: (0..1_000_u32).map(|n| n.to_string().into()).collect(),
+        unescaped: vec![b'a'; 100_000],
+        ..Findings::default()
+    };
+    let rule = policy.rule(Location::UrlParam, b"q", &findings);
+    assert_eq!(rule.ignored_indicators.len(), 2);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
 fn a_negated_condition_needs_a_value() {
     let policy = |key: &str, value: &str| {
         let policy = json!({"exceptions": [{

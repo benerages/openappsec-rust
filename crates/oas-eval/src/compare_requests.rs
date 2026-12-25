@@ -11,7 +11,7 @@ use std::fmt;
 use std::io::{self, BufRead};
 use std::path::Path;
 
-use oas_decode::{Budget, ContentType, Leaf, LimitKind, Limits, Location, Outcome, detect};
+use oas_decode::{Budget, ContentType, Leaf, LimitKind, Limits, Location, Outcome, Window, detect};
 use oas_engine::{
     Cause, Confidence, Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Hit,
     Learned, Model, NoExceptions, NothingLearned, Reason, RequestHead, Sample, Scan, ScanOf,
@@ -25,7 +25,7 @@ use crate::oracle::{
     Answers, Best, JsonLines, Kind, LimitAction, OracleRequest, Place, Record, ScanRecord, Scored,
     Stage2, Verdicts,
 };
-use crate::policy::{TestPolicy, key_of};
+use crate::policy::{Keys, TestPolicy};
 use crate::request_rules;
 use crate::requests::{RequestCase, increase, location};
 
@@ -124,6 +124,8 @@ pub struct RecordedValue {
     pub location: Location,
     pub name: Vec<u8>,
     pub value: Vec<u8>,
+    /// Which part of the value it is.
+    pub window: Window,
     pub rescan: bool,
     pub skipped: Option<SkipReason>,
     pub scans: Vec<RecordedScan>,
@@ -273,7 +275,7 @@ fn same_words(one: &[Vec<u8>], other: &[Vec<u8>]) -> bool {
 
 fn is_close(one: f64, other: f64) -> bool {
     let size = one.abs().max(other.abs());
-    one == other || (one - other).abs() <= TOLERANCE * size
+    one == other || (size.is_finite() && (one - other).abs() <= TOLERANCE * size)
 }
 
 fn same_found(cpp: Option<Found<'_>>, ours: Option<Found<'_>>) -> bool {
@@ -314,24 +316,41 @@ fn match_scores(cpp: Option<ScoreView<'_>>, ours: Option<ScoreView<'_>>) -> Scor
     if !is_same {
         return ScoreMatch::Different;
     }
-    let mut parts = cpp.parts.iter().zip(ours.parts);
-    let pairs = [
+    let scores = [
         (cpp.score, ours.score),
         (cpp.score_unfiltered, ours.score_unfiltered),
     ];
-    if pairs.iter().all(|(cpp, ours)| is_close(*cpp, *ours))
-        && parts.all(|(cpp, ours)| is_close(*cpp, *ours))
-    {
+    let parts: Vec<_> = cpp
+        .parts
+        .iter()
+        .copied()
+        .zip(ours.parts.iter().copied())
+        .collect();
+    let mut all = scores.iter().chain(&parts);
+    if all.all(|(cpp, ours)| is_close(*cpp, *ours)) {
         return ScoreMatch::Same;
     }
+    // A pair has the name of both words, with a space between them. No word has a space.
+    let has_nul = |key: &Vec<u8>| {
+        let mut words = key.split(|byte| *byte == b' ');
+        words.any(|word| word.is_empty() || word.contains(&0))
+    };
+    let is_higher = |(cpp, ours): &(f64, f64)| ours > cpp && !is_close(*cpp, *ours);
+    let is_allowed = |pair: &(f64, f64)| is_higher(pair) || is_close(pair.0, pair.1);
+    // First the parts of the words, then those of the pairs.
+    let mut keys = cpp.scored.iter().chain(cpp.pairs);
+    let has_allowed_parts = parts.iter().all(|pair| {
+        let has_nul = keys.next().is_some_and(has_nul);
+        is_close(pair.0, pair.1) || (has_nul && is_higher(pair))
+    });
     let mut keys = [cpp.keywords, cpp.filtered, cpp.scored]
         .into_iter()
         .flatten();
-    let has_nul = keys.any(|key| key.is_empty() || key.contains(&0));
-    let is_higher = pairs
-        .iter()
-        .all(|(cpp, ours)| ours > cpp || is_close(*cpp, *ours));
-    if has_nul && is_higher {
+    if keys.any(has_nul)
+        && scores.iter().any(is_higher)
+        && scores.iter().all(is_allowed)
+        && has_allowed_parts
+    {
         ScoreMatch::HigherWithNul
     } else {
         ScoreMatch::Different
@@ -348,6 +367,10 @@ struct Whole<'a> {
     kind: Kind,
     /// It was divided, or it can have been.
     is_long: bool,
+    /// Another part can follow.
+    is_open: bool,
+    /// It has several records.
+    is_joined: bool,
     scans: Vec<ScanView<'a>>,
 }
 
@@ -361,6 +384,8 @@ impl<'a> From<&'a Record> for Whole<'a> {
             value: Cow::Borrowed(&record.value),
             kind: record.kind,
             is_long: record.value.len() >= MIN_PART_BYTES,
+            is_open: record.value.len() >= MIN_PART_BYTES,
+            is_joined: false,
             scans: record.scans.iter().map(ScanView::from).collect(),
         }
     }
@@ -380,6 +405,8 @@ impl<'a> From<&'a RecordedValue> for Whole<'a> {
                 Some(SkipReason::OwnCookie | SkipReason::AnalyticsCookie) => Kind::CookieSkipped,
             },
             is_long: value.value.len() >= MIN_PART_BYTES,
+            is_open: matches!(value.window, Window::First | Window::Middle),
+            is_joined: false,
             scans: value.scans.iter().map(ScanView::from).collect(),
         }
     }
@@ -404,10 +431,18 @@ impl Whole<'_> {
             .collect()
     }
 
+    fn has_scan_of(&self, of: ScanOf) -> bool {
+        self.scans.iter().any(|scan| scan.of == of)
+    }
+
     fn has_same_scans(&self, other: &Self) -> bool {
         // The two sides record a fixed finding in different ways.
         if self.kind != other.kind || self.kind != Kind::Scanned {
             return self.kind == other.kind;
+        }
+        let mut kinds = [ScanOf::Name, ScanOf::Value].into_iter();
+        if !kinds.all(|of| self.has_scan_of(of) == other.has_scan_of(of)) {
+            return false;
         }
         let is_long = self.is_long || other.is_long;
         let (cpp, ours) = (self.scans(is_long), other.scans(is_long));
@@ -432,28 +467,67 @@ impl Whole<'_> {
     }
 }
 
-/// Joins the parts of long values.
-///
-/// C++ records a value from 16,384 bytes on in consecutive parts with the same location and name,
-/// and the borders depend on how the data arrived. Nothing marks the end of a value, so a short
-/// value with the same name directly after a long one is joined too, on both sides alike.
-fn join<'a>(values: impl Iterator<Item = Whole<'a>>) -> Vec<Whole<'a>> {
+/// Joins the parts of long values. `continues` gets the index of the last value, the value so far
+/// and the next record of the same field.
+fn join<'a>(
+    values: impl Iterator<Item = Whole<'a>>,
+    continues: impl Fn(usize, &Whole<'a>, &Whole<'a>) -> bool,
+) -> Vec<Whole<'a>> {
     let mut joined = Vec::<Whole<'a>>::new();
     for value in values {
+        let at = joined.len().saturating_sub(1);
         match joined.last_mut() {
             Some(last)
-                if last.is_long
+                if last.is_open
                     && last.kind == Kind::Scanned
                     && value.kind == Kind::Scanned
-                    && last.is_same_field(&value) =>
+                    && last.is_same_field(&value)
+                    && continues(at, last, &value) =>
             {
                 last.value.to_mut().extend_from_slice(&value.value);
                 last.scans.extend(value.scans);
+                last.is_open = value.is_open;
+                last.is_joined = true;
             }
             _ => joined.push(value),
         }
     }
     joined
+}
+
+/// Joins the values of both sides.
+///
+/// Rust marks the last part of a value. C++ records a value from 16,384 bytes on in consecutive
+/// parts with the same location and name. The borders depend on how the data arrived, and nothing
+/// marks the end. So the parts are joined up to the length of the value of Rust at the same place.
+/// The last part of C++ can be empty: a value of 16,384 bytes can have a part with all bytes and
+/// one with none. It is a value of its own if Rust has an empty one there.
+///
+/// Two values of C++ still count as one if Rust has one value with the bytes of both.
+/// [`has_joined_parts`] tells these requests.
+fn join_both<'a>(
+    cpp: impl Iterator<Item = Whole<'a>>,
+    ours: impl Iterator<Item = Whole<'a>>,
+) -> [Vec<Whole<'a>>; 2] {
+    let ours = join(ours, |_, _, _| true);
+    let cpp = join(cpp, |at, last, value| {
+        let mut ours = ours.iter().skip(at);
+        let Some(whole) = ours.next() else {
+            return false;
+        };
+        if value.value.is_empty() {
+            !ours.next().is_some_and(|next| next.is_same_value(value))
+        } else {
+            last.value.len() < whole.value.len()
+        }
+    });
+    [cpp, ours]
+}
+
+/// Whether records of C++ were joined to one value. Nothing in the answer says that they are one.
+pub fn has_joined_parts(cpp: &OracleRequest, ours: &Recorded) -> bool {
+    let [cpp, _] = Sides::new(cpp, ours).values;
+    cpp.iter().any(|value| value.is_joined)
 }
 
 /// How the numbers of one verdict compare.
@@ -471,14 +545,13 @@ fn match_numbers(cpp: Option<Numbers>, ours: Option<Numbers>) -> NumberMatch {
         (Some(cpp), Some(ours)) => (cpp, ours),
         _ => return NumberMatch::Different,
     };
-    let near = are_near_a_threshold(cpp, ours);
     let same = is_close(cpp.reputation, ours.reputation) && is_close(cpp.fp_factor, ours.fp_factor);
-    if !same || !(near || is_close(cpp.final_score, ours.final_score)) {
+    if !same {
         NumberMatch::Different
-    } else if cpp.threat == ours.threat {
-        NumberMatch::Same
-    } else if near {
+    } else if cpp.threat != ours.threat && are_near_a_threshold(cpp, ours) {
         NumberMatch::Near
+    } else if cpp.threat == ours.threat && is_close(cpp.final_score, ours.final_score) {
+        NumberMatch::Same
     } else {
         NumberMatch::Different
     }
@@ -518,10 +591,10 @@ impl<'a> Sides<'a> {
         Self {
             cpp,
             ours,
-            values: [
-                join(cpp.values.iter().map(Whole::from).filter(is_compared)),
-                join(ours.values.iter().map(Whole::from).filter(is_compared)),
-            ],
+            values: join_both(
+                cpp.values.iter().map(Whole::from).filter(is_compared),
+                ours.values.iter().map(Whole::from).filter(is_compared),
+            ),
             numbers,
             head_only,
         }
@@ -575,26 +648,21 @@ impl<'a> Sides<'a> {
         };
         let numbers = self.numbers.iter().take(compared);
         let matches: Vec<_> = numbers
-            .clone()
             .map(|(cpp, ours)| match_numbers(*cpp, *ours))
             .collect();
         let is_different = |found: &NumberMatch| *found == NumberMatch::Different;
         check(Level::Stage2, &|| matches.iter().position(is_different))?;
-        if up_to >= Level::Stage2 && matches.contains(&NumberMatch::Near) {
+        // With `head_only`, something was left out at every level.
+        if self.head_only || (up_to >= Level::Stage2 && matches.contains(&NumberMatch::Near)) {
             return Ok(true);
         }
 
         let cpp = self.cpp.verdict.as_array();
         let ours = self.ours.verdicts.as_array();
-        let other_verdict = || cpp.iter().zip(&ours).position(|(cpp, ours)| cpp != ours);
-        let mut both = numbers.filter_map(|(cpp, ours)| cpp.zip(*ours));
-        if up_to == Level::Verdict
-            && other_verdict().is_some()
-            && both.any(|(cpp, ours)| are_near_a_threshold(cpp, ours))
-        {
-            return Ok(true);
-        }
-        check(Level::Verdict, &other_verdict)?;
+        // The threats are equal here, so rounding decided nothing.
+        check(Level::Verdict, &|| {
+            cpp.iter().zip(&ours).position(|(cpp, ours)| cpp != ours)
+        })?;
         Ok(false)
     }
 }
@@ -749,6 +817,7 @@ impl Trace for Recorder {
             location: leaf.location,
             name: leaf.name.to_vec(),
             value: leaf.value.to_vec(),
+            window: leaf.window,
             rescan,
             skipped: None,
             scans: Vec::new(),
@@ -913,6 +982,7 @@ fn replay(
     setup: &Setup<'_>,
 ) -> Result<Vec<Replayed>, LimitKind> {
     let policy = setup.policy.map(|policy| policy.for_case(case));
+    let keys = Keys::new(case);
     let is_wbxml = OnceCell::new();
     let mut scratch = Scratch::default();
     let mut replayed = Vec::new();
@@ -957,7 +1027,7 @@ fn replay(
         }
         let scored = if input.scored.is_some() {
             let name: &[u8] = &record.name;
-            let filter_key = key_of(case, location, name);
+            let filter_key = keys.of(location, name);
             let rule = match &policy {
                 Some(policy) => policy.rule(location, name, &findings),
                 None => FieldRule::default(),
@@ -1021,22 +1091,34 @@ pub fn compare_request(
     allowed: &Allowed,
     model: &Model,
 ) -> RequestResult {
-    compare_request_with(case, cpp, allowed, &Setup::new(model), Level::Verdict).0
+    compare_request_with(case, cpp, allowed, &Setup::new(model), Level::Verdict).result
 }
 
-/// Like [`compare_request`], with everything that can be chosen. Also returns the verdicts of the
-/// engine.
+/// What [`compare_request_with`] returns.
+#[derive(Clone, Debug)]
+pub struct Compared {
+    pub result: RequestResult,
+    /// The verdicts of the engine.
+    pub verdicts: Verdicts,
+    /// See [`has_joined_parts`].
+    pub has_joined_parts: bool,
+}
+
+/// Like [`compare_request`], with everything that can be chosen.
 pub fn compare_request_with(
     case: &RequestCase,
     cpp: &OracleRequest,
     allowed: &Allowed,
     setup: &Setup<'_>,
     up_to: Level,
-) -> (RequestResult, Verdicts) {
+) -> Compared {
     let recorded = record(case, cpp, setup);
     let replay = || replay(case, cpp, setup);
-    let result = compare_recorded(case, cpp, &recorded, up_to, allowed, &replay);
-    (result, recorded.verdicts)
+    Compared {
+        result: compare_recorded(case, cpp, &recorded, up_to, allowed, &replay),
+        verdicts: recorded.verdicts,
+        has_joined_parts: has_joined_parts(cpp, &recorded),
+    }
 }
 
 /// Gives the inputs that C++ recorded to one step alone: `Level::Scans` or `Level::Scores`.
@@ -1098,6 +1180,8 @@ pub struct Summary {
     /// By the name of the limit.
     pub over_a_limit: BTreeMap<String, u64>,
     pub unusable: u64,
+    /// Requests in which records of C++ were joined to one value. They have a result as well.
+    pub joined_parts: u64,
     /// C++ blocks, and Rust hit a limit.
     pub old_blocks_over_a_limit: PerConfidence,
     /// Rust blocks and C++ does not, for each class.
@@ -1158,6 +1242,11 @@ impl Summary {
         }
     }
 
+    /// Counts a request for which [`has_joined_parts`] holds.
+    pub fn add_joined_parts(&mut self) {
+        increase(&mut self.joined_parts);
+    }
+
     /// Every request was compared, and at most 1 in 10,000 has no usable answer.
     pub fn is_complete(&self) -> bool {
         self.stopped.is_none() && self.unusable.saturating_mul(10_000) <= self.requests
@@ -1196,6 +1285,7 @@ impl fmt::Display for Summary {
             writeln!(f, "over the limit {kind}: {count}")?;
         }
         writeln!(f, "unusable: {}", self.unusable)?;
+        writeln!(f, "with joined parts of C++: {}", self.joined_parts)?;
         for (level, count) in &self.differs {
             writeln!(f, "first difference in {level:?}: {count}")?;
         }

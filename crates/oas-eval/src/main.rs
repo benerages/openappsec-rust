@@ -458,8 +458,12 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
         let (result, verdicts) = match step {
             Some(step) => (replay_request(case, cpp, &setup, step), None),
             None => {
-                let (result, verdicts) = compare_request_with(case, cpp, &allowed, &setup, stage);
-                (result, (stage == Level::Verdict).then_some(verdicts))
+                let compared = compare_request_with(case, cpp, &allowed, &setup, stage);
+                if compared.has_joined_parts {
+                    summary.add_joined_parts();
+                }
+                let verdicts = (stage == Level::Verdict).then_some(compared.verdicts);
+                (compared.result, verdicts)
             }
         };
         let class = names.get(&case.id).map_or("", String::as_str);

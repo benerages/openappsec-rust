@@ -306,7 +306,7 @@ The first level that differs is reported, and later ones are not compared, becau
 | `Equal` | all levels are equal |
 | `Explained` | listed differences explain everything, see below |
 | `Differs` | the first level that differs, and the place |
-| `NearThreshold` | a final score is so close to 1, 3 or 6 that rounding decides |
+| `NearThreshold` | rounding decides about the threat: it differs, and the final scores of both sides are within 1e-9 of the same limit 1, 3 or 6 |
 | `OverALimit` | Rust hit a limit |
 | `Unusable` | the answer has an error, or a pattern ended with an error. This is never equal |
 

@@ -10,12 +10,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{oas_eval, scratch};
 use oas_decode::LimitKind;
-use oas_decode::Location;
+use oas_decode::{Location, Window};
 use oas_engine::{Cause, FieldScore, Finding, Findings, ScanOf, Standing, Threat, Verdict};
 use oas_eval::compare_requests::{
     Explain, Level, Numbers, PerConfidence, Recorded, RecordedScan, RecordedValue, Replayed,
     RequestDifference, RequestResult, Summary, apply_user_limits, compare_all, compare_recorded,
-    compare_replayed, open_consents, verdicts,
+    compare_replayed, has_joined_parts, open_consents, verdicts,
 };
 use oas_eval::oracle::{OracleRequest, Verdicts};
 use oas_eval::requests::RequestCase;
@@ -125,6 +125,7 @@ fn recorded_value(name: &str, value: &str, scan: RecordedScan) -> RecordedValue 
         location: Location::UrlParam,
         name: name.into(),
         value: value.into(),
+        window: Window::Only,
         rescan: false,
         skipped: None,
         scans: vec![scan],
@@ -345,13 +346,16 @@ fn scores_within_1e_9_are_equal() {
         (1.0 - 0.9e-9, RequestResult::Equal),
         (1.0 + 1.2e-9, differs(Level::Scores, 1)),
         (f64::NAN, differs(Level::Scores, 1)),
+        (f64::INFINITY, differs(Level::Scores, 1)),
     ] {
         let mut ours = ours(Threat::Medium, 4.0);
         ours.values[1].scans[0].scored.as_mut().unwrap().score *= factor;
         assert_eq!(compare(&cpp, &ours), expected, "{factor}");
     }
-    let ours = ours(Threat::Medium, 4.0 * (1.0 + 1.2e-9));
-    assert_eq!(compare(&cpp, &ours), differs(Level::Stage2, 0));
+    let mut other = ours(Threat::Medium, 4.0 * (1.0 + 1.2e-9));
+    assert_eq!(compare(&cpp, &other), differs(Level::Stage2, 0));
+    other.head = ours(Threat::Medium, f64::INFINITY).head;
+    assert_eq!(compare(&cpp, &other), differs(Level::Stage2, 0));
 }
 
 #[test]
@@ -380,6 +384,20 @@ fn a_final_score_next_to_3_is_near_a_threshold() {
 }
 
 #[test]
+fn rounding_decides_nothing_if_the_threats_are_equal() {
+    // The final scores are 1.8e-9 apart, each next to 3.
+    let cpp = answer(2, 3.0 * (1.0 - 0.9e-9));
+    let other = ours(Threat::Low, 3.0 * (1.0 + 0.9e-9));
+    assert_eq!(compare(&cpp, &other), differs(Level::Stage2, 0));
+
+    let cpp = answer(2, 1.0);
+    let mut other = ours(Threat::Low, 1.0);
+    assert_eq!(compare(&cpp, &other), RequestResult::Equal);
+    other.verdicts = PASS;
+    assert_eq!(compare(&cpp, &other), differs(Level::Verdict, 2));
+}
+
+#[test]
 fn a_request_that_ended_after_the_head_on_one_side_can_be_near_a_threshold() {
     let mut cpp = answer(4, 6.0);
     cpp["stage2"]["end"] = Value::Null;
@@ -390,7 +408,19 @@ fn a_request_that_ended_after_the_head_on_one_side_can_be_near_a_threshold() {
         location: Location::Body,
         ..recorded_value("b", "1", recorded_scan(None, None))
     });
-    assert_eq!(compare(&cpp, &ours), RequestResult::NearThreshold);
+    // What only one side did after the headers is not compared, so no level is equal.
+    for level in [
+        Level::Values,
+        Level::Scans,
+        Level::Scores,
+        Level::Best,
+        Level::Stage2,
+        Level::Verdict,
+    ] {
+        let case = request_case();
+        let result = compare_recorded(&case, &oracle(&cpp), &ours, level, &NOTHING, &same);
+        assert_eq!(result, RequestResult::NearThreshold, "{level:?}");
+    }
     // The head still has to be equal.
     ours.values[0].value = b"2".to_vec();
     assert_eq!(compare(&cpp, &ours), differs(Level::Values, 0));
@@ -516,6 +546,41 @@ fn only_a_key_with_a_nul_byte_may_have_a_higher_score() {
 }
 
 #[test]
+fn a_part_of_a_score_can_only_be_higher_with_a_higher_score_and_a_nul_byte() {
+    // The parts belong to the keys `\0` and `a`, and to the pair of them.
+    let with = |score: f64, parts: [f64; 3]| {
+        let mut cpp = answer(3, 4.0);
+        let scored = &mut cpp["values"][1]["scans"][0]["scored"];
+        scored["after_filter"] = json!([b64("\0"), b64("a")]);
+        scored["pairs"] = json!([b64("\0 a")]);
+        scored["parts"] = json!([5.0, 5.0, 1.0]);
+        let replay = move || {
+            let mut scans = same()?;
+            let scored = scans[1].scored.as_mut().unwrap();
+            scored.scored = words(&["\0", "a"]);
+            scored.pairs = words(&["\0 a"]);
+            scored.parts = parts.to_vec();
+            scored.score = score;
+            Ok(scans)
+        };
+        let mut ours = ours(Threat::Medium, 4.0);
+        ours.values[1].scans[0].scored = replay().unwrap()[1].scored.clone();
+        compare_with(&cpp, &ours, &Listed(&["score-key-nul"]), &replay)
+    };
+    let yes = explained(&["score-key-nul"]);
+    let not = differs(Level::Scores, 1);
+    assert_eq!(with(6.0, [9.0, 5.0, 1.0]), yes);
+    assert_eq!(with(6.0, [9.0, 5.0, 2.0]), yes);
+    // No score is higher.
+    assert_eq!(with(5.0, [9.0, 5.0, 1.0]), not);
+    // A part is lower.
+    assert_eq!(with(5.0, [0.1, 5.0, 1.0]), not);
+    assert_eq!(with(6.0, [0.1, 5.0, 1.0]), not);
+    // The key of the part has no NUL byte.
+    assert_eq!(with(6.0, [5.0, 9.0, 1.0]), not);
+}
+
+#[test]
 fn parts_of_a_long_value_are_joined() {
     let long = "a".repeat(70_000);
     let with_values = |parts: &[(&str, usize, usize)]| {
@@ -535,6 +600,8 @@ fn parts_of_a_long_value_are_joined() {
                 recorded_value(name, &long[*from..*to], recorded_scan(None, None))
             })
             .collect();
+        ours.values[0].window = Window::First;
+        ours.values[1].window = Window::Last;
         ours
     };
     let whole = of(&[("q", 0, 65_536), ("q", 65_536, 70_000)]);
@@ -557,6 +624,89 @@ fn parts_of_a_long_value_are_joined() {
         let expected = differs(Level::Values, at);
         assert_eq!(compare(&with_values(parts), &whole), expected);
     }
+}
+
+/// Values with the name `q` on both sides that nothing was found in. All of Rust are whole.
+fn quiet_values(cpp: &[&str], rust: &[&str]) -> (Value, Recorded) {
+    let mut answer = answer(0, 0.0);
+    let values = cpp.iter().map(|text| value("q", text, quiet(text)));
+    answer["values"] = values.collect();
+    let mut recorded = ours(Threat::None, 0.0);
+    let values = rust.iter();
+    let values = values.map(|text| recorded_value("q", text, recorded_scan(None, None)));
+    recorded.values = values.collect();
+    (answer, recorded)
+}
+
+#[test]
+fn a_value_after_a_long_one_is_not_lost() {
+    let long = "a".repeat(20_000);
+    let longer = "a".repeat(20_001);
+    let compare = |cpp: &[&str], rust: &[&str]| {
+        let (cpp, rust) = quiet_values(cpp, rust);
+        compare(&cpp, &rust)
+    };
+    for text in ["", "a"] {
+        assert_eq!(
+            compare(&[&long, text], &[&long, text]),
+            RequestResult::Equal
+        );
+        assert_eq!(
+            compare(&[&long, text], &[&long, text, text]),
+            differs(Level::Values, 2)
+        );
+        assert_eq!(compare(&[&long], &[&long, text]), differs(Level::Values, 1));
+    }
+    assert_eq!(compare(&[&long, "a"], &[&long]), differs(Level::Values, 1));
+    assert_eq!(
+        compare(&[&longer], &[&long, "a"]),
+        differs(Level::Values, 0)
+    );
+    // A short part is the last one.
+    assert_eq!(
+        compare(&[&long, "a", "a"], &[&longer]),
+        differs(Level::Values, 1)
+    );
+}
+
+#[test]
+fn a_long_value_of_cpp_can_end_with_an_empty_part() {
+    // As in the golden request 3082, where the value has 16,384 bytes.
+    let long = "a".repeat(16_384);
+    let (cpp, rust) = quiet_values(&[&long, "", "b"], &[&long, "b"]);
+    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
+    // Nothing in the answer says that this is one value, so these requests are counted.
+    assert!(has_joined_parts(&oracle(&cpp), &rust));
+    let (cpp, rust) = quiet_values(&[&long, ""], &[&long, ""]);
+    assert!(!has_joined_parts(&oracle(&cpp), &rust));
+    let mut summary = Summary::default();
+    summary.add_joined_parts();
+    assert!(summary.to_string().contains("joined parts of C++: 1"));
+
+    let (cpp, rust) = quiet_values(&[&long, "", ""], &[&long]);
+    assert_eq!(compare(&cpp, &rust), differs(Level::Values, 1));
+}
+
+#[test]
+fn a_long_value_needs_the_same_kinds_of_scans() {
+    let long = "a".repeat(20_000);
+    let (mut cpp, mut rust) = quiet_values(&[&long], &[&long]);
+    let scan = rust.values[0].scans.clone();
+    rust.values[0].scans.clear();
+    assert_eq!(compare(&cpp, &rust), differs(Level::Scans, 0));
+    rust.values[0].scans = scan;
+    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
+    // The scan of the name is missing.
+    let mut name = quiet("q");
+    name["of"] = json!("name");
+    cpp["values"][0]["scans"] = json!([name, quiet(&long)]);
+    assert_eq!(compare(&cpp, &rust), differs(Level::Scans, 0));
+    // The number of scans follows from the borders of the parts.
+    let mut name = recorded_scan(None, None);
+    name.of = ScanOf::Name;
+    rust.values[0].scans.insert(0, name.clone());
+    rust.values[0].scans.insert(0, name);
+    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
 }
 
 #[test]
