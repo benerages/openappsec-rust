@@ -53,7 +53,7 @@ A keyword is removed in step 3 if one of these holds:
 
 4. Sort by bytes. This is `scored`.
 
-The order in `J` does not matter, because no `k` has a space. This search counts as work, the length of `J` for each keyword. If the limit is hit, there is no `scored`; the value then has the highest score that one of its keywords has alone.
+The order in `J` does not matter, because no `k` has a space. This search counts as work, the length of `J` for each keyword, before the search begins. `score_unfiltered` needs a list of its own, which counts too. If steps 3 and 4 remove nothing that would stay otherwise, both scores come from one list, and it counts once. If the limit is hit, `score_field` ends with an error and there is no `scored`; its caller then gives the value the highest score that one of its keywords has alone.
 
 ## The model
 
@@ -68,14 +68,31 @@ The object `waap_scores` of the model has one of two forms:
 |---|---|
 | missing or 0 | one pool, becomes `base_scores`; keys go through `unquote` with `+` as a space |
 | 1 | map `scorePools`: name to pool; keys are not decoded |
-| other | nothing is loaded |
+| other | an error, see below |
+
+In JSON, a map is a list of objects with `key` and `value`. Of two entries with the same key, the first counts:
+
+```json
+{"keyword_data":[{"key":"select","value":{"false_positives":0,"true_positives":1,"score":1.5,"type":1}}],
+ "keyword_stats":{"false_positives":0,"true_positives":1}}
+```
+
+```json
+{"version":1,"scorePools":[{"key":"base_scores","value":{"keyword_data":[],"keyword_stats":{"false_positives":0,"true_positives":1}}}]}
+```
+
+`type` is the number of the kind, and `special_links` is a list of texts. Version 1 needs the pool `base_scores`, because it stands in for every pool that is missing.
+
+An entry that is missing, or has another form or another `version`, is an error at loading. There is never a part of a model.
 
 | Object | Required | Optional |
 |---|---|---|
 | Keyword | `false_positives`, `true_positives`, `score`, `type` | `coef` and `new_score` together, else both 0; `special_links` |
 | Statistics | `false_positives`, `true_positives` | `intercept` and `log_nnz_coef`; if both exist, the pool is linear |
 
-The kinds are 0 unknown, 1 keyword, 2 combination and 3 special combination. The score of an entry is `new_score` if the pool is linear, else `score`. Numbers that are not finite or are negative scores are an error at loading.
+A pool with an empty `keyword_data` is never linear, whatever its statistics say.
+
+The kinds are 0 unknown, 1 keyword, 2 combination and 3 special combination. The score of an entry is `new_score` if the pool is linear, else `score`. A number that is not finite, a score below 0, and any other value in the place of a number are the error `LoadError::Number`. A `type` that is none of the four numbers is another form.
 
 | Lookup | No such pool | No such keyword in the pool |
 |---|---|---|
@@ -95,7 +112,7 @@ The model of the tag is version 0. It has 3714 entries, 720 keywords and 2994 co
 
 29 keys of the model have a NUL byte. Entry `score-key-nul`:
 
-- The whole key counts, with everything after the NUL.
+- The whole key counts, with everything after the NUL. The NUL is one of the file, so `%00` in version 0 does not end a key.
 - If no entry has the key that is left without the NUL and what follows, that key gets an entry too, with the content of the first entry of the file that gives it. In this model, this is only the empty key, with the score 10 of the key `"\x00"`.
 
 `"\x00"` is a keyword of one NUL byte.
