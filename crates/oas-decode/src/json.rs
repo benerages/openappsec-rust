@@ -17,7 +17,8 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 ///
 /// Nothing is decoded after the first byte that does not fit. After a limit was hit, `finish`
 /// still reports the beginning of the string value where the input was cut, as far as the budget
-/// allows. An escape or a surrogate pair that is cut in the middle is left out of it. If the input is malformed and a limit was hit, the outcome names the limit.
+/// allows. An escape or a surrogate pair that is cut in the middle is left out of it. If the input
+/// is malformed and a limit was hit, the outcome names the limit.
 #[derive(Debug)]
 pub struct Json {
     path: Vec<u8>,
@@ -163,6 +164,12 @@ impl Json {
         let result = self.decode(data, budget, sink).and(accepted);
         self.hit = result.err();
         result
+    }
+
+    /// The offset of the first byte that does not fit, if decoding stopped there. Unlike the
+    /// outcome, this also tells it if a limit was hit later.
+    pub fn stopped_at(&self) -> Option<u64> {
+        self.malformed
     }
 
     /// Reports a number that ends with the input and says how decoding ended.

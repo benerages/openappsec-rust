@@ -446,6 +446,34 @@ fn an_empty_field_after_the_last_separator_is_equal() {
     assert_eq!(run.code, Some(3), "{}", run.stdout);
 }
 
+#[test]
+fn a_control_byte_explains_only_what_cpp_misses_after_it() {
+    for (name, input, fields, code) in [
+        // Line breaks between the tokens stop nobody.
+        (
+            "control_pretty",
+            "{\n  \"a\": 1,\n  \"b\": 2\n}",
+            &[(&b"a"[..], &b"1"[..])][..],
+            3,
+        ),
+        ("control_comment", "[1,/* \"\n\" */2]", &[(b"", b"1")], 3),
+        // C++ stopped before the byte, so something else is wrong.
+        ("control_early", "[1,2,\"x\ny\"]", &[(b"", b"1")], 3),
+        (
+            "control_there",
+            "[1,\n2,\"x\ny\",3]",
+            &[(b"", b"1"), (b"", b"2")],
+            0,
+        ),
+        ("control_name", "{\"a\":1,\"b\nc\":2}", &[(b"a", b"1")], 0),
+    ] {
+        let cases = case(1, "json", &[input.as_bytes()]);
+        let answers = oracle(1, fields, true);
+        let run = compare(name, &cases, &answers, &listed("json-control-byte"));
+        assert_eq!(run.code, Some(code), "{name}: {}", run.stdout);
+    }
+}
+
 /// Compares JSON with 41 levels after the given fields with an answer.
 fn over_the_depth(name: &str, found: &str, fields: Pairs) -> Compared {
     let input = format!("[{found}{}7", "[".repeat(40));
@@ -542,6 +570,30 @@ fn a_field_that_a_limit_cuts_must_begin_like_the_whole_one() {
     let cases = case(1, "urlencoded", &[input.as_bytes()]);
     let answer = oracle(1, &[(b"a", b"1"), (name, b"2")], false);
     assert_eq!(compare("cut_name", &cases, &answer, "").code, Some(0));
+}
+
+#[test]
+fn a_limit_does_not_excuse_fields_after_a_byte_that_does_not_fit() {
+    let spaces = " ".repeat(1024 * 1024);
+    let one: Pairs = &[(b"a", b"1")];
+    let both: Pairs = &[(b"a", b"1"), (b"b", b"2")];
+    for (name, input, fields, code) in [
+        ("malformed_more", r#"{"a":1,?"b":2}"#, both, 3),
+        ("malformed_same", r#"{"a":1,?"b":2}"#, one, 0),
+        ("malformed_second", r#"{"a":1} {"b":2} ? {"c":3}"#, both, 0),
+        ("malformed_third", r#"{"a":1} ? {"b":2}"#, both, 3),
+    ] {
+        let cases = case(1, "json", &[input.as_bytes(), spaces.as_bytes()]);
+        let run = compare(name, &cases, &oracle(1, fields, true), "");
+        assert_eq!(run.code, Some(code), "{name}: {}", run.stdout);
+        let counted = format!("over a limit: {}\n", u8::from(code == 0));
+        assert!(run.stdout.contains(&counted), "{name}: {}", run.stdout);
+    }
+    // The decoder reads on after the first value, so only the limit hides the second one.
+    let input = format!(r#"{{"a":1}} {spaces}{{"b":2}}"#);
+    let cases = case(1, "json", &[input.as_bytes()]);
+    let run = compare("malformed_not", &cases, &oracle(1, both, false), "");
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
 }
 
 #[test]

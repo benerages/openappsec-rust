@@ -88,7 +88,6 @@ fn explain(case: &Case, answer: &Answer, allowed: &Allowed) -> BTreeSet<&'static
     }
     let explained = match rewritten.matches {
         Match::Equal => fields == expected,
-        Match::Beginning => expected.starts_with(&fields),
         Match::LastIsCut => is_cut(&fields, &expected),
     };
     if explained { used } else { BTreeSet::new() }
@@ -297,12 +296,18 @@ struct Decoded {
     /// How many of them were reported before the end of the input.
     before_end: usize,
     outcome: Outcome,
+    /// The decoder stopped at a byte that does not fit, before any limit.
+    is_malformed: bool,
 }
 
 impl Decoded {
     /// Whether C++ found the same fields up to the limit that was hit. If the limit cut a field,
-    /// the decoder reports the beginning of it at the end.
+    /// the decoder reports the beginning of it at the end. If the decoder stopped before the
+    /// limit, the limit is no reason for a missing field.
     fn is_beginning_of(&self, all: &[Field]) -> bool {
+        if self.is_malformed {
+            return self.fields == all;
+        }
         let Some(expected) = all.get(..self.fields.len()) else {
             return false;
         };
@@ -315,27 +320,32 @@ fn decode_chunks(parser: Parser, chunks: &[&[u8]]) -> Decoded {
     let mut budget = Budget::new(Limits::default());
     let mut sink = Collect::default();
     // `finish` names the limit again if `push` hits one.
-    let (before_end, outcome) = match parser {
+    let (before_end, is_malformed, outcome) = match parser {
         Parser::Json => {
             // C++ reports the path without its root.
             let mut decoder = Json::new(b"");
             for chunk in chunks {
                 let _ = decoder.push(chunk, &mut budget, &mut sink);
             }
-            (sink.0.len(), decoder.finish(&mut budget, &mut sink))
+            let is_malformed = decoder.stopped_at().is_some();
+            let before_end = sink.0.len();
+            let outcome = decoder.finish(&mut budget, &mut sink);
+            (before_end, is_malformed, outcome)
         }
         Parser::Urlencoded => {
             let mut decoder = UrlEncoded::new(b'&');
             for chunk in chunks {
                 let _ = decoder.push(chunk, &mut budget, &mut sink);
             }
-            (sink.0.len(), decoder.finish(&mut budget, &mut sink))
+            let before_end = sink.0.len();
+            (before_end, false, decoder.finish(&mut budget, &mut sink))
         }
     };
     Decoded {
         fields: sink.0,
         before_end,
         outcome,
+        is_malformed,
     }
 }
 

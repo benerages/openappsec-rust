@@ -213,6 +213,42 @@ fn input_up_to_the_work_limit_is_decoded() {
 }
 
 #[test]
+fn an_escape_that_a_limit_cuts_is_left_out() {
+    let cut = |input: &[u8], length: u64| {
+        let body = Limits {
+            body_bytes: length,
+            ..Limits::default()
+        };
+        let work = Limits {
+            work_bytes: length,
+            ..Limits::default()
+        };
+        let (fields, outcome) = run_with(b'&', body, input);
+        assert_eq!(outcome, Outcome::Incomplete(LimitKind::Body));
+        assert_eq!(
+            run_with(b'&', work, input),
+            (fields.clone(), Outcome::Incomplete(LimitKind::Work))
+        );
+        fields
+    };
+    assert_eq!(cut(b"a=x%41", 4), kv(&[("a", "x")]));
+    assert_eq!(cut(b"a=x%41", 5), kv(&[("a", "x")]));
+    assert_eq!(cut(b"a=x%41b", 6), kv(&[("a", "xA")]));
+    assert_eq!(cut(b"a%41=1", 2), kv(&[("a", "")]));
+    assert_eq!(cut(b"a%41=1", 3), kv(&[("a", "")]));
+    // What is certain stays: these signs begin no escape, whatever follows.
+    assert_eq!(cut(b"a=%%41", 4), kv(&[("a", "%")]));
+    assert_eq!(cut(b"a=%zz", 4), kv(&[("a", "%z")]));
+}
+
+#[test]
+fn an_escape_that_the_end_of_the_input_cuts_stays() {
+    for (input, value) in [(&b"a=%"[..], "%"), (b"a=%4", "%4")] {
+        assert_eq!(run(input), (kv(&[("a", value)]), Outcome::Complete));
+    }
+}
+
+#[test]
 fn the_limit_that_cuts_first_is_named() {
     let limits = Limits {
         body_bytes: 5,

@@ -99,6 +99,18 @@ fn every_split_hits_a_limit_at_the_same_place() {
     for (input, limits, found, kind) in [
         (&b"a=1&b=%323&c=4&d=5"[..], body, &cut, LimitKind::Body),
         (b"a=1&b=%323&c=4&d=5", work, &cut, LimitKind::Work),
+        (
+            b"a=1&bc=%323",
+            body,
+            &kv(&[("a", "1"), ("bc", "")]),
+            LimitKind::Body,
+        ),
+        (
+            b"a=1&b=%%323",
+            work,
+            &kv(&[("a", "1"), ("b", "%")]),
+            LimitKind::Work,
+        ),
         (b"a=1&b=%323&c=4&d=5", fields, &first, LimitKind::Fields),
         (b"a=1&b=%323&c=4&d=5", output, &first, LimitKind::Output),
         (b"a=1&b=%323&", fields, &first, LimitKind::Fields),

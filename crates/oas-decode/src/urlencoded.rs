@@ -11,7 +11,8 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 ///   no input is malformed.
 ///
 /// After a limit was hit, `finish` still reports the beginning of the field where the input was
-/// cut, as far as the budget allows.
+/// cut, as far as the budget allows. An escape that is cut in the middle is left out of it. At the
+/// normal end of the input, such an escape stays as it is.
 #[derive(Debug)]
 pub struct UrlEncoded {
     separator: u8,
@@ -50,6 +51,9 @@ impl UrlEncoded {
 
     /// Reports the last field and says how decoding ended.
     pub fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
+        if self.hit.is_some() {
+            self.open.truncate(without_cut_escape(&self.open).len());
+        }
         let last = report_encoded(&mut self.open, budget, sink);
         match self.hit.or(last.err()) {
             Some(kind) => Outcome::Incomplete(kind),
@@ -113,6 +117,15 @@ fn split_once(data: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 
 fn is_encoded(byte: &u8) -> bool {
     matches!(byte, b'%' | b'+')
+}
+
+/// Removes a `%` or `%X` at the end, which can be the beginning of an escape.
+fn without_cut_escape(data: &[u8]) -> &[u8] {
+    match data {
+        [whole @ .., b'%'] => whole,
+        [whole @ .., b'%', digit] if digit.is_ascii_hexdigit() => whole,
+        _ => data,
+    }
 }
 
 /// Decodes in place and returns the decoded part, which is never longer.

@@ -4,7 +4,7 @@
 
 An entry has the id that `oas-eval` prints, a reason and an example of what the decoder reports. `oas-eval` accepts a difference only if the listed entries account for every field of the input.
 
-An input over a limit of the decoder is no listed difference and not an equal input either. `oas-eval` counts it on its own as `over a limit`, and accepts it only if C++ reports the same fields in the same order up to the limit. If the limit cuts a field, the decoder reports its beginning, and the field of C++ must begin like that.
+An input over a limit of the decoder is no listed difference and not an equal input either. `oas-eval` counts it on its own as `over a limit`, and accepts it only if C++ reports the same fields in the same order up to the limit. If the limit cuts a field, the decoder reports its beginning, and the field of C++ must begin like that. If the input was malformed before the limit, C++ must report exactly the same fields.
 
 ## url-raw-byte
 

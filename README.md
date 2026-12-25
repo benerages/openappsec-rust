@@ -85,7 +85,7 @@ oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
 
 It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
 
-[docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
+[docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
 
 ## Fuzz the decoders
 
@@ -111,7 +111,7 @@ This prints the CPU time for one input, without the time of what receives the fi
 | JSON, 9 KB | 18.5 µs | 12.2 µs |
 | JSON, 36 KB | 71 µs | 48 µs |
 
-The C++ parsers were built with `-O2` on Alpine and called in a loop, with a receiver that only counts. Their trace messages were compiled out. `parser_oracle` cannot give these numbers, because reading and writing its lines takes most of its time.
+The C++ parsers were built with `-O2` on Alpine and called in a loop, with a receiver that only counts. Their trace messages were compiled out. `parser_oracle` cannot give these numbers, because reading and writing its lines takes most of its time. A receiver that copies every field into its own memory is slower on musl because of its allocator, so receivers should not allocate per field.
 
 ## License
 

@@ -32,8 +32,6 @@ pub enum Match {
     Equal,
     /// C++ stopped inside the last field and reports only its beginning, which can be empty.
     LastIsCut,
-    /// C++ stopped somewhere and does not have the fields after that.
-    Beginning,
 }
 
 pub struct Rewritten {
@@ -125,10 +123,6 @@ pub fn json(input: &[u8], stopped: bool, listed: &[&'static str]) -> Rewritten {
     if stopped && input.len() == 1 && out.uses(JSON_ONE_BYTE, listed) {
         return out;
     }
-    let is_control = |byte: &u8| *byte < b' ';
-    if stopped && input.iter().any(is_control) && out.uses(JSON_CONTROL_BYTE, listed) {
-        out.matches = Match::Beginning;
-    }
     let mut rest = input;
     while let Some((_, after)) = rest.split_first() {
         let len = match rest {
@@ -139,6 +133,17 @@ pub fn json(input: &[u8], stopped: bool, listed: &[&'static str]) -> Rewritten {
         };
         let (token, after) = rest.split_at_checked(len).unwrap_or((rest, &[]));
         rest = after;
+        let control = token
+            .iter()
+            .position(|byte| *byte < b' ')
+            .filter(|_| stopped && token.starts_with(b"\""));
+        if let Some(at) = control
+            && out.uses(JSON_CONTROL_BYTE, listed)
+        {
+            // C++ stops here. The decoder reports no string without its end either.
+            out.input.extend(token.iter().take(at));
+            break;
+        }
         // A string without its end is no value.
         let text = (token.len() == len)
             .then_some(token)

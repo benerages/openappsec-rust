@@ -28,6 +28,9 @@ exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed
 ";
 
+/// An empty input can be right, but is often the wrong file.
+const NO_INPUTS: &str = "There were no inputs.";
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Options as `--name value`, in any order, and the other arguments.
@@ -113,23 +116,38 @@ fn is_same_file(a: &str, b: &str) -> bool {
     a.is_file() && (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-/// Writes a file that is only there when `convert` succeeds, so that a part of it never looks
-/// like the whole.
+/// Converts `input` to a file that is only there when `convert` succeeds, so that a part of it
+/// never looks like the whole. Never writes over the input.
 fn write_whole<T>(
+    input: &str,
     output: &str,
-    convert: impl FnOnce(&mut BufWriter<File>) -> io::Result<T>,
-) -> io::Result<T> {
+    convert: impl FnOnce(BufReader<File>, &mut BufWriter<File>) -> io::Result<T>,
+) -> Result<T> {
     let partial = format!("{output}.partial");
+    let reader = open(input)?;
+    for path in [output, &partial] {
+        if is_same_file(input, path) {
+            return Err(format!("cannot write {path}: it is the input").into());
+        }
+    }
     let write = || {
         let mut out = BufWriter::new(File::create(&partial)?);
-        let result = convert(&mut out)?;
+        let result = convert(reader, &mut out)?;
         out.flush()?;
         fs::rename(&partial, output)?;
         Ok(result)
     };
-    write().inspect_err(|_| {
+    write().map_err(|error: io::Error| {
         let _ = fs::remove_file(&partial);
+        format!("cannot convert {input}: {error}").into()
     })
+}
+
+fn warn_if_none(inputs: u64) -> io::Result<()> {
+    if inputs == 0 {
+        writeln!(io::stderr(), "{NO_INPUTS}")?;
+    }
+    Ok(())
 }
 
 fn run_replay(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
@@ -182,6 +200,8 @@ fn run_replay(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     }
     if let Some(stop) = &run.stopped {
         writeln!(errors, "The run ended early: {stop}")?;
+    } else if run.report.classes.is_empty() {
+        writeln!(errors, "{NO_INPUTS}")?;
     }
     let mut output = io::stdout().lock();
     write!(output, "{}", run.report)?;
@@ -202,9 +222,10 @@ fn run_import(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let first_id = arguments.number("first-id", 1)?;
     let [input, output] = arguments.others("IN.json and OUT.jsonl")?;
 
-    let reader = open(&input)?;
-    let count = write_whole(&output, |out| import(reader, out, &set, &class, first_id))
-        .map_err(|error| format!("cannot import {input}: {error}"))?;
+    let count = write_whole(&input, &output, |reader, out| {
+        import(reader, out, &set, &class, first_id)
+    })?;
+    warn_if_none(count)?;
     writeln!(io::stdout(), "{count} cases")?;
     Ok(ExitCode::SUCCESS)
 }
@@ -214,12 +235,10 @@ fn run_decoder_cases(arguments: impl Iterator<Item = OsString>) -> Result<ExitCo
     let limit = arguments.number("limit", u64::MAX)?;
     let [input, output] = arguments.others("CASES.jsonl and OUT.jsonl")?;
 
-    let reader = open(&input)?;
-    if is_same_file(&input, &output) {
-        return Err(format!("{output} is the file with the cases").into());
-    }
-    let written = write_whole(&output, |out| decoder_cases(reader, out, limit))
-        .map_err(|error| format!("cannot convert {input}: {error}"))?;
+    let written = write_whole(&input, &output, |reader, out| {
+        decoder_cases(reader, out, limit)
+    })?;
+    warn_if_none(written.inputs)?;
     writeln!(
         io::stdout(),
         "{} inputs in {} lines",

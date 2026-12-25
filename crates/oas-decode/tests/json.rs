@@ -430,3 +430,25 @@ fn a_string_without_escapes_is_not_copied() {
     decoder.push(input, &mut budget, &mut sink).unwrap();
     assert_eq!(sink.0, [input[2..].as_ptr(), input[7..].as_ptr()]);
 }
+
+#[test]
+fn the_byte_that_does_not_fit_is_known_also_after_a_limit() {
+    let limits = Limits {
+        body_bytes: 4,
+        ..Limits::default()
+    };
+    for (input, stopped_at) in [
+        (&b"[1 2]"[..], Some(3)),
+        (b"1 2 3", None),
+        (b"[1,2 3]", None),
+    ] {
+        let mut budget = Budget::new(limits);
+        let mut sink = Collect::default();
+        let mut decoder = Json::new(b"");
+        assert_eq!(
+            decoder.push(input, &mut budget, &mut sink),
+            Err(LimitKind::Body)
+        );
+        assert_eq!(decoder.stopped_at(), stopped_at, "{input:?}");
+    }
+}

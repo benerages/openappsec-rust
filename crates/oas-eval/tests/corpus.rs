@@ -161,3 +161,47 @@ fn a_failed_import_leaves_no_output() {
     assert_eq!(ids, [1, 2]);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
+
+/// `OUT.partial` holds the output until it is whole.
+#[test]
+fn a_conversion_never_writes_over_its_input() {
+    let dir = scratch("a_conversion_never_writes_over_its_input");
+    let mut cases = Vec::new();
+    write_case(&mut cases, &case()).unwrap();
+    let import = ["import", "--set", "shop", "--class", "legit"];
+    for (command, text) in [
+        (&import[..], PUBLIC.as_bytes()),
+        (&["decoder-cases"], &cases),
+    ] {
+        let (out, partial) = (dir.join("out.jsonl"), dir.join("out.jsonl.partial"));
+        let (out, partial) = (out.to_str().unwrap(), partial.to_str().unwrap());
+        for input in [partial, out] {
+            std::fs::write(input, text).unwrap();
+            let output = oas_eval(&[command, &[input, out]].concat());
+            assert_eq!(output.status.code(), Some(1), "{command:?} {input}");
+            assert!(!output.stderr.is_empty());
+            assert_eq!(std::fs::read(input).unwrap(), text, "{command:?} {input}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            std::fs::remove_file(input).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_conversion_without_inputs_says_so() {
+    let dir = scratch("a_conversion_without_inputs_says_so");
+    let (input, out) = (dir.join("in"), dir.join("out"));
+    let (input, out) = (input.to_str().unwrap(), out.to_str().unwrap());
+    let import = ["import", "--set", "shop", "--class", "legit"];
+    for (command, none, some) in [
+        (&import[..], "[]", PUBLIC),
+        (&["decoder-cases"], "", &common::case_line(1, "a", "/?b")),
+    ] {
+        for (text, message) in [(none, "There were no inputs.\n"), (some, "")] {
+            std::fs::write(input, text).unwrap();
+            let output = oas_eval(&[command, &[input, out]].concat());
+            assert_eq!(output.status.code(), Some(0), "{command:?}");
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), message);
+        }
+    }
+}

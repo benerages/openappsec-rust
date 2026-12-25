@@ -38,6 +38,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml --locked -- -D warnings
       - run: cargo test --locked --release
       - name: Static build
         run: cargo build --locked --release --target "$TARGET"

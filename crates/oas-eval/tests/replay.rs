@@ -276,3 +276,15 @@ fn connections_work_at_the_same_time() {
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(run.report["classes"]["a"]["sent"], json!(3));
 }
+
+#[test]
+fn a_run_without_cases_says_so() {
+    let run = replay(
+        "a_run_without_cases_says_so",
+        "http://127.0.0.1:1",
+        b"",
+        &[],
+    );
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stderr, "There were no inputs.\n");
+}
