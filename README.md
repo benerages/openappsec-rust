@@ -23,6 +23,38 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 [CI](.github/workflows/ci.yml) lists the checks every change must pass.
 
+## Measure a WAF
+
+`oas-eval` sends recorded requests to a server and counts for each class how many it blocks.
+
+The requests come from the public corpus of the [WAF comparison project](https://github.com/openappsec/waf-comparison-project). It is not part of this repository:
+
+| File | SHA-256 |
+|---|---|
+| [malicious.zip](https://downloads.openappsec.io/waf-comparison-project/malicious.zip) (0.5 MB) | `131314e5c13b07ec686e6b16b8010008063d977b5ff8eb552819c138c00b7b2b` |
+| [legitimate.zip](https://downloads.openappsec.io/waf-comparison-project/legitimate.zip) (1.2 GB) | `58faee18c54229759287a574f6f8cb1e3b951fa135e403ea9a679d2b18efd778` |
+
+```sh
+oas-eval import --set sqli --class sqli Malicious/sqli.json sqli.jsonl
+oas-eval replay --target http://nginx --cases sqli.jsonl --connections 3 --block-status 403 --source-header X-Lab-Ip --out report.json
+```
+
+`import` writes one JSON object per line. Files can be joined with `cat`; `--first-id N` keeps the ids unique. `--set` names the site the requests belong to.
+
+```json
+{"id":1,"class":"sqli","site":"shop","method":"POST","uri":"/a?b=c","headers":[["Host","shop.example"],["X-A","1"],["X-A","2"]],"body":{"b64":"/w=="}}
+```
+
+URI, header names, header values and body are strings, or `{"b64": "..."}` when they are not UTF-8.
+
+`replay` sends the bytes as they are, with these exceptions:
+
+- It sets `Content-Length` itself and leaves out `Transfer-Encoding` and `Connection`.
+- It adds `Host` when it is missing.
+- With `--source-header`, every site gets a fixed address in `100.64.0.0/10`, and the header carries it. Requests without a site do not get the header.
+
+In the report, `sent` includes `errors`. No answer and any status from 500 (other than the block status) are errors, and the rate leaves them out. The run is complete only if every request got a verdict. An incomplete run has `"complete": false` and ends with exit code 2.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). Parts are ported from open-appsec, Copyright (C) 2022 Check Point Software Technologies Ltd.
