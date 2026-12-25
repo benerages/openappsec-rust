@@ -12,7 +12,9 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
-use oas_decode::{FileType, Leaf, LimitKind, Limits, Location, SampleType, Skipped, TypeSet};
+use oas_decode::{
+    FileType, Leaf, LimitKind, Limits, Location, PartHeaders, SampleType, Skipped, TypeSet,
+};
 use oas_engine::{
     Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
     NoExceptions, NoTrace, NothingLearned, Pool, Reason, Report, RequestHead, Scan, ScanEvent,
@@ -1002,6 +1004,71 @@ fn only_name_and_data_of_a_part_are_values() {
     let of_body = values.iter().filter(|row| row.0 == "body");
     assert!(of_body.eq([&row("body", "a", "1")]));
     assert_eq!(report.gaps, []);
+}
+
+fn examining_part_headers<'a>() -> Engine<'a> {
+    let mut engine = engine();
+    engine.switches.part_headers = PartHeaders::Examined;
+    engine
+}
+
+#[test]
+fn a_finding_in_a_file_name_has_the_name_of_its_field() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let start = "--B\r\nContent-Disposition: form-data; name=\"a\"";
+    let end = "Content-Type: text/plain\r\n\r\n1\r\n--B--\r\n";
+    for (body, field) in [
+        (
+            format!("{start}; filename=\"<script>.txt\"\r\n{end}"),
+            "a.filename",
+        ),
+        (
+            format!("{start}; filename*=UTF-8''%3Cscript%3E.txt\r\n{end}"),
+            "a.filename",
+        ),
+        (format!("{start}\r\nX-B: <script>\r\n{end}"), "a.header"),
+    ] {
+        let body = body.as_bytes();
+        let (values, report) = trace(&examining_part_headers(), &head, &[body]);
+        let best = report.best.clone().unwrap();
+        assert_eq!(best.location, Location::Body);
+        assert_eq!(best.name, field.as_bytes());
+        assert!(best.score.keywords.contains(&b"<script".to_vec()));
+        assert_eq!(report.gaps, []);
+        // It comes before the data.
+        let of_body = values
+            .iter()
+            .filter(|value| value.location == Location::Body);
+        let names: Vec<_> = of_body.map(|value| &*value.name).collect();
+        assert_eq!(names, [field.as_bytes(), b"a"]);
+        let pieces: Vec<_> = body.chunks(3).collect();
+        assert_eq!(trace(&examining_part_headers(), &head, &pieces).1, report);
+        assert_eq!(trace(&engine(), &head, &[body]).1.best, None);
+    }
+}
+
+#[test]
+fn a_file_name_is_taken_apart_like_the_data_of_a_part() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let of_body = |body: String| -> Vec<_> {
+        let (values, _) = trace(&examining_part_headers(), &head, &[body.as_bytes()]);
+        let of_body = rows(&values).into_iter().filter(|row| row.0 == "body");
+        of_body.map(|(_, name, value)| (name, value)).collect()
+    };
+    for text in ["b.txt", "{'c':1}", "c=1&d=2", "b%2525", "aGVsbG8gd29ybGQ="] {
+        let name = format!("filename*={text}");
+        let of_name = of_body(format!(
+            "--B\r\nContent-Disposition: form-data; name=a; {name}\r\n\r\n1\r\n--B--"
+        ));
+        let of_data = of_body(format!(
+            "--B\r\nContent-Disposition: form-data; name=a.filename\r\n\r\n{text}\r\n--B--"
+        ));
+        let (last, of_name) = of_name.split_last().unwrap();
+        assert_eq!(*last, ("a".to_owned(), "1".to_owned()));
+        assert_eq!(of_name, of_data, "{text}");
+    }
 }
 
 #[test]

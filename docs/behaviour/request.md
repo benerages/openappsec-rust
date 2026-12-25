@@ -104,7 +104,9 @@ The whole prefix `negotiate ` with its space is compared. Entry `negotiate-prefi
 
 The body is one value with the location `body` and an empty name. The content type is used for three things: the boundary for multipart, the place of GraphQL for the types GraphQL and JSON (`select.md`), and the keywords of WBXML (`score.md`). The decoder is chosen from the content in all other cases.
 
-Of a body that is decoded as multipart without an error, only the name and the data of each part are values. File names, the content type of a part and its other headers are not examined, and the report has no gap for them. See `multipart.md`.
+Of a body that is decoded as multipart without an error, only the name and the data of each part are values. File names, the content type of a part and its other headers are not examined, and the report has no gap for them. This is `PartHeaders::Ignored`, the value of `Switches::CPP`.
+
+With `PartHeaders::Examined`, file names and unusual headers of a part are values too. They have the location `body` and the names `<name of the part>.filename` and `<name of the part>.header`, and they come before the data of the part. A finding has this name. See `multipart.md`.
 
 ## Examining a leaf
 

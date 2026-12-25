@@ -1152,9 +1152,10 @@ impl AnyDecoder {
             Format::Percent => Self::Percent(Percent::new()),
             Format::Xml => Self::Xml(Xml::new()),
             // `select` chooses it only with a boundary.
-            Format::Multipart => {
-                Self::Multipart(Multipart::new(context.boundary.unwrap_or_default()))
-            }
+            Format::Multipart => Self::Multipart(Multipart::with_part_headers(
+                context.boundary.unwrap_or_default(),
+                context.part_headers,
+            )),
             Format::Pdf => Self::Pdf(PdfTail::new()),
             Format::File(kind) => Self::File(FileTail::new(kind)),
             Format::Binary => Self::Binary(BinaryText::new()),

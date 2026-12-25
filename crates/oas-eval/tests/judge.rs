@@ -4,7 +4,7 @@
 mod common;
 
 use common::{case_line, oas_eval, scratch};
-use oas_decode::LongValues;
+use oas_decode::{LongValues, PartHeaders};
 use oas_engine::{CleanHeaders, HeaderValues, Switches, ValueWork};
 use oas_eval::judge::{ClassCount, Judged, count, parse_switch};
 
@@ -84,6 +84,14 @@ fn a_switch_changes_only_its_field() {
             },
         ),
         ("value-work=unbounded", cpp),
+        ("part-headers=ignored", cpp),
+        (
+            "part-headers=examined",
+            Switches {
+                part_headers: PartHeaders::Examined,
+                ..cpp
+            },
+        ),
     ] {
         assert_eq!(parse_switch(text, cpp), Ok(expected), "{text}");
     }
@@ -99,6 +107,7 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
                 "clean-headers",
                 "long-values",
                 "value-work",
+                "part-headers",
             ][..],
         ),
         ("header-values", &["last", "every"]),
@@ -108,6 +117,7 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
         ("long-values=overlapping:x", &["parts", "overlapping:BYTES"]),
         ("long-values=parts:1", &["parts", "overlapping:BYTES"]),
         ("value-work=1", &["unbounded", "bounded"]),
+        ("part-headers=", &["ignored", "examined"]),
     ] {
         let error = parse_switch(text, Switches::CPP).unwrap_err();
         for name in known {

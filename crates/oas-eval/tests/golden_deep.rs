@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD;
 use flate2::read::GzDecoder;
 use oas_decode::{
     Budget, ContentType, ContentTypeHeader, Context, Deep, Leaf, LeafSink, LearnedTypes, LimitKind,
-    Limits, Location, LongValues, Note, Outcome, Skipped, Split, TypeSet,
+    Limits, Location, LongValues, Note, Outcome, PartHeaders, Skipped, Split, TypeSet,
 };
 use oas_engine::{Learned, Signatures, filter_key};
 use oas_eval::golden::read_lines;
@@ -162,6 +162,7 @@ fn decode(case: &RequestCase, learned: &TestLearned) -> (Vec<Found>, Outcome) {
         samples: &*SIGNATURES,
         learned: &types,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
     };
     let mut leaves = Leaves::default();
     let mut deep = Deep::new(b"");

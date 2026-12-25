@@ -38,6 +38,7 @@ impl Setting<'_> {
             samples: &self.engine.model.signatures,
             learned: &self.keys,
             long_values: self.engine.switches.long_values,
+            part_headers: self.engine.switches.part_headers,
         }
     }
 }
