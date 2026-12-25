@@ -1,0 +1,408 @@
+{
+ "exceptions": [
+  {
+   "match": {
+    "type": "condition",
+    "op": "equals",
+    "key": "paramName",
+    "value": [
+     "skipped"
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "url",
+      "value": [
+       "/edit/.+"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "content"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "words"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "indicator",
+      "value": [
+       "select",
+       "union"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "words"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "indicator",
+      "value": [
+       "from"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramValue",
+      "value": [
+       ".*harmless.*"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramLocation",
+      "value": [
+       "body"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramLocation",
+      "value": [
+       "cookie"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "hostName",
+      "value": [
+       "shop\\.example\\.com"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "condition",
+    "op": "equals",
+    "key": "indicator",
+    "value": [
+     "<script"
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "key": "action",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "condition",
+    "op": "equals",
+    "key": "url",
+    "value": [
+     "/open(/.*)?"
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000008",
+    "key": "action",
+    "value": "accept"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "sourceIP",
+      "value": [
+       "198.51.100.0/24",
+       "2001:db8:1::/48"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "method",
+      "value": [
+       "PUT"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "key": "action",
+    "value": "accept"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "headerName",
+      "value": [
+       "x-monitor"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "headerValue",
+      "value": [
+       "yes"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000010",
+    "key": "action",
+    "value": "accept"
+   }
+  },
+  {
+   "match": {
+    "type": "condition",
+    "op": "equals",
+    "key": "sourceIdentifier",
+    "value": [
+     "203.0.113.5"
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "key": "action",
+    "value": "accept"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "or",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "url",
+      "value": [
+       "/closed"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "sourceIP",
+      "value": [
+       "203.0.113.0/28"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000012",
+    "key": "action",
+    "value": "reject"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "url",
+      "value": [
+       "/closed/.*"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "token"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "method",
+      "value": [
+       "POST",
+       "PATCH"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000013",
+    "key": "action",
+    "value": "reject"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "and",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "url",
+      "value": [
+       "/quiet"
+      ]
+     },
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "q"
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000014",
+    "key": "log",
+    "value": "ignore"
+   }
+  },
+  {
+   "match": {
+    "type": "operator",
+    "op": "or",
+    "items": [
+     {
+      "type": "condition",
+      "op": "equals",
+      "key": "paramName",
+      "value": [
+       "either"
+      ]
+     },
+     {
+      "type": "operator",
+      "op": "and",
+      "items": [
+       {
+        "type": "condition",
+        "op": "equals",
+        "key": "url",
+        "value": [
+         "/a"
+        ]
+       },
+       {
+        "type": "condition",
+        "op": "equals",
+        "key": "paramName",
+        "value": [
+         "or"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "behavior": {
+    "id": "00000000-0000-4000-8000-000000000015",
+    "key": "action",
+    "value": "ignore"
+   }
+  }
+ ]
+}

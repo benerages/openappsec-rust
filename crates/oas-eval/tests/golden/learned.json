@@ -1,0 +1,127 @@
+{
+ "types": {
+  "url_param#q": [
+   "html_input"
+  ],
+  "body#q": [
+   "html_input"
+  ],
+  "body#page": [
+   "html_input"
+  ],
+  "cookie#page": [
+   "html_input"
+  ],
+  "url_param#pipes": [
+   "pipes"
+  ],
+  "url_param#semicolons": [
+   "semicolon_delimiter"
+  ],
+  "url_param#stars": [
+   "asterisk_delimiter"
+  ],
+  "url_param#commas": [
+   "comma_delimiter"
+  ],
+  "url_param#ands": [
+   "ampersand_delimiter"
+  ],
+  "body#list": [
+   "comma_delimiter",
+   "pipes"
+  ],
+  "cookie#list": [
+   "semicolon_delimiter"
+  ],
+  "header#x-list": [
+   "comma_delimiter"
+  ],
+  "body#image": [
+   "binary_input"
+  ],
+  "body#/upload": [
+   "binary_input"
+  ],
+  "url_param#image": [
+   "binary_input"
+  ],
+  "url_param#file": [
+   "local_file_path"
+  ],
+  "body#file": [
+   "local_file_path"
+  ],
+  "url_param#link": [
+   "urls"
+  ],
+  "url_param#paths": [
+   "local_file_path",
+   "urls"
+  ],
+  "url_param#text": [
+   "free_text"
+  ],
+  "body#text": [
+   "free_text_french"
+  ],
+  "url_param#code": [
+   "base64"
+  ],
+  "url_param#random": [
+   "long_random_text"
+  ],
+  "url_param#admin": [
+   "administration_config"
+  ],
+  "header#x-note": [
+   "free_text"
+  ],
+  "url#/wiki": [
+   "free_text"
+  ],
+  "url_param#strange": [
+   "no_such_type"
+  ]
+ },
+ "keywords": {
+  "url_param#q": [
+   "select"
+  ],
+  "url_param#words": [
+   "select",
+   "union",
+   "from"
+  ],
+  "body#words": [
+   "<script",
+   "alert("
+  ],
+  "header#x-note": [
+   "'",
+   "--"
+  ],
+  "cookie#words": [
+   "select"
+  ],
+  "url#/search/_num/union": [
+   "union"
+  ],
+  "body#/post": [
+   "select"
+  ],
+  "url#/docs#<script>": [
+   "<script"
+  ],
+  "html_input": [
+   "<b",
+   "onload="
+  ],
+  "free_text": [
+   "and"
+  ],
+  "url_param#item._num.a": [
+   "union"
+  ]
+ }
+}
