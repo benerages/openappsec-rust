@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use oas_decode::{Budget, LimitKind, base64};
 use regex::bytes::Regex;
 
-use crate::{HeaderValues, Signatures, Switches};
+use crate::{CleanHeaders, HeaderValues, Signatures, Switches};
 
 const BEARER: &[u8] = b"bearer ";
 const NEGOTIATE: &[u8] = b"negotiate ";
@@ -91,6 +91,9 @@ pub(crate) fn is_clean(
     switches: Switches,
     budget: &mut Budget,
 ) -> Result<bool, LimitKind> {
+    if switches.clean_headers == CleanHeaders::None {
+        return Ok(false);
+    }
     if matches!(name, b"x-newrelic-id" | b"x-newrelic-transaction") {
         return is_one_chunk_without_text(value, budget);
     }

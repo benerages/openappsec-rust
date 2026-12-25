@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 use flate2::read::GzDecoder;
 use oas_decode::{Leaf, Limits, Location};
 use oas_engine::{
-    Engine, HeaderValues, Inspection, Model, NoExceptions, NothingLearned, Report, RequestHead,
-    Scan, ScanOf, Switches, Trace,
+    CleanHeaders, Engine, HeaderValues, Inspection, Model, NoExceptions, NothingLearned, Report,
+    RequestHead, Scan, ScanOf, Switches, Trace,
 };
 
 static MODEL: LazyLock<Model> = LazyLock::new(|| {
@@ -622,5 +622,75 @@ fn every_different_value_is_examined_once() {
         let (values, _) = run(&headers, EVERY);
         let values = values.into_iter().map(|value| (value.name, value.value));
         assert_eq!(values.collect::<Vec<_>>(), expected);
+    }
+}
+
+fn with_rules(clean_headers: CleanHeaders) -> Switches {
+    Switches {
+        clean_headers,
+        ..Switches::CPP
+    }
+}
+
+/// None of them is taken apart, so each one is one value.
+const USUAL: [Header<'_>; 5] = [
+    (b"accept", b"text/html, */*;q=0.8"),
+    (b"content-type", b"text/plain"),
+    (b"forwarded", b"for=192.0.2.1"),
+    (b"if-match", b"\"abc\""),
+    // The name of a known agent at its start is removed before the scan, so there must be more.
+    (b"user-agent", b"Mozilla/5.0 (X11)"),
+];
+
+/// A clean value is not examined, so the trace does not see it. This is the same for the rules of
+/// the model and the strict ones.
+#[test]
+fn a_clean_value_is_still_shown_to_the_trace_as_before() {
+    let headers = [&USUAL[..], &[(b"x-note", b"1")]].concat();
+    let before = run(&headers, Switches::CPP);
+    assert_eq!(before.0.len(), 1);
+    assert_eq!(run(&headers, with_rules(CleanHeaders::Strict)), before);
+}
+
+#[test]
+fn every_usual_value_is_scanned_with_none() {
+    let (found, _) = run(&USUAL, with_rules(CleanHeaders::None));
+    let found: Vec<_> = found
+        .iter()
+        .map(|value| (value.name.as_bytes(), value.values.len()))
+        .collect();
+    let expected = USUAL.map(|(name, _)| (name, 1));
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn newrelic_headers_are_scanned_with_none() {
+    let binary = base64(&[0x90, 0x91, 0x92, 0x93, 0x94].repeat(8));
+    for name in [&b"x-newrelic-id"[..], b"x-newrelic-transaction"] {
+        let headers = [(name, &*binary)];
+        assert_eq!(run(&headers, with_rules(CleanHeaders::Strict)).0, []);
+        assert_eq!(run(&headers, with_rules(CleanHeaders::None)).0.len(), 1);
+    }
+}
+
+#[test]
+fn a_header_with_a_strict_pattern_is_scanned_if_it_does_not_match() {
+    let headers: [Header<'_>; 1] = [(b"Forwarded", b"for=<script>alert(1)</script>")];
+    let (found, report) = run(&headers, with_rules(CleanHeaders::Model));
+    assert_eq!((found, report.best), (Vec::new(), None));
+    let (found, report) = run(&headers, with_rules(CleanHeaders::Strict));
+    assert_eq!(found.len(), 1);
+    assert!(report.best.is_some());
+}
+
+#[test]
+#[ignore = "needs a change in inspect.rs: it leaves out the host before the rules are asked"]
+fn host_is_scanned_with_none() {
+    let headers: [Header<'_>; 1] = [(b"Host", b"shop.example")];
+    let (found, _) = run(&headers, with_rules(CleanHeaders::None));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].values, ["shop.example"]);
+    for rules in [CleanHeaders::Model, CleanHeaders::Strict] {
+        assert_eq!(run(&headers, with_rules(rules)).0, []);
     }
 }

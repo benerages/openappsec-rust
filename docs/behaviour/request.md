@@ -72,13 +72,15 @@ This happens if there is a best finding, its score is not 0, its location is thi
 
 The value of a header has the location `header` and the name of the header. An empty value is not examined. The name of a header is examined if `name_is_harmless` is false: as a value and with itself as its name.
 
-"Clean":
+"Clean", with the rules that the switch `CleanHeaders` names:
 
 | Case | Clean |
 |---|---|
 | the model has a pattern for the name | if it matches, see `signatures.md` |
 | `x-newrelic-id`, `x-newrelic-transaction` | if `base64::replace` leaves no text, and exactly one run was decoded or deleted |
 | else | no |
+
+With `CleanHeaders::None` no header is clean, also not the two of the second row. `host` is not examined with any value of the switch.
 
 **`cookie`** goes to `UrlEncoded` with the separator `;`, without decoding. The location is `cookie`. An empty header gives no value. White space before the name of a cookie does not belong to the name, so `a=1; b=2` gives `a` and `b`.
 
