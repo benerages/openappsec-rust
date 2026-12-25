@@ -1099,6 +1099,89 @@ fn a_long_value_with_an_error_at_its_end() {
 }
 
 #[test]
+fn each_part_of_a_long_value_has_its_own_name() {
+    // Only the first part is Base64. The second one ends the text in the JSON, but not the object.
+    for key in [
+        "k",
+        "keyname",
+        "a name that is longer than the one of Base64",
+    ] {
+        let mut first = format!(r#"{{"{key}":"{}"#, "a b".repeat(PART / 4));
+        first.truncate(PART / 4 * 3);
+        let value = format!("{}\"<a b>\"", base64(first.as_bytes()));
+        assert_eq!(value.len(), PART + 7);
+        let found = param().found(&value);
+        let names: Vec<_> = found
+            .iter()
+            .filter(|leaf| leaf.depth == 0)
+            .map(|leaf| (text(&leaf.name), text(&leaf.key), leaf.window))
+            .collect();
+        let expected = [("q.#base64", "q", Window::First), ("q", "q", Window::Last)];
+        let expected = expected.map(|(name, key, window)| (name.into(), key.into(), window));
+        assert_eq!(names, expected, "{key}");
+        // The second part gave the value inside, under its own name.
+        assert_eq!(found.len(), 3);
+        assert_eq!(
+            (text(&found[0].name), found[0].depth),
+            (format!("q.{key}"), 1)
+        );
+    }
+}
+
+#[test]
+fn the_second_decoder_is_chosen_with_the_name_of_the_first_part() {
+    // The first part is Base64 of pairs. The types were learned for its name. The second part has a
+    // value with a name of its own, which is examined before the second decoder.
+    let first = format!("a=1&b={}", "-".repeat(PART / 4 * 3 - 6));
+    let first = base64(first.as_bytes());
+    assert_eq!(first.len(), PART);
+    for key in ["k", "a_name_that_is_longer_than_base64"] {
+        let value = format!("{first}{key}=aGVsbG8gd29ybGQ=");
+        let mut types = Types {
+            only: Some("#base64"),
+            ..Types::default()
+        };
+        types.learned.insert(SampleType::Pipes);
+        let mut budget = Budget::new(Limits::default());
+        let (items, _) = FORM.run(&types, [value.as_bytes()], &mut budget);
+        let found = leaves(items);
+        let root = Format::UrlEncoded {
+            separator: b'|',
+            percent: true,
+            plus: true,
+        };
+        let last = found.last().unwrap();
+        assert_eq!((last.root, last.depth), (Some(root), 0), "{key}");
+        let names: Vec<_> = found
+            .iter()
+            .filter(|leaf| leaf.depth == 0)
+            .map(|leaf| text(&leaf.name))
+            .collect();
+        assert_eq!(names, ["#base64", ""], "{key}");
+    }
+}
+
+#[test]
+fn the_fields_of_the_second_decoder_are_inside_the_last_part() {
+    // Only the last part is Base64.
+    let first = format!("a=1&b={}", "-".repeat(PART - 6));
+    let found = FORM.found(format!("{first}aGVsbG8gd29ybGQ="));
+    let names: Vec<_> = found
+        .iter()
+        .map(|leaf| (text(&leaf.name), leaf.depth, leaf.window))
+        .collect();
+    let expected = [
+        ("#base64.a", 1, Window::Only),
+        ("#base64.b", 1, Window::First),
+        ("#base64.b", 1, Window::Last),
+        ("", 0, Window::First),
+        ("#base64", 0, Window::Last),
+    ];
+    let expected = expected.map(|(name, depth, window)| (name.to_owned(), depth, window));
+    assert_eq!(names, expected);
+}
+
+#[test]
 fn json_of_600_kib_inside_a_json_text_is_complete() {
     let long = "-".repeat(600 * 1024);
     let inner = format!(r#"{{"b":"{long}"}}"#);

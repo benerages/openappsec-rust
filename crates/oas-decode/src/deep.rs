@@ -10,8 +10,7 @@ use std::ops::Range;
 
 use crate::base64::{self, Finding};
 use crate::detect::{
-    decode_entities, has_bare_utf8, is_nosql_key, is_url_encoded, is_wbxml, json_param, unquote,
-    utf16_to_utf8,
+    decode_entities, has_bare_utf8, is_nosql_key, is_wbxml, json_param, unquote, utf16_to_utf8,
 };
 use crate::window::Parts;
 use crate::{
@@ -174,7 +173,8 @@ impl Part {
 struct Kept {
     window: Window,
     text: Vec<u8>,
-    name_len: usize,
+    /// Its name ends with `#base64`.
+    is_decoded: bool,
 }
 
 /// What comes next for a part. The queue is always empty then.
@@ -353,8 +353,8 @@ impl Deep {
             return false;
         };
         // A decoded Base64 text took the place of the value, and nobody has tested it for Base64.
-        let is_decoded = part.name_len != outer.own.end;
-        if part.window != Window::Only || is_decoded || part.value.len() != bytes.len() {
+        if part.window != Window::Only || outer.is_decoded(part) || part.value.len() != bytes.len()
+        {
             return false;
         }
         let outer_own = self.name.get(outer.own.clone()).unwrap_or_default();
@@ -425,6 +425,16 @@ impl Deep {
             queue: Queue::default(),
             part: None,
         }
+    }
+
+    /// Makes the full name the one of a part of `value` again, and gives its length. The names of
+    /// the values inside may have taken its place.
+    fn set_name(&mut self, value: &Value, is_decoded: bool) -> usize {
+        self.name.truncate(value.own.end);
+        if is_decoded {
+            add_name(&mut self.name, value.has_name, BASE64);
+        }
+        self.name.len()
     }
 
     fn note_limit(&mut self, result: Result<(), LimitKind>) {
@@ -505,9 +515,7 @@ impl Deep {
             Finding::Single { value: text } => {
                 budget.field()?;
                 part.value = [slash, &text].concat();
-                self.name.truncate(value.own.end);
-                add_name(&mut self.name, value.has_name, BASE64);
-                part.name_len = self.name.len();
+                part.name_len = self.set_name(value, true);
                 part.has_name = true;
             }
             Finding::KeyValue { key, value: text } if !text.is_empty() => {
@@ -699,12 +707,14 @@ impl Deep {
             boundary: None,
             ..*env.context
         };
-        let name_len = value
-            .kept
-            .first()
-            .map_or(part.name_len, |kept| kept.name_len);
+        let is_decoded = value.is_decoded(part);
+        let of_first = value.kept.first().map(|kept| kept.is_decoded);
+        let name_len = self.set_name(value, of_first.unwrap_or(is_decoded));
         let place = self.place(value, part.window, name_len, part.file);
-        let Some(choice) = select(bytes, stats, &place, &context, env.budget)? else {
+        let choice = select(bytes, stats, &place, &context, env.budget);
+        // The fields of the decoder are inside the last part.
+        self.set_name(value, is_decoded);
+        let Some(choice) = choice? else {
             return Ok(Step::Itself);
         };
         // The bytes counted as input before. In a further layer they count only as work.
@@ -738,7 +748,8 @@ impl Deep {
         value.source = None;
         if !value.kept.is_empty() {
             for kept in mem::take(&mut value.kept) {
-                self.leaf(value, kept.window, kept.name_len, &kept.text, env);
+                let name_len = self.set_name(value, kept.is_decoded);
+                self.leaf(value, kept.window, name_len, &kept.text, env);
             }
             return Ok(Step::End);
         }
@@ -821,6 +832,11 @@ impl Value {
         part.map_or(self.own.end, |(part, _)| part.name_len)
     }
 
+    /// Whether a decoded Base64 text took the place of `part`.
+    fn is_decoded(&self, part: &Part) -> bool {
+        part.name_len != self.own.end
+    }
+
     fn has_name(&self) -> bool {
         let part = self.part.as_ref();
         part.map_or(self.has_name, |(part, _)| part.has_name)
@@ -838,11 +854,12 @@ impl Value {
     /// Keeps a part of a long value until the decoder has ended without an error.
     fn keep(&mut self, part: &mut Part) {
         if part.window != Window::Only {
+            let is_decoded = self.is_decoded(part);
             let text = part.text.take();
             self.kept.push(Kept {
                 window: part.window,
                 text: text.unwrap_or_else(|| mem::take(&mut part.value)),
-                name_len: part.name_len,
+                is_decoded,
             });
         }
     }
@@ -932,12 +949,25 @@ fn stats_of(text: &[u8]) -> Stats {
     }
     let stats = Stats::of(&once);
     Stats {
-        // A byte that is not allowed outside an escape is allowed nowhere, so most texts are not
-        // read again.
-        url_encoded: stats.url_encoded && is_url_encoded(text),
+        // A byte that is not allowed outside an escape is allowed nowhere, so only the escapes are
+        // left to test.
+        url_encoded: stats.url_encoded && has_only_escapes(text),
         utf16: None,
         ..stats
     }
+}
+
+/// Whether two hexadecimal digits or another `%` follow each `%`. The last escape can be cut off.
+fn has_only_escapes(text: &[u8]) -> bool {
+    let is_wrong = |second: u8, third: u8| {
+        second != b'%' && !(second.is_ascii_hexdigit() && third.is_ascii_hexdigit())
+    };
+    // To look at all bytes is faster than to stop at the first wrong escape.
+    let has_wrong = text.windows(3).fold(false, |has, bytes| {
+        has | matches!(bytes, [b'%', second, third] if is_wrong(*second, *third))
+    });
+    // At the end one digit is enough.
+    !has_wrong && !matches!(text, [.., b'%', last] if is_wrong(*last, b'0'))
 }
 
 /// False for nearly every text that is not UTF-16, see `docs/behaviour/detect.md`: three NUL bytes
@@ -1160,6 +1190,7 @@ mod tests {
     use regex::bytes::Regex;
 
     use super::*;
+    use crate::detect::is_url_encoded;
 
     /// The groups of all matches of `pattern`. In each match exactly one took part.
     fn groups<'a>(pattern: &Regex, value: &'a [u8]) -> Vec<&'a [u8]> {
@@ -1242,6 +1273,16 @@ mod tests {
                 text.escape_ascii()
             );
         }
+    }
+
+    #[test]
+    fn the_escapes_decide_if_all_bytes_can_be_in_a_url() {
+        texts(b"%4fg+", 8, |text| {
+            let expected = is_url_encoded(text);
+            let has_percent = text.contains(&b'%');
+            let context = text.escape_ascii();
+            assert_eq!(has_percent && has_only_escapes(text), expected, "{context}");
+        });
     }
 
     #[test]

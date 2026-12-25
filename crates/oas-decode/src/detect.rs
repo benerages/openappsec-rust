@@ -358,12 +358,20 @@ pub fn query_offset(value: &[u8], stats: &Stats) -> Option<usize> {
 
 /// Contains `%c0` in any case.
 pub fn has_bare_utf8(value: &[u8]) -> bool {
-    has(value, b"%c0") || has(value, b"%C0")
+    has_escape(value, b'0')
 }
 
 /// Contains `%c1` in any case.
 pub fn has_bad_utf8(value: &[u8]) -> bool {
-    has(value, b"%c1") || has(value, b"%C1")
+    has_escape(value, b'1')
+}
+
+/// Contains `%c` in any case and then `digit`.
+fn has_escape(value: &[u8], digit: u8) -> bool {
+    // Nearly always there is none, and to look at all bytes is faster than to stop at the first.
+    value.windows(3).fold(false, |has, bytes| {
+        has | matches!(bytes, [b'%', b'c' | b'C', last] if *last == digit)
+    })
 }
 
 /// Contains `\w{1,48}\s*[\[\{\(]\s*\$\w{1,48}\s*[\]\}\)]`.
