@@ -165,7 +165,7 @@ impl LearnedTypes for NoTypes {
 struct Leaves(Vec<String>);
 
 impl LeafSink for Leaves {
-    fn leaf(&mut self, leaf: &Leaf<'_>) {
+    fn leaf(&mut self, leaf: &Leaf<'_>, _budget: &mut Budget) {
         self.0.push(format!("{leaf:?}"));
     }
 

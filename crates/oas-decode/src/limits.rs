@@ -196,9 +196,14 @@ impl Budget {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    /// Whether `enter_layer` would be `Ok`. Asking does not hit the limit.
+    pub fn has_layer_left(&self) -> bool {
+        !self.layers_hit && self.layers < self.limits.layers
+    }
+
     /// Opens a layer. Each `Ok` needs one `leave_layer`, also when the decoder stops early.
     pub fn enter_layer(&mut self) -> Result<(), LimitKind> {
-        if self.layers_hit || self.layers >= self.limits.layers {
+        if !self.has_layer_left() {
             self.layers_hit = true;
             return Err(LimitKind::Layers);
         }
