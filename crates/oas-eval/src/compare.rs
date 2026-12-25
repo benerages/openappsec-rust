@@ -659,6 +659,8 @@ impl fmt::Display for Comparison {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// Inputs in pieces, and what C++ finds in them.
@@ -675,6 +677,12 @@ mod tests {
             Parser::Urlencoded,
             &[b"a=1& b=2&c=3%4"],
             &[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")],
+            false,
+        ),
+        (
+            Parser::Urlencoded,
+            &[b"k", &[b'a'; 64 * 1024], b"=1&b=2"],
+            &[(b"k", b"1"), (b"b", b"2")],
             false,
         ),
         (
@@ -711,6 +719,7 @@ mod tests {
     fn a_fault_of_the_decoder_is_not_explained() {
         let allowed = Allowed(rules::ids().map(|id| (id, Consent::NotNeeded)).collect());
         let args = Args::default();
+        let mut explained = BTreeSet::new();
         for (parser, chunks, fields, error) in KNOWN {
             let input = chunks.concat();
             let chunks: Vec<_> = chunks.iter().map(|chunk| chunk.to_vec()).collect();
@@ -729,7 +738,9 @@ mod tests {
             };
             let pieces: Vec<_> = chunks.iter().map(Vec::as_slice).collect();
             let decoded = || decode(*parser, &args, &pieces);
-            assert!(!explain(&decoded()).is_empty(), "{fields:?}");
+            let rules = explain(&decoded());
+            assert!(!rules.is_empty(), "{fields:?}");
+            explained.extend(rules);
             let count = decoded().fields.len();
             for at in 0..count {
                 let faults: [fn(&mut Vec<Field>, usize); 4] = [
@@ -755,6 +766,8 @@ mod tests {
                 assert!(explain(&decoded).is_empty(), "{fields:?}: {outcome:?}");
             }
         }
+        let without_input: Vec<_> = rules::ids().filter(|id| !explained.contains(id)).collect();
+        assert!(without_input.is_empty(), "not in KNOWN: {without_input:?}");
     }
 
     /// Reports the first byte. Stops at the second one if it is not `a`.

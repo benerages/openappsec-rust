@@ -268,6 +268,7 @@ mod tests {
             "/**/",
             "//",
             "\n",
+            "\u{1f}",
         ];
         let url = ["a", "4", "%", "+", "=", "&", " ", "\u{fc}"];
         for (parser, starts, pieces) in [

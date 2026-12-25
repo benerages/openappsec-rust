@@ -498,6 +498,22 @@ fn a_control_byte_in_a_string_is_malformed_but_decoding_goes_on() {
 }
 
 #[test]
+fn exactly_the_bytes_below_the_space_are_control_bytes() {
+    for byte in (0x00..=0x20).chain([0x7f]) {
+        let outcome = if byte < 0x20 {
+            Outcome::Malformed { offset: 1 }
+        } else {
+            Outcome::Complete
+        };
+        assert_eq!(
+            run(&[b'"', byte, b'"']),
+            (vec![(b"json".to_vec(), vec![byte])], outcome),
+            "{byte:#04x}"
+        );
+    }
+}
+
+#[test]
 fn control_bytes_outside_strings_are_whitespace() {
     assert_eq!(
         run(b"[1,\n\t2 /*\x01*/]"),

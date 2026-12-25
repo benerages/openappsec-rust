@@ -282,3 +282,44 @@ fn rewrite(chunks: &[Vec<u8>], allowed: &Allowed) -> Kept {
     kept.field_ended(fields, &mut field, allowed);
     kept
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::compare::{Consent, Parser, decode};
+
+    #[test]
+    fn a_listed_rule_explains_only_the_usual_form() {
+        let long_name = [&[b'a'; CPP_NAME_BYTES][..], b"=1"].concat();
+        for (id, input, name, value) in [
+            (RAW_BYTE, &b"a=\n"[..], &b"a"[..], &b""[..]),
+            (CUT_ESCAPE, b"a=3%4", b"a", b"3"),
+            (PERCENT_SIGN, b"a=%&b", b"a", b"%&b"),
+            (NAME_SPACE, b" a=1", b"a", b"1"),
+            (LONG_NAME, &long_name, b"", b"1"),
+        ] {
+            let allowed = Allowed([(id, Consent::NotNeeded)].into());
+            for (args, expected) in [
+                (json!({}), BTreeSet::from([id])),
+                (json!({"separator": ";"}), BTreeSet::new()),
+                (json!({"percent": false}), BTreeSet::new()),
+                (json!({"plus": false}), BTreeSet::new()),
+            ] {
+                let context = format!("{id} {args}");
+                let args = serde_json::from_value(args).unwrap();
+                let compared = Compared {
+                    parser: Parser::Urlencoded,
+                    input,
+                    chunks: &[input.to_vec()],
+                    args: &args,
+                    cpp: &[(name.to_vec(), value.to_vec())],
+                    cpp_error: id == RAW_BYTE,
+                    ours: &decode(Parser::Urlencoded, &args, &[input]),
+                };
+                assert_eq!(explain(&compared, &allowed), expected, "{context}");
+            }
+        }
+    }
+}
