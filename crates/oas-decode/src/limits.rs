@@ -1,0 +1,155 @@
+//! Limits that every decoder shares.
+
+/// Up to this much output, `Limits::ratio` does not apply.
+const RATIO_FREE_BYTES: u64 = 64 * 1024;
+
+/// The most that decoding may use. A count equal to its limit is still allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Bytes given to the decoders.
+    pub body_bytes: u64,
+    /// Objects and arrays that are open at the same time.
+    pub depth: u16,
+    /// Fields reported to the sink.
+    pub fields: u32,
+    /// Encodings inside each other.
+    pub layers: u8,
+    /// Bytes the decoders produce.
+    pub output_bytes: u64,
+    /// Output bytes per input byte, once there are more than 64 KiB of output.
+    pub ratio: u32,
+    /// Bytes looked at, counted again each time.
+    pub work_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            body_bytes: 1024 * 1024,
+            depth: 40,
+            fields: 10_000,
+            layers: 8,
+            output_bytes: 8 * 1024 * 1024,
+            ratio: 32,
+            work_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// Names the limit that was hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitKind {
+    Body,
+    Depth,
+    Fields,
+    Layers,
+    Output,
+    Ratio,
+    Work,
+}
+
+/// Counts what decoding uses. A limit that was hit stays hit; the others go on counting.
+#[derive(Debug)]
+pub struct Budget {
+    limits: Limits,
+    input: u64,
+    output: u64,
+    work: u64,
+    fields: u64,
+    depth: u16,
+    depth_hit: bool,
+    /// `Output` or `Ratio`, whichever was hit first.
+    output_hit: Option<LimitKind>,
+}
+
+impl Budget {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            input: 0,
+            output: 0,
+            work: 0,
+            fields: 0,
+            depth: 0,
+            depth_hit: false,
+            output_hit: None,
+        }
+    }
+
+    /// Counts input bytes. Call it before `output` for the same bytes, the ratio depends on it.
+    pub fn input(&mut self, n: usize) -> Result<(), LimitKind> {
+        add(
+            &mut self.input,
+            bytes(n),
+            self.limits.body_bytes,
+            LimitKind::Body,
+        )
+    }
+
+    /// Counts output bytes, for both `output_bytes` and `ratio`.
+    pub fn output(&mut self, n: usize) -> Result<(), LimitKind> {
+        if let Some(kind) = self.output_hit {
+            return Err(kind);
+        }
+        let result = add(
+            &mut self.output,
+            bytes(n),
+            self.limits.output_bytes,
+            LimitKind::Output,
+        )
+        .and_then(|()| {
+            let allowed = self.input.saturating_mul(u64::from(self.limits.ratio));
+            if self.output > RATIO_FREE_BYTES && self.output > allowed {
+                Err(LimitKind::Ratio)
+            } else {
+                Ok(())
+            }
+        });
+        self.output_hit = result.err();
+        result
+    }
+
+    /// Counts bytes that are looked at.
+    pub fn work(&mut self, n: usize) -> Result<(), LimitKind> {
+        add(
+            &mut self.work,
+            bytes(n),
+            self.limits.work_bytes,
+            LimitKind::Work,
+        )
+    }
+
+    /// Counts one field.
+    pub fn field(&mut self) -> Result<(), LimitKind> {
+        add(
+            &mut self.fields,
+            1,
+            u64::from(self.limits.fields),
+            LimitKind::Fields,
+        )
+    }
+
+    /// Opens a level. Each `Ok` needs one `leave`, also when the decoder stops early.
+    pub fn enter(&mut self) -> Result<(), LimitKind> {
+        if self.depth_hit || self.depth >= self.limits.depth {
+            self.depth_hit = true;
+            return Err(LimitKind::Depth);
+        }
+        self.depth = self.depth.saturating_add(1);
+        Ok(())
+    }
+
+    /// Closes a level.
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+}
+
+fn bytes(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+fn add(used: &mut u64, n: u64, limit: u64, kind: LimitKind) -> Result<(), LimitKind> {
+    *used = used.saturating_add(n);
+    if *used > limit { Err(kind) } else { Ok(()) }
+}
