@@ -5,7 +5,8 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 /// Decodes URL-encoded fields.
 ///
 /// - The first `=` ends the key. A field without `=` has an empty value.
-/// - Nothing between two separators is not a field.
+/// - Nothing between two separators is a field with an empty key and an empty value. The same goes
+///   for nothing before the first or after the last separator, and for empty input.
 /// - `%XX` becomes a byte and `+` a space, in keys and values. An invalid `%` stays as it is, so
 ///   no input is malformed.
 ///
@@ -93,9 +94,6 @@ impl FieldDecoder {
         budget: &mut Budget,
         sink: &mut dyn Sink,
     ) -> Result<(), LimitKind> {
-        if field.is_empty() {
-            return Ok(());
-        }
         budget.field()?;
         let (key, value) = split_once(field, b'=').unwrap_or((field, &[]));
         let key = decode(key, &mut self.key);

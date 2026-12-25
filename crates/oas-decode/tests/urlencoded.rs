@@ -36,9 +36,14 @@ fn every_occurrence_is_reported() {
 }
 
 #[test]
-fn empty_keys_and_values_are_reported_empty_segments_are_not() {
-    assert_eq!(run(b"=v&k&&").0, kv(&[("", "v"), ("k", "")]));
+fn empty_fields_are_reported() {
+    assert_eq!(
+        run(b"=v&k&&").0,
+        kv(&[("", "v"), ("k", ""), ("", ""), ("", "")])
+    );
     assert_eq!(run(b"=&k=").0, kv(&[("", ""), ("k", "")]));
+    assert_eq!(run(b"&a=1").0, kv(&[("", ""), ("a", "1")]));
+    assert_eq!(run(b"a=1&").0, kv(&[("a", "1"), ("", "")]));
 }
 
 #[test]
@@ -75,8 +80,23 @@ fn any_byte_is_passed_on() {
 }
 
 #[test]
-fn empty_input_is_complete() {
-    assert_eq!(run(b""), (vec![], Outcome::Complete));
+fn empty_input_is_one_empty_field() {
+    assert_eq!(run(b""), (kv(&[("", "")]), Outcome::Complete));
+}
+
+#[test]
+fn empty_fields_count_for_the_field_limit() {
+    let limits = Limits {
+        fields: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_with(b'&', limits, b"&&&"),
+        (
+            kv(&[("", ""), ("", "")]),
+            Outcome::Incomplete(LimitKind::Fields)
+        )
+    );
 }
 
 #[test]
@@ -203,6 +223,43 @@ fn the_limit_that_cuts_first_is_named() {
         run_with(b'&', limits, b"a=12345"),
         (kv(&[("a", "1")]), Outcome::Incomplete(LimitKind::Work))
     );
+}
+
+#[test]
+fn a_limit_hit_by_the_input_counts_before_one_hit_by_the_last_field() {
+    let limits = Limits {
+        body_bytes: 5,
+        output_bytes: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_with(b'&', limits, b"a=12345"),
+        (vec![], Outcome::Incomplete(LimitKind::Body))
+    );
+}
+
+#[test]
+fn a_limit_hit_by_a_field_in_two_pieces_is_named_at_once() {
+    let fields = Limits {
+        fields: 1,
+        ..Limits::default()
+    };
+    let output = Limits {
+        output_bytes: 2,
+        ..Limits::default()
+    };
+    for (limits, kind) in [(fields, LimitKind::Fields), (output, LimitKind::Output)] {
+        let mut budget = Budget::new(limits);
+        let mut sink = Collect::default();
+        let mut decoder = UrlEncoded::new(b'&');
+        assert_eq!(decoder.push(b"a=1&b", &mut budget, &mut sink), Ok(()));
+        assert_eq!(decoder.push(b"=2&", &mut budget, &mut sink), Err(kind));
+        assert_eq!(
+            decoder.finish(&mut budget, &mut sink),
+            Outcome::Incomplete(kind)
+        );
+        assert_eq!(sink.0, kv(&[("a", "1")]));
+    }
 }
 
 #[test]

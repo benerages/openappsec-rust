@@ -12,7 +12,7 @@ pub struct Limits {
     pub depth: u16,
     /// Fields reported to the sink.
     pub fields: u32,
-    /// Encodings inside each other.
+    /// Encodings inside each other. `Budget` does not count them yet, so this has no effect so far.
     pub layers: u8,
     /// Bytes the decoders produce.
     pub output_bytes: u64,

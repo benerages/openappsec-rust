@@ -17,7 +17,7 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 ///
 /// Nothing is decoded after the first byte that does not fit. After a limit was hit, `finish`
 /// still reports the beginning of the string value where the input was cut, as far as the budget
-/// allows. If the input is malformed and a limit was hit, the outcome names the limit.
+/// allows. An escape or a surrogate pair that is cut in the middle is left out of it. If the input is malformed and a limit was hit, the outcome names the limit.
 #[derive(Debug)]
 pub struct Json {
     path: Vec<u8>,

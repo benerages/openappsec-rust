@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Collect, Fields, kv};
+use common::{Collect, Fields, JSON_DOES_NOT_FIT, JSON_ENDS_TOO_EARLY, kv};
 use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, ValueKind};
 
 fn run_with(root: &[u8], limits: Limits, input: &[u8]) -> (Fields, Outcome) {
@@ -219,60 +219,14 @@ fn further_values_are_reported_but_the_input_is_malformed() {
 
 #[test]
 fn the_offset_is_the_first_byte_that_does_not_fit() {
-    for (input, offset) in [
-        (&b"\xef\xbb\xbf1"[..], 0),
-        (b"]", 0),
-        (b"[1}", 2),
-        (b"[1 2]", 3),
-        (b"[1,]", 3),
-        (b"[,1]", 1),
-        (b"{\"a\":1,}", 7),
-        (b"{\"a\":}", 5),
-        (b"{\"a\" 1}", 5),
-        (b"{\"a\":1]", 6),
-        (b"{1:2}", 1),
-        (b"1,2", 1),
-        (b"-x", 1),
-        (b"1.x", 2),
-        (b"1ex", 2),
-        (b"1e+x", 3),
-        (b"trux", 3),
-        (b"\"\\x41\"", 2),
-        (b"\"\\u00g0\"", 5),
-        (b"/x", 1),
-    ] {
+    for &(input, offset) in JSON_DOES_NOT_FIT {
         assert_eq!(run(input).1, Outcome::Malformed { offset }, "{input:?}");
     }
 }
 
 #[test]
 fn input_that_ends_too_early_is_malformed_at_its_end() {
-    for input in [
-        "",
-        " ",
-        "{",
-        "[",
-        "[1",
-        "[1,",
-        "{\"a",
-        "{\"a\"",
-        "{\"a\":",
-        "{\"a\":1",
-        "{\"a\":1,",
-        "\"x",
-        "\"\\",
-        "\"\\u00",
-        "-",
-        "1.",
-        "1e",
-        "1e+",
-        "tru",
-        "/",
-        "/* 1",
-        "1 /*",
-        "1 /",
-        "// 1",
-    ] {
+    for input in JSON_ENDS_TOO_EARLY {
         let offset = u64::try_from(input.len()).unwrap();
         assert_eq!(
             run(input.as_bytes()).1,
@@ -417,6 +371,22 @@ fn a_string_cut_by_a_limit_is_reported_up_to_there() {
                 kv(&[("json.a", "1"), ("json.b", "xAy")]),
                 Outcome::Incomplete(kind)
             )
+        );
+    }
+}
+
+#[test]
+fn an_unfinished_escape_or_pair_at_a_limit_is_left_out() {
+    let input = br#""x\ud83d\ude00y""#;
+    for (body_bytes, found) in [(3, "x"), (6, "x"), (8, "x"), (13, "x"), (14, "x\u{1f600}")] {
+        let limits = Limits {
+            body_bytes,
+            ..Limits::default()
+        };
+        assert_eq!(
+            run_with(b"json", limits, input),
+            (kv(&[("json", found)]), Outcome::Incomplete(LimitKind::Body)),
+            "{body_bytes}"
         );
     }
 }

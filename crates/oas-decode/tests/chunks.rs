@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Collect, Fields, kv};
+use common::{Collect, Fields, JSON_DOES_NOT_FIT, JSON_ENDS_TOO_EARLY, kv};
 use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, UrlEncoded};
 
 fn urlencoded(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
@@ -38,6 +38,7 @@ const URLENCODED: &[&[u8]] = &[
     b"a=%zz%4",
     b"a=%00%ff",
     b"",
+    b"&",
     b"%61+b%zz=1",
     b"=&k=",
     b"a=%",
@@ -76,7 +77,6 @@ fn single_bytes_give_the_same_fields() {
 
 #[test]
 fn every_split_hits_a_limit_at_the_same_place() {
-    let input: &[u8] = b"a=1&b=%323&c=4&d=5";
     let body = Limits {
         body_bytes: 9,
         ..Limits::default()
@@ -95,23 +95,27 @@ fn every_split_hits_a_limit_at_the_same_place() {
     };
     let cut = kv(&[("a", "1"), ("b", "2")]);
     let first = kv(&[("a", "1")]);
-    for at in 0..=input.len() {
-        let (left, right) = input.split_at(at);
-        for (limits, found, kind) in [
-            (body, &cut, LimitKind::Body),
-            (work, &cut, LimitKind::Work),
-            (fields, &first, LimitKind::Fields),
-            (output, &first, LimitKind::Output),
-        ] {
+    // The second input ends right after the field that hits the last two limits.
+    for (input, limits, found, kind) in [
+        (&b"a=1&b=%323&c=4&d=5"[..], body, &cut, LimitKind::Body),
+        (b"a=1&b=%323&c=4&d=5", work, &cut, LimitKind::Work),
+        (b"a=1&b=%323&c=4&d=5", fields, &first, LimitKind::Fields),
+        (b"a=1&b=%323&c=4&d=5", output, &first, LimitKind::Output),
+        (b"a=1&b=%323&", fields, &first, LimitKind::Fields),
+        (b"a=1&b=%323&", output, &first, LimitKind::Output),
+    ] {
+        for at in 0..=input.len() {
+            let (left, right) = input.split_at(at);
             assert_eq!(
                 urlencoded(&[left, right], limits),
                 (found.clone(), Outcome::Incomplete(kind)),
-                "split at {at}"
+                "{input:?} split at {at}"
             );
         }
     }
 }
 
+/// Inputs for JSON, besides the malformed ones in `common`.
 const JSON: &[&[u8]] = &[
     br#"{"a":{"b":[1,"x"]}}"#,
     br#"{"a":{"b":1,"c":[[{"d":2},3],{}],"e":{}},"f":4}"#,
@@ -133,22 +137,17 @@ const JSON: &[&[u8]] = &[
     b"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
     b"\"\xff\"",
     b"{\"k\0\":\"\0\xc3\"}",
-    b"[1}",
-    b"1.x",
-    b"1.",
-    b"trux",
-    b"tru",
-    br#""\x41""#,
-    br#""\u00g0""#,
-    b"/x",
-    b"1 /*",
-    b" ",
-    b"",
 ];
+
+fn all_json() -> impl Iterator<Item = &'static [u8]> {
+    let malformed = JSON_DOES_NOT_FIT.iter().map(|(input, _)| *input);
+    let early = JSON_ENDS_TOO_EARLY.iter().map(|input| input.as_bytes());
+    JSON.iter().copied().chain(malformed).chain(early)
+}
 
 #[test]
 fn every_split_gives_the_same_json_fields() {
-    for input in JSON {
+    for input in all_json() {
         let whole = json(&[input], Limits::default());
         for at in 0..=input.len() {
             let (left, right) = input.split_at(at);
@@ -163,7 +162,7 @@ fn every_split_gives_the_same_json_fields() {
 
 #[test]
 fn single_bytes_give_the_same_json_fields() {
-    for input in JSON {
+    for input in all_json() {
         let bytes: Vec<&[u8]> = input.chunks(1).collect();
         assert_eq!(
             json(&bytes, Limits::default()),
@@ -175,7 +174,7 @@ fn single_bytes_give_the_same_json_fields() {
 
 #[test]
 fn every_split_of_json_hits_a_limit_at_the_same_place() {
-    for input in JSON {
+    for input in all_json() {
         for n in 0..=20u8 {
             let all = [
                 Limits {

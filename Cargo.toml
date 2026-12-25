@@ -13,7 +13,8 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# clippy.toml allows these in tests.
+# clippy.toml allows most of these in #[test] functions. Helper functions in tests need an `allow`
+# at the top of their file.
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

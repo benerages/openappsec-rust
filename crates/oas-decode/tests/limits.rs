@@ -101,6 +101,26 @@ fn huge_counts_do_not_wrap() {
     let mut b = Budget::new(Limits::default());
     assert_eq!(b.input(usize::MAX), Err(LimitKind::Body));
     assert_eq!(b.input(usize::MAX), Err(LimitKind::Body));
+    // One more would be 0 if the count wrapped.
+    let mut b = Budget::new(Limits::default());
+    assert_eq!(b.input(usize::MAX), Err(LimitKind::Body));
+    assert_eq!(b.input(1), Err(LimitKind::Body));
+    assert_eq!(b.work(usize::MAX), Err(LimitKind::Work));
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+    assert_eq!(b.output(usize::MAX), Err(LimitKind::Output));
+    assert_eq!(b.output(1), Err(LimitKind::Output));
+}
+
+#[test]
+fn a_huge_ratio_does_not_wrap() {
+    let mut b = Budget::new(Limits {
+        body_bytes: u64::MAX,
+        output_bytes: u64::MAX,
+        ratio: 2,
+        ..Limits::default()
+    });
+    b.input(usize::MAX / 2 + 1).unwrap();
+    assert_eq!(b.output(1 << 20), Ok(()));
 }
 
 #[test]
