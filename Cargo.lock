@@ -29,6 +29,7 @@ name = "oas-eval"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "oas-decode",
  "serde",
  "serde_json",
 ]

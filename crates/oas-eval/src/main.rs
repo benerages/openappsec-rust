@@ -8,6 +8,7 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
+use oas_eval::compare::{Allowed, compare};
 use oas_eval::corpus::read_cases;
 use oas_eval::import::import;
 use oas_eval::replay::{Options, Target, replay};
@@ -18,8 +19,10 @@ usage:
   oas-eval replay --target http://HOST[:PORT] --cases FILE --out REPORT.json
                   [--connections 1] [--block-status 403] [--source-header NAME]
   oas-eval import --set NAME --class CLASS [--first-id 1] IN.json OUT.jsonl
+  oas-eval compare --oracle ANSWERS.jsonl --cases CASES.jsonl --allow DIFFERENCES.md
 
-exit codes: 0 complete, 1 could not start or import, 2 incomplete run
+exit codes: 0 complete, 1 could not start or import, 2 incomplete run,
+            3 a difference that is not listed
 ";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -175,12 +178,37 @@ fn run_import(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_compare(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    let mut arguments = Arguments::parse(arguments, &["oracle", "cases", "allow"])?;
+    let oracle = arguments.required("oracle")?;
+    let cases = arguments.required("cases")?;
+    let allow = arguments.required("allow")?;
+    let [] = arguments.others("only options")?;
+
+    let document =
+        fs::read_to_string(&allow).map_err(|error| format!("cannot read {allow}: {error}"))?;
+    let allowed = Allowed::parse(&document).map_err(|error| format!("{allow}: {error}"))?;
+    let result = compare(open(&cases)?, open(&oracle)?, &allowed);
+    if let Some(stop) = &result.stopped {
+        writeln!(io::stderr(), "The run ended early: {stop}")?;
+    }
+    write!(io::stdout(), "{result}")?;
+    Ok(if !result.is_complete() {
+        ExitCode::from(2)
+    } else if result.unexplained > 0 {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments.next().unwrap_or_default();
     let result = match command.to_str() {
         Some("replay") => run_replay(arguments),
         Some("import") => run_import(arguments),
+        Some("compare") => run_compare(arguments),
         _ => Err(USAGE.into()),
     };
     result.unwrap_or_else(|error| {
