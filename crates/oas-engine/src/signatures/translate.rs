@@ -84,6 +84,7 @@ enum Purpose {
 
 /// Translates a pattern. `list` is its list in the model or its name. A pattern that is neither in
 /// a list nor known for its ranges only says yes or no: its range can include a LF at the end.
+/// A pattern of a list is refused if its named group can match without a byte.
 pub fn translate(list: &str, pcre2: &str) -> Result<Translated, String> {
     let purpose = if LISTS.contains(&list) {
         Purpose::List
@@ -149,6 +150,10 @@ struct Open {
     branches: bool,
     /// Whether a branch before the last `|` ends with `$`.
     ended: bool,
+    /// Whether the branch so far always takes a byte.
+    takes: bool,
+    /// Whether a branch before the last `|` can match without a byte.
+    empty: bool,
 }
 
 struct Translator {
@@ -163,6 +168,10 @@ struct Translator {
     ended: bool,
     /// What stands after the named group.
     after: Option<&'static str>,
+    /// Whether the branch took a byte before the last item.
+    took: bool,
+    /// Whether the last group that ended can match without a byte.
+    empty: bool,
 }
 
 impl Translator {
@@ -176,6 +185,8 @@ impl Translator {
             place: EndPlace::Any,
             ended: false,
             after: None,
+            took: false,
+            empty: false,
         }
     }
 
@@ -200,6 +211,10 @@ impl Translator {
         }
         if !self.open.is_empty() {
             return Err("a group has no end".to_owned());
+        }
+        // The last group that ended is the named one.
+        if self.purpose == Purpose::List && self.empty {
+            return Err("it can match an empty text".to_owned());
         }
         let text = self.out;
         Ok(match (self.after, self.purpose) {
@@ -240,12 +255,19 @@ impl Translator {
             Some(')') => {
                 let group = self.open.pop().ok_or("a group has no start")?;
                 self.ended |= group.ended;
-                Ok(self.item(")", Last::Item, after))
+                let rest = self.item(")", Last::Item, after);
+                self.empty = group.empty || !group.takes;
+                if self.empty {
+                    self.last_is_optional();
+                }
+                Ok(rest)
             }
             Some('|') => {
                 if let Some(group) = self.open.last_mut() {
                     group.branches = true;
                     group.ended |= self.ended;
+                    group.empty |= !group.takes;
+                    group.takes = false;
                 }
                 self.ended = false;
                 Ok(self.item("|", Last::Nothing, after))
@@ -264,13 +286,12 @@ impl Translator {
                     let boundary = if after.starts_with('b') { r"\b" } else { r"\B" };
                     return Ok(self.item(boundary, Last::Nothing, rest));
                 }
-                self.last = Last::Item;
-                self.escape(after).map(|(_, rest)| rest)
+                let (_, rest) = self.escape(after)?;
+                Ok(self.item("", Last::Item, rest))
             }
             Some(char) if char != '(' => {
-                self.last = Last::Item;
                 self.literal(char);
-                Ok(after)
+                Ok(self.item("", Last::Item, after))
             }
             _ => Err(unknown(rest)),
         }
@@ -279,14 +300,33 @@ impl Translator {
     fn item<'a>(&mut self, text: &str, last: Last, rest: &'a str) -> &'a str {
         self.out.push_str(text);
         self.last = last;
+        if let Some(group) = self.open.last_mut().filter(|_| last == Last::Item) {
+            self.took = group.takes;
+            group.takes = true;
+        }
         rest
+    }
+
+    /// The last item can match without a byte.
+    fn last_is_optional(&mut self) {
+        if let Some(group) = self.open.last_mut() {
+            group.takes = self.took;
+        }
     }
 
     /// A quantifier of `length` bytes and what makes it lazy.
     fn quantifier<'a>(&mut self, rest: &'a str, length: usize) -> Result<&'a str, String> {
         let (quantifier, after) = rest.split_at_checked(length).unwrap_or((rest, ""));
         match self.last {
-            Last::Item => Ok(self.item(quantifier, Last::Quantifier, after)),
+            Last::Item => {
+                let digits = quantifier.trim_start_matches(['{', '0']);
+                if matches!(quantifier, "*" | "?")
+                    || (digits != quantifier && digits.starts_with([',', '}']))
+                {
+                    self.last_is_optional();
+                }
+                Ok(self.item(quantifier, Last::Quantifier, after))
+            }
             Last::Quantifier if quantifier == "?" => Ok(self.item("?", Last::Nothing, after)),
             // Possessive. Nothing follows that could take a part back, so the answer is the same.
             // In Rust it repeats the item once more, so the range is another one.

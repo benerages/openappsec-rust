@@ -101,6 +101,50 @@ fn an_empty_match_inside_of_a_value_is_an_error() {
 }
 
 #[test]
+fn a_list_pattern_needs_a_byte_in_each_alternative() {
+    for pattern in [
+        // Only a value with another word character than "a" has an empty match.
+        r"(?P<x>[a ]|(?<!\w)\b)",
+        r"(?P<x>[a ]|(?<!\w)\bb*)",
+        r"(?P<x>b?\B)",
+        "(?P<x>a|)",
+        "(?P<x>|a)",
+        "(?P<x>a|(b|c*)d*)",
+        "(?P<x>(a?)+)",
+        "(?P<x>(ab?)*?)",
+        "(?P<x>a{0}b{0,}c{0,3}d{00})",
+        r"(?P<x>[ab]*(?>.|[\r\n])?(?>\b)(?<!\w)^)",
+        "(?P<x>^(a*)$)",
+    ] {
+        let (name, reason) = appended_error(pattern);
+        assert_eq!(name, "x");
+        assert!(reason.contains("empty"), "{pattern}: {reason}");
+    }
+}
+
+#[test]
+fn a_list_pattern_with_a_byte_in_each_alternative_loads() {
+    let mut model: Value = serde_json::from_str(&MODEL).unwrap();
+    let list = &mut model["waap_signatures"]["resp_body_words_regex_list"];
+    let patterns = list.as_array_mut().unwrap();
+    for pattern in [
+        "(?P<x>a?b)",
+        "(?P<x>ba?)",
+        "(?P<x>a+?)",
+        "(?P<x>a|b*c|(d|e){2,}|f{1})",
+        "(?P<x>(a*b)+)",
+        r"(?P<x>\ba(c|)$)",
+        "(?P<x>[ab]c*)",
+        r"(?P<x>\x00?.)",
+    ] {
+        patterns.push(json!(pattern));
+    }
+    if let Err(error) = Signatures::from_json(&model) {
+        panic!("{error}");
+    }
+}
+
+#[test]
 fn a_text_written_by_hand_is_no_list_pattern_without_a_name() {
     for pattern in [
         r"^(?>.{1,100}?&){2,}",
@@ -113,7 +157,7 @@ fn a_text_written_by_hand_is_no_list_pattern_without_a_name() {
 }
 
 #[test]
-fn an_empty_list_is_an_error_with_its_name() {
+fn an_empty_entry_is_an_error_with_its_name() {
     for name in [
         "specific_acuracy_keywords_regex_list",
         "words_regex_list",
@@ -121,8 +165,14 @@ fn an_empty_list_is_an_error_with_its_name() {
         "resp_body_words_regex_list",
         "resp_body_pattern_regex_list",
         "precondition_keys",
+        "headers_re",
+        "format_types_regex_list",
+        "attack_types_map",
     ] {
-        let error = error_after(|signatures| signatures[name] = json!([]));
+        let error = error_after(|signatures| {
+            let is_list = signatures[name].is_array();
+            signatures[name] = if is_list { json!([]) } else { json!({}) };
+        });
         assert!(
             matches!(&error, LoadError::Json(text) if text.contains(name) && text.contains("empty")),
             "{error}"

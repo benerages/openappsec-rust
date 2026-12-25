@@ -32,9 +32,10 @@ The file is JSON. The object `waap_signatures` has these entries:
 | `user_agent_prefix_re` | 1 | removed from the value |  |
 
 - An entry that is missing, a pattern that cannot be translated, a pattern under two words and a number that is not valid are load errors. There is no partial model.
-- A list pattern has the form `(?P<name>...)` with exactly one named group around the whole pattern. Anything else is an error, and so is a list pattern that matches the empty string or an empty place inside of a value. The match is the text of this group.
+- A list pattern has the form `(?P<name>...)` with exactly one named group around the whole pattern. Anything else is an error. The match is the text of this group.
+- Each alternative of a list pattern must take at least one byte. The translator checks this from the items of the pattern and not with values: `^`, `$` and the conditions on a boundary take no byte, an item with `*`, `?` or `{0,…}` can take none, and a group takes one only if all its alternatives do. So a pattern such as `(?P<x>a|\b)` or `(?P<x>a*$)` is an error. A text written by hand is not checked again.
 - Names are not unique: `xss_html_special` stands at `words_regex_list` 56 to 60. A pattern is identified by its list and its index from 0.
-- An empty list of patterns and an empty `precondition_keys` are load errors.
+- An empty list of patterns is a load error. The same holds for `precondition_keys`, `headers_re`, `format_types_regex_list` and `attack_types_map`.
 - Every request pattern has an entry in `preconditions`. Its word must be able to become active: as the empty word or a form of a key, by a `set` of such a word, or by an `and_condition` with enough of these words. Anything else is a load error.
 - There are 1576 patterns for requests, 364 for responses and 65 single ones.
 

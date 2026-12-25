@@ -6,9 +6,7 @@ use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
 use crate::LoadError;
-use crate::signatures::translate::{
-    Pattern, Translated, compile, find_named, group_name, translate,
-};
+use crate::signatures::translate::{Pattern, Translated, compile, group_name, translate};
 use crate::signatures::{List, PatternId};
 
 const NO_REGEX: &str = "_noregex";
@@ -446,29 +444,10 @@ fn list_pattern(list: List, index: usize, pcre2: &str) -> Result<Compiled, Strin
         Translated::Named(text) => Search::Named(compile(list, &text)?),
         Translated::Function(_) => return Err("a function has no ranges".to_owned()),
     };
-    if matches_empty(&search) {
-        return Err("it matches an empty text".to_owned());
-    }
     Ok(Compiled {
         id,
         name: name.to_owned(),
         search,
-    })
-}
-
-/// Searches each place of values that have every pair of neighbours: the start or the end, a word
-/// character and another byte. A pattern without a length cannot ask for more.
-fn matches_empty(search: &Search) -> bool {
-    let values: [&[u8]; 7] = [b"", b"a", b" ", b"aa", b"a ", b" a", b"  "];
-    values.iter().any(|value| {
-        (0..=value.len()).any(|start| {
-            let range = match search {
-                Search::Literal(_) => None,
-                Search::Whole(regex) => regex.find_at(value, start).map(|found| found.range()),
-                Search::Named(regex) => find_named(regex, value, start),
-            };
-            range.is_some_and(|range| range.is_empty())
-        })
     })
 }
 
@@ -512,9 +491,13 @@ fn strings<'m>(model: &'m Value, name: &'static str) -> Result<Vec<&'m str>, Loa
 fn filled<'m>(model: &'m Value, name: &'static str) -> Result<Vec<&'m str>, LoadError> {
     let list = strings(model, name)?;
     if list.is_empty() {
-        return Err(LoadError::Json(format!("{name} is empty")));
+        return Err(is_empty(name));
     }
     Ok(list)
+}
+
+fn is_empty(name: &str) -> LoadError {
+    LoadError::Json(format!("{name} is empty"))
 }
 
 fn string_list(list: &Value) -> Option<Vec<&str>> {
@@ -527,6 +510,18 @@ fn object<'m>(model: &'m Value, name: &'static str) -> Result<&'m Map<String, Va
         .ok_or_else(|| wrong_form(name))
 }
 
+/// The same, but an empty object is an error.
+fn filled_object<'m>(
+    model: &'m Value,
+    name: &'static str,
+) -> Result<&'m Map<String, Value>, LoadError> {
+    let object = object(model, name)?;
+    if object.is_empty() {
+        return Err(is_empty(name));
+    }
+    Ok(object)
+}
+
 fn entry_pattern(model: &Value, name: &'static str) -> Result<Regex, LoadError> {
     let pcre2 = entry(model, name)?.as_str();
     single(name, pcre2.ok_or_else(|| wrong_form(name))?)
@@ -537,7 +532,7 @@ fn named_patterns(
     model: &Value,
     name: &'static str,
 ) -> Result<BTreeMap<String, Pattern>, LoadError> {
-    let patterns = object(model, name)?.iter().map(|(key, pcre2)| {
+    let patterns = filled_object(model, name)?.iter().map(|(key, pcre2)| {
         let pcre2 = pcre2.as_str().ok_or_else(|| wrong_form(name))?;
         Ok((key.clone(), Pattern::new(name, key, pcre2)?))
     });
@@ -546,7 +541,7 @@ fn named_patterns(
 
 fn attack_types(model: &Value) -> Result<BTreeMap<String, Vec<String>>, LoadError> {
     let name = "attack_types_map";
-    let types = object(model, name)?.iter().map(|(pattern, types)| {
+    let types = filled_object(model, name)?.iter().map(|(pattern, types)| {
         let types = string_list(types).ok_or_else(|| wrong_form(name))?;
         let types = types.into_iter().map(str::to_owned).collect();
         Ok((pattern.clone(), types))
