@@ -426,20 +426,24 @@ impl Json {
                 };
                 (escape, rest)
             }
-            Escape::Unicode { high, digits, unit } => {
-                let Some((&byte, rest)) = data.split_first() else {
-                    return Ok(data);
-                };
-                let Some(digit) = char::from(byte).to_digit(16) else {
-                    return Err(Stop::Malformed(data));
-                };
-                let unit = (unit << 4) | u16::try_from(digit).unwrap_or(0);
-                let escape = if digits < 3 {
-                    Escape::Unicode {
-                        high,
-                        digits: digits.saturating_add(1),
-                        unit,
-                    }
+            Escape::Unicode {
+                high,
+                mut digits,
+                mut unit,
+            } => {
+                let mut rest = data;
+                while digits < 4
+                    && let Some((&byte, after)) = rest.split_first()
+                {
+                    let Some(digit) = char::from(byte).to_digit(16) else {
+                        return Err(Stop::Malformed(rest));
+                    };
+                    unit = (unit << 4) | u16::try_from(digit).unwrap_or(0);
+                    digits = digits.saturating_add(1);
+                    rest = after;
+                }
+                let escape = if digits < 4 {
+                    Escape::Unicode { high, digits, unit }
                 } else {
                     Escape::Outside {
                         high: self.unit(high, unit),

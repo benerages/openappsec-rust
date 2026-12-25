@@ -15,9 +15,9 @@ use crate::{Budget, LimitKind, Outcome, Sink, ValueKind};
 #[derive(Debug)]
 pub struct UrlEncoded {
     separator: u8,
-    /// The undecoded beginning of a field whose end is not known yet.
+    /// The undecoded beginning of a field whose end is not known yet. Fields with something to
+    /// decode are decoded in here. The memory is kept to be used again.
     open: Vec<u8>,
-    decoder: FieldDecoder,
     hit: Option<LimitKind>,
 }
 
@@ -27,7 +27,6 @@ impl UrlEncoded {
         Self {
             separator,
             open: Vec::new(),
-            decoder: FieldDecoder::default(),
             hit: None,
         }
     }
@@ -51,7 +50,7 @@ impl UrlEncoded {
 
     /// Reports the last field and says how decoding ended.
     pub fn finish(mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Outcome {
-        let last = self.decoder.report(&self.open, budget, sink);
+        let last = report_encoded(&mut self.open, budget, sink);
         match self.hit.or(last.err()) {
             Some(kind) => Outcome::Incomplete(kind),
             None => Outcome::Complete,
@@ -66,11 +65,12 @@ impl UrlEncoded {
     ) -> Result<(), LimitKind> {
         while let Some((field, rest)) = split_once(data, self.separator) {
             data = rest;
-            if self.open.is_empty() {
-                self.decoder.report(field, budget, sink)?;
+            if self.open.is_empty() && !field.iter().any(is_encoded) {
+                let (key, value) = split_once(field, b'=').unwrap_or((field, &[]));
+                report(key, value, budget, sink)?;
             } else {
                 self.open.extend_from_slice(field);
-                let result = self.decoder.report(&self.open, budget, sink);
+                let result = report_encoded(&mut self.open, budget, sink);
                 self.open.clear();
                 result?;
             }
@@ -80,28 +80,29 @@ impl UrlEncoded {
     }
 }
 
-/// Decodes whole fields. The buffers are kept to be used again.
-#[derive(Debug, Default)]
-struct FieldDecoder {
-    key: Vec<u8>,
-    value: Vec<u8>,
+/// Decodes a field in place and reports it.
+fn report_encoded(
+    field: &mut [u8],
+    budget: &mut Budget,
+    sink: &mut dyn Sink,
+) -> Result<(), LimitKind> {
+    let key_len = split_once(field, b'=').map_or(field.len(), |(key, _)| key.len());
+    let (key, value) = field.split_at_mut_checked(key_len).unwrap_or_default();
+    // The first byte of the rest is the `=`.
+    let value = value.get_mut(1..).unwrap_or_default();
+    report(decode(key), decode(value), budget, sink)
 }
 
-impl FieldDecoder {
-    fn report(
-        &mut self,
-        field: &[u8],
-        budget: &mut Budget,
-        sink: &mut dyn Sink,
-    ) -> Result<(), LimitKind> {
-        budget.field()?;
-        let (key, value) = split_once(field, b'=').unwrap_or((field, &[]));
-        let key = decode(key, &mut self.key);
-        let value = decode(value, &mut self.value);
-        budget.output(key.len().saturating_add(value.len()))?;
-        sink.field(key, value, ValueKind::Text);
-        Ok(())
-    }
+fn report(
+    key: &[u8],
+    value: &[u8],
+    budget: &mut Budget,
+    sink: &mut dyn Sink,
+) -> Result<(), LimitKind> {
+    budget.field()?;
+    budget.output(key.len().saturating_add(value.len()))?;
+    sink.field(key, value, ValueKind::Text);
+    Ok(())
 }
 
 fn split_once(data: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
@@ -110,29 +111,32 @@ fn split_once(data: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
     Some((left, right.get(1..)?))
 }
 
-/// Returns `raw` itself if there is nothing to decode, else the content of `buffer`.
-fn decode<'a>(raw: &'a [u8], buffer: &'a mut Vec<u8>) -> &'a [u8] {
-    let is_plain = |b: &u8| !matches!(b, b'%' | b'+');
-    if raw.iter().all(is_plain) {
-        return raw;
-    }
-    buffer.clear();
-    let mut rest = raw;
-    while let Some((&byte, after)) = rest.split_first() {
-        rest = after;
-        match (byte, after) {
-            (b'+', _) => buffer.push(b' '),
-            (b'%', [high, low, after @ ..]) => match (hex(*high), hex(*low)) {
-                (Some(high), Some(low)) => {
-                    buffer.push((high << 4) | low);
-                    rest = after;
-                }
-                _ => buffer.push(byte),
+fn is_encoded(byte: &u8) -> bool {
+    matches!(byte, b'%' | b'+')
+}
+
+/// Decodes in place and returns the decoded part, which is never longer.
+fn decode(data: &mut [u8]) -> &[u8] {
+    let Some(first) = data.iter().position(is_encoded) else {
+        return data;
+    };
+    let (mut from, mut to) = (first, first);
+    while let Some((&byte, after)) = data.get(from..).and_then(<[u8]>::split_first) {
+        let (decoded, len) = match (byte, after) {
+            (b'+', _) => (b' ', 1),
+            (b'%', [high, low, ..]) => match (hex(*high), hex(*low)) {
+                (Some(high), Some(low)) => ((high << 4) | low, 3),
+                _ => (byte, 1),
             },
-            _ => buffer.push(byte),
+            _ => (byte, 1),
+        };
+        if let Some(place) = data.get_mut(to) {
+            *place = decoded;
         }
+        from = from.saturating_add(len);
+        to = to.saturating_add(1);
     }
-    buffer
+    data.get(..to).unwrap_or_default()
 }
 
 fn hex(digit: u8) -> Option<u8> {
