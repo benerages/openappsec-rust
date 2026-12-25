@@ -3,12 +3,25 @@
 mod common;
 
 use common::{Collect, Fields, kv};
-use oas_decode::{Budget, LimitKind, Limits, Outcome, UrlEncoded};
+use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, UrlEncoded};
 
 fn urlencoded(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
     let mut budget = Budget::new(limits);
     let mut sink = Collect::default();
     let mut decoder = UrlEncoded::new(b'&');
+    for piece in pieces {
+        if decoder.push(piece, &mut budget, &mut sink).is_err() {
+            break;
+        }
+    }
+    let outcome = decoder.finish(&mut budget, &mut sink);
+    (sink.0, outcome)
+}
+
+fn json(pieces: &[&[u8]], limits: Limits) -> (Fields, Outcome) {
+    let mut budget = Budget::new(limits);
+    let mut sink = Collect::default();
+    let mut decoder = Json::new(b"json");
     for piece in pieces {
         if decoder.push(piece, &mut budget, &mut sink).is_err() {
             break;
@@ -97,4 +110,114 @@ fn every_split_hits_a_limit_at_the_same_place() {
             );
         }
     }
+}
+
+const JSON: &[&[u8]] = &[
+    br#"{"a":{"b":[1,"x"]}}"#,
+    br#"{"a":{"b":1,"c":[[{"d":2},3],{}],"e":{}},"f":4}"#,
+    br#"{"a":1,"a":2}"#,
+    br#"{"":1,"a":{"":2,"":{"b":3}},"c":""}"#,
+    br#"{"a":"\u003cb\u003e"}"#,
+    br#"{"\u0061\n":"x\"\\\/\b\f\n\r\ty"}"#,
+    br#""\u0000\u00e9\u20AC""#,
+    br#""\ud83d\ude00\ud800'\ud800\n\ud800\u0027\ud800\ud83d\ude00\udc00\ud800""#,
+    br#"{"a":true,"b":null,"c":false}"#,
+    b"[0,-0,12,-1.50,1e5,1E+05,0.1e-10]",
+    b"-1.5e+10",
+    b" /* \" * **/ {\t\"a\"\n:\r1 // }\n\x0b,\x0c\"b\"/**/:[ ] , \"c\":2/**/} // end",
+    br#"{"a":1} x"#,
+    br#"{"a":1} {"b":2} x"#,
+    b"01-2\"x\"true",
+    br#"{"a":"#,
+    br#"{"a":"x"#,
+    b"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+    b"\"\xff\"",
+    b"{\"k\0\":\"\0\xc3\"}",
+    b"[1}",
+    b"1.x",
+    b"1.",
+    b"trux",
+    b"tru",
+    br#""\x41""#,
+    br#""\u00g0""#,
+    b"/x",
+    b"1 /*",
+    b" ",
+    b"",
+];
+
+#[test]
+fn every_split_gives_the_same_json_fields() {
+    for input in JSON {
+        let whole = json(&[input], Limits::default());
+        for at in 0..=input.len() {
+            let (left, right) = input.split_at(at);
+            assert_eq!(
+                json(&[left, right], Limits::default()),
+                whole,
+                "{input:?} split at {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn single_bytes_give_the_same_json_fields() {
+    for input in JSON {
+        let bytes: Vec<&[u8]> = input.chunks(1).collect();
+        assert_eq!(
+            json(&bytes, Limits::default()),
+            json(&[input], Limits::default()),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn every_split_of_json_hits_a_limit_at_the_same_place() {
+    for input in JSON {
+        for n in 0..=20u8 {
+            let all = [
+                Limits {
+                    body_bytes: n.into(),
+                    ..Limits::default()
+                },
+                Limits {
+                    work_bytes: n.into(),
+                    ..Limits::default()
+                },
+                Limits {
+                    output_bytes: n.into(),
+                    ..Limits::default()
+                },
+                Limits {
+                    fields: n.into(),
+                    ..Limits::default()
+                },
+                Limits {
+                    depth: n.into(),
+                    ..Limits::default()
+                },
+            ];
+            for limits in all {
+                let whole = json(&[input], limits);
+                for at in 0..=input.len() {
+                    let (left, right) = input.split_at(at);
+                    assert_eq!(
+                        json(&[left, right], limits),
+                        whole,
+                        "{input:?} split at {at} with {limits:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_path_repeated_in_many_pieces_is_not_a_ratio() {
+    let input = format!("{{\"{}\":[1{}]}}", "k".repeat(500), ",1".repeat(1999));
+    let pieces: Vec<&[u8]> = input.as_bytes().chunks(100).collect();
+    let (fields, outcome) = json(&pieces, Limits::default());
+    assert_eq!((fields.len(), outcome), (2000, Outcome::Complete));
 }

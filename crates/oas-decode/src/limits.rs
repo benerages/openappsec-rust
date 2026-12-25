@@ -54,6 +54,8 @@ pub struct Budget {
     limits: Limits,
     input: u64,
     output: u64,
+    /// Bytes counted by `repeat`.
+    repeated: u64,
     work: u64,
     fields: u64,
     depth: u16,
@@ -68,6 +70,7 @@ impl Budget {
             limits,
             input: 0,
             output: 0,
+            repeated: 0,
             work: 0,
             fields: 0,
             depth: 0,
@@ -102,13 +105,8 @@ impl Budget {
         if let Some(kind) = self.output_hit {
             return Err(kind);
         }
-        let result = add(
-            &mut self.output,
-            bytes(n),
-            self.limits.output_bytes,
-            LimitKind::Output,
-        )
-        .and_then(|()| {
+        let limit = self.limits.output_bytes.saturating_sub(self.repeated);
+        let result = add(&mut self.output, bytes(n), limit, LimitKind::Output).and_then(|()| {
             let allowed = self.input.saturating_mul(u64::from(self.limits.ratio));
             if self.output > RATIO_FREE_BYTES && self.output > allowed {
                 Err(LimitKind::Ratio)
@@ -116,6 +114,18 @@ impl Budget {
                 Ok(())
             }
         });
+        self.output_hit = result.err();
+        result
+    }
+
+    /// Counts bytes that are reported again, such as the path of a field. They count for
+    /// `output_bytes` but not for `ratio`: a long path before many short values is normal.
+    pub(crate) fn repeat(&mut self, n: usize) -> Result<(), LimitKind> {
+        if let Some(kind) = self.output_hit {
+            return Err(kind);
+        }
+        let limit = self.limits.output_bytes.saturating_sub(self.output);
+        let result = add(&mut self.repeated, bytes(n), limit, LimitKind::Output);
         self.output_hit = result.err();
         result
     }
