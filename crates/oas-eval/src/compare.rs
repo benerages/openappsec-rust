@@ -706,6 +706,84 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // XML.
+        (
+            Parser::Xml,
+            &[b"<a k=\"x&amp;y&lt;\">t</a>"],
+            &[(b"a.k", b"x&#38;y<"), (b"a", b"t")],
+            false,
+        ),
+        (Parser::Xml, &[b"<a>]]></a>"], &[(b"a", b"]>")], true),
+        (
+            Parser::Xml,
+            &[b"<?xml version=\"1.0\" encoding=\"utf-16\"?><a>x</a>"],
+            &[],
+            true,
+        ),
+        (
+            Parser::Xml,
+            &[b"<n:a k=\"1\" k=\"1\">&foo;</n:a>"],
+            &[(b"a.k", b"1"), (b"a.k", b"1"), (b"a", b"")],
+            false,
+        ),
+        (
+            Parser::Xml,
+            &[b"<a>x &foo; &lt;b&gt; y</a>"],
+            &[(b"a", b"xby")],
+            false,
+        ),
+        (Parser::Xml, &[b"<a>x<b</a>"], &[(b"a.b", b"")], true),
+        (
+            Parser::Xml,
+            &[b"<a>\xc3\xa4", &[b'x'; 298], b" y</a>"],
+            {
+                const TEXT: [u8; 301] = {
+                    let mut text = [b'x'; 301];
+                    text[0] = 0xc3;
+                    text[1] = 0xa4;
+                    text[300] = b'y';
+                    text
+                };
+                &[(b"a", &TEXT)]
+            },
+            false,
+        ),
+        (
+            Parser::Xml,
+            &[
+                b"<r><p.q><",
+                &[b'A'; 500],
+                b"><",
+                &[b'B'; 600],
+                b"><m>1</m></",
+                &[b'B'; 600],
+                b"><n>2</n></",
+                &[b'A'; 500],
+                b"><o>3</o></p.q><s>4</s></r>",
+            ],
+            {
+                /// `r.p.q.`, the letters A, a dot, all letters B that fit, a dot and `last`.
+                const fn path<const LEN: usize>(last: u8) -> [u8; LEN] {
+                    let mut path = [b'B'; LEN];
+                    let mut at = 0;
+                    while at < 506 {
+                        path[at] = if at < 6 { b"r.p.q."[at] } else { b'A' };
+                        at += 1;
+                    }
+                    path[506] = b'.';
+                    path[LEN - 2] = b'.';
+                    path[LEN - 1] = last;
+                    path
+                }
+                &[
+                    (&path::<1109>(b'm'), b"1"),
+                    (&path::<508>(b'n'), b"2"),
+                    (b"r.p.q.o", b"3"),
+                    (b"r.p.s", b"4"),
+                ]
+            },
+            false,
+        ),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {

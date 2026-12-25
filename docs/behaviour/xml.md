@@ -16,6 +16,7 @@ The decoder collects the whole input and decodes it at the end, so the result do
 - The path has the names of the open elements from the root on, with dots between them. Names keep their case and are not escaped. A dot in a name does not change the paths of the elements after it, however long the path is. Entry `xml-long-path`.
 - A prefix with its colon is removed from the names of elements and attributes: `n:a` is `a`. A name with several colons, or with one at its start or end, stays as it is.
 - `xmlns` and names with the prefix `xmlns` are no attributes.
+- A byte that is not valid in UTF-8 stays as it is in a name. The input is `Malformed`.
 - Open elements count for the limit `depth`.
 
 ## Text
@@ -29,7 +30,7 @@ The text of an element consists of pieces. Each piece is trimmed at both ends (s
 | a `&` that begins no complete reference | what is left out after it, see "Errors", belongs to no piece. So `a & b` gives the pieces `a ` and ` b`, and the text `ab` |
 | a control character that is left out | |
 | CR LF | the CR is removed, the next piece begins with the LF |
-| CR without LF, or the first byte from 0x80 | from here on up to the next `<` or `&`, everything is one piece. In it, CR LF and CR become LF |
+| CR without LF, a CR directly after CR LF, or the first byte from 0x80 | from here on up to the next `<` or `&`, everything is one piece. In it, CR LF and CR become LF |
 
 Pieces have no greatest length. Entry `xml-text-300`. In a CDATA section, the text is one piece and its line ends stay as they are.
 
@@ -40,7 +41,7 @@ Pieces have no greatest length. Entry `xml-text-300`. In a CDATA section, the te
 | `&lt;` `&gt;` `&amp;` `&quot;` `&apos;` | the character, also if the document declares an entity with this name. Entries `xml-reference-kept` for text, `xml-attribute-ampersand` for `&amp;` and `&#38;` in attributes |
 | `&#60;` `&#x3c;` | the character in UTF-8 |
 | `&#0;` and other numbers that are no character | left out, and the input is `Malformed`. A surrogate gives its three bytes |
-| Entity that the document declares with a value | the value as text, with the references in it. It counts for the limits `output_bytes`, `ratio` and `work_bytes`. A reference to an entity inside its own value stays as text. Entry `xml-reference-kept` |
+| Entity that the document declares with a value | the value as text, with the references in it. It counts for the limits `output_bytes`, `ratio` and `work_bytes`. A reference to an entity inside its own value stays as text, and so does what begins no complete reference in it. Entry `xml-reference-kept` |
 | Any other entity | the reference stays as text, such as `&foo;`. This is no error. Entry `xml-reference-kept` |
 
 ## Attribute values
@@ -53,12 +54,12 @@ Pieces have no greatest length. Entry `xml-text-300`. In a CDATA section, the te
 | Input | Read as |
 |---|---|
 | UTF-8, with or without byte order mark | UTF-8 |
-| UTF-16 with a byte order mark, or starting with `<?xml` in UTF-16 | UTF-16, big or little endian. A declared encoding of the same kind changes nothing |
+| UTF-16 with a byte order mark, or starting with `<?` in UTF-16 | UTF-16, big or little endian |
 | declares `ISO-8859-1` or `windows-1252` | this encoding |
 | declares `US-ASCII` | UTF-8, where a byte from 0x80 is an error |
 | declares anything else, or `UTF-16` in text that is not UTF-16 | UTF-8, and the input is `Malformed` |
 
-The names have no case. Entry `xml-encoding`. A byte that is not valid in UTF-8 becomes U+FFFD, and the input is `Malformed`.
+The names have no case. After a byte order mark, and in UTF-16, the declared encoding changes nothing. Entry `xml-encoding`. A byte that is not valid in UTF-8 becomes U+FFFD, and the input is `Malformed`. The same holds for half a surrogate pair in UTF-16 and for a byte without a character in windows-1252.
 
 ## Errors
 
@@ -66,7 +67,9 @@ The input is `Malformed` from the first error on. Every error in the document co
 
 - a reference to an entity that is not declared,
 - a processing instruction with the name `xml`, in any case, that is not at the start,
-- a prefix without a declaration, or a prefix with an empty declaration. But if one of the two things above occurs as well, it is an error.
+- a prefix without a declaration, or a prefix with an empty declaration. But if one of the two things above occurs as well, it is an error. A name with a colon at a wrong place counts like such a prefix.
+
+A prefix that is declared as something that is no URI is an error, and so are two attributes with the same local name whose prefixes stand for the same URI.
 
 An element with the local name `script`, in any case, makes the input `Malformed` from its start tag on. The fields are reported as usual.
 
@@ -74,14 +77,16 @@ After an error, reading goes on where this is possible. Entry `xml-after-error`.
 
 | Error | How it goes on |
 |---|---|
-| The end tag has another name than the innermost open element | It closes the innermost open element |
+| The end tag has another name than the innermost open element | It closes the innermost open element. What follows its name, other than white space and `>`, is text |
 | The end of the input cuts an end tag off | It closes the innermost open element |
 | An attribute that cannot be read | The attributes before it are reported. The start tag ends at the next `>`, and the element is open |
 | An attribute for the second time, `<` in an attribute value | The attribute is reported |
-| `&` that begins no complete reference | The `&` and a name directly after it are left out |
+| `&` that begins no complete reference | The `&` and a name directly after it are left out, or the `&#` and the number |
 | `]]>` in text | It stays in the text as it is. Entry `xml-cdata-end` |
 | A control character other than tab, LF and CR | In text it is left out, in an attribute value it becomes U+FFFD |
 | `--` inside a comment, a version other than 1.x, a `DOCTYPE` without a name | It is ignored |
+| A control character inside a comment or a processing instruction | It ends there, and reading goes on with what follows |
+| Something in a `DOCTYPE` that is no declaration | The `DOCTYPE` ends after this character |
 | Text or an element after the end of the root element | Reading ends |
 | `<` that begins no tag, comment, CDATA section or processing instruction; one of these, or a `DOCTYPE`, without an end | Reading ends |
 | The input ends early | Elements that are still open are not reported |
