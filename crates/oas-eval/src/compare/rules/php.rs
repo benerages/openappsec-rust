@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use crate::compare::fields::Found;
-use crate::compare::{Allowed, Args, Compared, Field};
+use crate::compare::{Allowed, Args, Compared, Field, without};
 
 const COUNT: &str = "php-count";
 const TOP_LEVEL: &str = "php-top-level";
 const CLASS: &str = "php-class";
+/// After a class with data, C++ finds a field that the decoder does not find.
+const CLASS_FIELD: &str = "php-class-field";
 
-pub(crate) const IDS: &[&str] = &[COUNT, TOP_LEVEL, CLASS];
+pub(crate) const IDS: &[&str] = &[COUNT, TOP_LEVEL, CLASS, CLASS_FIELD];
 
 pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static str> {
     let Some(cpp) = find_cpp(c.input) else {
@@ -20,6 +22,13 @@ pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static 
     // There is one id, for the place where the difference begins. What C++ does after it follows
     // from that.
     cpp.id
+        .map(|id| {
+            if id == CLASS && !without(c.cpp, &c.ours.fields).is_empty() {
+                CLASS_FIELD
+            } else {
+                id
+            }
+        })
         .filter(|id| is_same && allowed.contains(id))
         .into_iter()
         .collect()
@@ -674,6 +683,19 @@ mod tests {
             ),
             // The class comes first.
             ("C:1:\"A\":0:{}xa:0:{}b:1;", &[("A", "")], true, CLASS),
+            // C++ reads on after the byte behind an empty class, the decoder stops there.
+            (
+                "C:3:\"Foo\":0:{}xi:1;",
+                &[("Foo", ""), ("Integer", "1")],
+                false,
+                CLASS_FIELD,
+            ),
+            (
+                "a:2:{i:0;C:1:\"A\":0:{}xi:1;i:5;}i:7;",
+                &[("0", ""), ("A", ""), ("1", "5"), ("Integer", "7")],
+                false,
+                CLASS_FIELD,
+            ),
         ] {
             let cpp: Vec<_> = cpp.iter().map(|(p, v)| field(p, v)).collect();
             let args = Args::default();

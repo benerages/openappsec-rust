@@ -1,6 +1,6 @@
 # Differences in serialised PHP
 
-One id stands for the place where the difference begins. If the fields are the same, the input counts as equal, also if only the decoder reports `Malformed`.
+One id stands for the place where the difference begins. After a class with data, it also says whether C++ finds a field that the decoder does not report. If the fields are the same, the input counts as equal, also if only the decoder reports `Malformed`.
 
 ## php-count
 
@@ -23,3 +23,11 @@ Consent: open
 Reason: The data of a class is reported as a whole if it is malformed, and reading goes on after the class. An input with such a class always counts as malformed.
 
 Example: `C:3:"Foo":5:{i:1;}}` gives `Foo` with an empty value, `Integer` = `1` and `Foo` = `i:1;}`.
+
+## php-class-field
+
+Reason: As `php-class`, but C++ finds a field that the decoder does not report with this path and value. After a class of length 0, C++ takes the `}` and one more byte of any kind, and reads on. The decoder ends the class at the `}` and stops at the next byte if no value can begin there. The input counts as malformed, so its text is also examined as it is.
+
+Example: `C:3:"Foo":0:{}xi:1;` gives `Foo` with an empty value, not also `Integer` = `1`.
+
+Consent: open

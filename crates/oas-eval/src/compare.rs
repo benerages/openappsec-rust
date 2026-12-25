@@ -733,6 +733,12 @@ mod tests {
             &[(b"Foo", b""), (b"Integer", b"1")],
             true,
         ),
+        (
+            Parser::Php,
+            &[b"C:3:\"Foo\":0:{}xi:1;"],
+            &[(b"Foo", b""), (b"Integer", b"1")],
+            false,
+        ),
     ];
 
     /// `hello` as a gzip member.
