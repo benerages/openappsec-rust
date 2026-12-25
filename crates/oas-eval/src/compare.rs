@@ -825,6 +825,8 @@ mod tests {
             },
             false,
         ),
+        // Confluence.
+        (Parser::Confluence, &[b"{a:b}x"], &[(b"a.b", b"")], false),
         (Parser::Gzip, &[HELLO, HELLO], &[(b"gzip", b"hello")], false),
         // The checksum has a wrong last byte, because one is missing.
         (
