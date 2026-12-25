@@ -90,6 +90,7 @@ fn every_pattern_translates_to_the_checked_text() {
         "headers_re.accept-charset",
         "headers_re.accept-encoding",
         "headers_re.accept-language",
+        "format_types_regex_list.administration_config",
         "format_types_regex_list.html_input",
         "html_regex",
         "evasion_hex_regex",
@@ -524,6 +525,127 @@ fn the_functions_for_tags_agree_with_a_regex() {
         }
         assert!((1000..99_000).contains(&found), "{list}: {found}");
     }
+}
+
+const ADMINISTRATION_CONFIG: &str = "format_types_regex_list.administration_config";
+
+#[test]
+fn six_words_are_at_most_100_bytes_apart() {
+    let pattern = single_pattern(ADMINISTRATION_CONFIG);
+    for (gap, expected) in [(1, true), (100, true), (101, false)] {
+        for word in ["$a", ".sh", "dir"] {
+            let value = [word; 6].join(&"-".repeat(gap));
+            assert_eq!(pattern.is_match(value.as_bytes()), expected, "{word} {gap}");
+        }
+    }
+    // Five words, and what can be the sixth.
+    let five = "error server boot local code";
+    for (last, expected) in [
+        (" conf", true),
+        ("conf", false),
+        (" conf_", false),
+        (" conf\u{e9}", true),
+        ("\nconf", false),
+        (" Conf", false),
+        ("-.exe", true),
+        (".exe", false),
+        ("-.exe1", false),
+        (" $_1", true),
+        ("$_1", false),
+        (" $", false),
+        (" >> ", false),
+        ("- >> ", true),
+        ("- >> a", false),
+        ("- >>", false),
+        (" 1.22.333.4", true),
+        (" 1.22.333.4.", true),
+        (" 1.22.333.4444", false),
+        (" 1.22.3333.4", false),
+        (" 1.22.333.a", false),
+        (" 1.22.333", false),
+    ] {
+        let value = format!("{five}{last}");
+        assert_eq!(pattern.is_match(value.as_bytes()), expected, "{value:?}");
+    }
+    for (value, expected) in [
+        // Words can overlap. A chain takes only those that do not.
+        (" >> ".repeat(6), true),
+        (" >>".repeat(11) + " ", true),
+        (" >>".repeat(10) + " ", false),
+        ("1.".repeat(23) + "1", true),
+        ("1.".repeat(22) + "1", false),
+        ("$error ".repeat(6), true),
+        ("$error ".repeat(5), false),
+    ] {
+        assert_eq!(pattern.is_match(value.as_bytes()), expected, "{value:?}");
+    }
+}
+
+/// The function gives the answers of the translated pattern.
+#[test]
+fn the_function_for_six_words_agrees_with_a_regex() {
+    let regex = r"(?-u)(?:\b{start-half}(?:error|server|boot|local|code|conf|admin|enable|disable|log|echo|py|ls|dir|cat|\.(?:exe|sh|bin)|\$\w+| >> |(?:\d{1,3}\.){3}\d{1,3})\b{end-half}[^\n]{0,100}?){6}";
+    let regex = regex::bytes::Regex::new(regex).unwrap();
+    let pattern = single_pattern(ADMINISTRATION_CONFIG);
+    let words = [
+        "error",
+        "server",
+        "boot",
+        "local",
+        "code",
+        "conf",
+        "admin",
+        "enable",
+        "disable",
+        "log",
+        "echo",
+        "py",
+        "ls",
+        "dir",
+        "cat",
+        ".exe",
+        ".sh",
+        ".bin",
+        "$a",
+        "$_9",
+        "$log",
+        " >> ",
+        "1.2.3.4",
+        "11.222.33.4",
+        "1.1.1.1.1",
+        "1.",
+        "$1.1.1.1",
+        ">> ",
+        "$",
+    ];
+    let others = [
+        "\n", "a", "_", "1", "1111", ".", " ", "-", "/", "\u{e9}", "",
+    ];
+    let mut state = 1_u64;
+    let mut random = |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % most as u64).unwrap()
+    };
+    let mut found = 0;
+    for _ in 0..100_000 {
+        let mut value = String::new();
+        for _ in 0..random(12) {
+            value.push_str(words[random(words.len())]);
+            match random(12) {
+                0 => value.push_str(others[random(others.len())]),
+                // Around the longest gap.
+                1 => value.push_str(&"-".repeat(97 + random(6))),
+                2 | 3 => {}
+                _ => value.push_str(["-", " ", "."][random(3)]),
+            }
+        }
+        let expected = regex.is_match(value.as_bytes());
+        assert_eq!(pattern.is_match(value.as_bytes()), expected, "{value:?}");
+        found += usize::from(expected);
+    }
+    assert!((1000..99_000).contains(&found), "{found}");
 }
 
 /// The middle of some runs. Other programs take time too, and the states of the runs before stay.

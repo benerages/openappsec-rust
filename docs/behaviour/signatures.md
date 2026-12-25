@@ -97,7 +97,7 @@ These patterns are rewritten by hand. The key is the exact text for PCRE2, so a 
 | 5 delimiter types `^(?>.{1,100}?C){2,}` | `\A(?:[^\n][^\nC]{0,99}C){2}` | the first byte may be C, then up to the next C; two rounds are enough for yes/no |
 | `html_input`, `html_regex` | the function below | the atomic groups stand before `\b` or have one byte in each round, so they change nothing; two tags are enough for yes/no |
 | `free_text` | see `testdata/patterns.tsv.gz` | the atomic list removes words |
-| `administration_config` | the table above |  |
+| `administration_config` | the function below | only yes or no counts, and each place has at most one word |
 | `evasion_hex_regex` | the function below |  |
 | 4 accept headers in `headers_re` | the function below | atomicity matters: `a=12=c` is refused |
 | confluence macro | `(?s-u)\A\{[^"]+:.+\|[^\|]+\}\z` | `.` includes LF; it must match the whole text |
@@ -126,6 +126,22 @@ true if:   a tag starts at most 400 bytes after an end, and has a ">" after it o
 ```
 
 `html_regex` is also true if `<html` is anywhere. Any byte may stand between an end and the next tag, also LF. For the distance only the last end before a tag matters.
+
+### `administration_config`
+
+A function. It reads the value once and keeps no states between calls. The word characters are `[A-Za-z0-9_]`.
+
+```text
+word:      one of:  error server boot local code conf admin enable disable log echo py ls dir cat
+                    .exe .sh .bin
+                    "$" then all following word characters, at least 1
+                    " >> "
+                    four numbers of 1 to 3 digits with "." between them
+           no word character directly before it and none directly after it
+true if:   six words in a row do not overlap, with at most 100 bytes and no LF between two of them
+```
+
+Words can overlap, as in `1.1.1.1.1`. So the function keeps for each number of words where the last chain of that length ended.
 
 ### Accept headers
 
@@ -182,6 +198,8 @@ The words to search for are `precondition_keys` without the empty one: 1624 word
 | other key, occurrence 3 | yes | true |
 | other key, later | no |  |
 
+One occurrence never counts more than once. Entry `gate-repeated-word`.
+
 For each occurrence that counts:
 
 ```text
@@ -206,7 +224,10 @@ After that, for each active word and each of its `and_condition` groups, the gro
 | Maximum | **5 matches for a pattern** |
 | Next search | It starts at the end of the last match, on the whole value, so conditions on the text before see it |
 | Literal pattern (`_noregex`) | The pattern itself does not run. There is one match with the name of its group, and its value is the word in lower case without suffix |
-| Work | The length of the value once for a pass, whatever the number of lists and patterns |
+| Lists for responses | They ignore a gate |
+| Literal pattern without a gate | It matches if its word is active. The search finds the words itself |
+| Work | A pass is one run of the gate, or one search of a list without a gate. Each counts the length of the value once, whatever the number of patterns. A search with a gate counts nothing more |
+| Limit | If the limit was hit before or in the pass, the search finds nothing and is `Incomplete`. The same holds for a gate that has seen no value or did not get through |
 
 There are 433 literal patterns, 412 of them in the request lists. A literal pattern matches in any case, and its value is the word in lower case.
 

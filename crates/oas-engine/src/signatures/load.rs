@@ -6,6 +6,7 @@ use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
 use crate::LoadError;
+use crate::signatures::gate::Tables;
 use crate::signatures::translate::{Pattern, Translated, compile, group_name, translate};
 use crate::signatures::{List, PatternId};
 
@@ -13,17 +14,15 @@ const NO_REGEX: &str = "_noregex";
 
 /// Immutable after loading. One value serves all threads.
 pub struct Signatures {
-    #[allow(dead_code)] // Stub: task 16
     pub(crate) lists: Lists,
-    #[allow(dead_code)] // Stub: task 16
     pub(crate) words: Words,
-    #[allow(dead_code)] // Stub: task 16
+    /// Finds the words.
+    pub(crate) gate: Tables,
     pub(crate) singles: Singles,
     user_agent_prefix: Regex,
 }
 
 /// The five lists, in the order of the model.
-#[allow(dead_code)] // Stub: task 16
 pub(crate) struct Lists {
     pub specific: Vec<Compiled>,
     pub words: Vec<Compiled>,
@@ -33,12 +32,16 @@ pub(crate) struct Lists {
 }
 
 /// The single patterns that belong to no other module.
-#[allow(dead_code)] // Stub: task 16
 pub(crate) struct Singles {
+    #[allow(dead_code)] // Stub: task 21
     pub un_escape: Regex,
+    #[allow(dead_code)] // Stub: task 21
     pub quotes: Regex,
+    #[allow(dead_code)] // Stub: task 21
     pub comment: Regex,
+    #[allow(dead_code)] // Stub: task 21
     pub quotes_space: Regex,
+    #[allow(dead_code)] // Stub: task 21
     pub long_text: Regex,
     pub good_header_name: Regex,
     pub magic_binary: Regex,
@@ -88,6 +91,7 @@ impl Signatures {
         let words = Words::new(model, &texts, &mut lists)?;
         Ok(Self {
             lists,
+            gate: Tables::new(&words)?,
             words,
             singles,
             user_agent_prefix: entry_pattern(model, "user_agent_prefix_re")?,
@@ -102,14 +106,12 @@ impl Signatures {
     }
 }
 
-#[allow(dead_code)] // Stub: task 16
 pub(crate) struct Compiled {
     pub id: PatternId,
     pub name: String,
     pub search: Search,
 }
 
-#[allow(dead_code)] // Stub: task 16
 pub(crate) enum Search {
     /// The pattern does not run. If its word is active, the match is this word in lower case.
     Literal(Vec<u8>),
@@ -131,7 +133,6 @@ pub(crate) struct Words {
 }
 
 /// A word to search for and the numbers of its four forms. A form that nothing uses is `None`.
-#[allow(dead_code)] // Stub: task 16
 #[derive(Debug)]
 pub(crate) struct Key {
     pub text: String,
@@ -159,7 +160,6 @@ pub(crate) struct Word {
 }
 
 /// Becomes active when enough of its words are active.
-#[allow(dead_code)] // Stub: task 16
 #[derive(Debug)]
 pub(crate) struct Group {
     pub needed: usize,
@@ -407,7 +407,7 @@ impl<'m> Action<'m> {
 }
 
 /// A word without the suffix of its form.
-fn base_word(word: &str) -> &str {
+pub(super) fn base_word(word: &str) -> &str {
     ["_napost_napre", "_napost", "_napre"]
         .iter()
         .find_map(|suffix| word.strip_suffix(suffix))

@@ -1,6 +1,8 @@
 //! Patterns that need a translation by hand. The key is the exact text for PCRE2, so a changed
 //! pattern is an error until somebody looks at it. The reasons are in `docs/behaviour/signatures.md`.
 
+use std::collections::VecDeque;
+
 /// What stands for a pattern.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Hand {
@@ -26,6 +28,7 @@ pub(super) fn by_hand(pcre2: &str) -> Option<Hand> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
     Accept,
+    AdministrationConfig,
     EvasionHex,
     HtmlInput,
     HtmlRegex,
@@ -35,6 +38,7 @@ impl Function {
     pub fn is_match(self, value: &[u8]) -> bool {
         match self {
             Self::Accept => accept(value),
+            Self::AdministrationConfig => six_words(value),
             Self::EvasionHex => evasion_hex(value),
             Self::HtmlInput => two_tags(value, |rest| {
                 starts_with_name(skip_one(rest, b'/'), INPUT_TAGS)
@@ -137,6 +141,96 @@ fn evasion_hex(value: &[u8]) -> bool {
     })
 }
 
+const CONFIG_WORDS: &[&[u8]] = &[
+    b"error", b"server", b"boot", b"local", b"code", b"conf", b"admin", b"enable", b"disable",
+    b"log", b"echo", b"py", b"ls", b"dir", b"cat",
+];
+
+/// The most bytes between two words, none of them a LF.
+const WORD_GAP: usize = 100;
+
+/// Six words of [`word_length`] in a row. They do not overlap.
+fn six_words(value: &[u8]) -> bool {
+    // Where the last chain of one word ended, of two words and so on, on this line.
+    let mut ends: [Option<usize>; 5] = [None; 5];
+    // The ends of words that are still ahead, each with the length of its longest chain. No word
+    // ends before one that starts earlier, so they are in order. At most a few overlap.
+    let mut ahead: VecDeque<(usize, usize)> = VecDeque::new();
+    let mut after_word = false;
+    let mut rest = value;
+    let mut place: usize = 0;
+    while let [byte, after @ ..] = rest {
+        while let Some((end, words)) = ahead.pop_front_if(|(end, _)| *end <= place) {
+            ends.iter_mut()
+                .take(words)
+                .for_each(|last| *last = Some(end));
+        }
+        if *byte == b'\n' {
+            ends = [None; 5];
+        } else if !after_word && let Some(length) = word_length(rest) {
+            let is_near = |end: usize| place.saturating_sub(end) <= WORD_GAP;
+            let before = ends.iter().take_while(|end| end.is_some_and(is_near));
+            let words = before.count().saturating_add(1);
+            if words > ends.len() {
+                return true;
+            }
+            ahead.push_back((place.saturating_add(length), words));
+        }
+        after_word = is_word(*byte);
+        place = place.saturating_add(1);
+        rest = after;
+    }
+    false
+}
+
+/// The length of the word at the start, if no word character follows it. There is at most one.
+fn word_length(value: &[u8]) -> Option<usize> {
+    let rest = match value {
+        [b'.', name @ ..] => {
+            let (name, rest) = word(name);
+            [&b"exe"[..], b"sh", b"bin"]
+                .contains(&name)
+                .then_some(rest)?
+        }
+        [b'$', name @ ..] => {
+            let (name, rest) = word(name);
+            (!name.is_empty()).then_some(rest)?
+        }
+        [b' ', b'>', b'>', b' ', rest @ ..] => rest,
+        [b'0'..=b'9', ..] => {
+            let mut rest = value;
+            for _ in 0..3 {
+                rest = short_number(rest)?.strip_prefix(b".")?;
+            }
+            short_number(rest)?
+        }
+        [b'a'..=b'z', ..] => {
+            let (name, rest) = word(value);
+            CONFIG_WORDS.contains(&name).then_some(rest)?
+        }
+        _ => return None,
+    };
+    let is_whole = !rest.first().is_some_and(|byte| is_word(*byte));
+    is_whole.then_some(value.len().saturating_sub(rest.len()))
+}
+
+/// All word characters at the start, and the rest.
+fn word(value: &[u8]) -> (&[u8], &[u8]) {
+    let end = value.iter().position(|byte| !is_word(*byte));
+    end.and_then(|end| value.split_at_checked(end))
+        .unwrap_or((value, &[]))
+}
+
+/// One to three digits. Gets the rest.
+fn short_number(value: &[u8]) -> Option<&[u8]> {
+    let digits = value
+        .iter()
+        .take(3)
+        .take_while(|byte| byte.is_ascii_digit());
+    let count = digits.count();
+    value.get(count..).filter(|_| count > 0)
+}
+
 const INPUT_TAGS: &[&[u8]] = &[
     b"div", b"li", b"ul", b"tr", b"th", b"p", b"table", b"body", b"html", b"title", b"h1", b"h2",
     b"h3", b"h4", b"h5", b"h6", b"input", b"img", b"head", b"label", b"button", b"br", b"hr", b"a",
@@ -175,9 +269,11 @@ fn two_tags(value: &[u8], is_tag: impl Fn(&[u8]) -> bool) -> bool {
 
 /// Whether one of the names is there as a whole word.
 fn starts_with_name(value: &[u8], names: &[&[u8]]) -> bool {
-    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
-    let mut rests = names.iter().filter_map(|name| value.strip_prefix(*name));
-    rests.any(|rest| !rest.first().is_some_and(is_word))
+    names.contains(&word(value).0)
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 fn is_hex(byte: u8) -> bool {
@@ -286,6 +382,10 @@ const PATTERNS: &[(&str, Hand)] = &[
     (
         r"(<(?>body|head)\b.*>(?>.|[\r\n]){0,400}){2}|<html",
         Hand::Function(Function::HtmlRegex),
+    ),
+    (
+        r"((?<!\w)(error|server|boot|local|code|conf|admin|enable|disable|log|echo|py|ls|dir|cat|\.(exe|sh|bin)|\$\w+| >> |(\d{1,3}\.){3}\d{1,3})(?!\w).{0,100}?){6}",
+        Hand::Function(Function::AdministrationConfig),
     ),
     // A confluence macro. "." includes LF.
     (
