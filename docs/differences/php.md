@@ -26,7 +26,7 @@ Example: `C:3:"Foo":5:{i:1;}}` gives `Foo` with an empty value, `Integer` = `1` 
 
 ## php-class-field
 
-Reason: As `php-class`, but C++ finds a field that the decoder does not report with this path and value. After a class of length 0, C++ takes the `}` and one more byte of any kind, and reads on. The decoder ends the class at the `}` and stops at the next byte if no value can begin there. The input counts as malformed, so its text is also examined as it is.
+Reason: As `php-class`, but C++ finds a field that the decoder does not report with this path and value. After a class of length 0, C++ takes the `}` and one more byte of any kind, and reads on. The decoder ends the class at the `}` and stops at the next byte if no value can begin there. If the next byte is a `}`, the decoder ends the container around the class there, and the values after it have other paths. The input counts as malformed, so its text is also examined as it is.
 
 Example: `C:3:"Foo":0:{}xi:1;` gives `Foo` with an empty value, not also `Integer` = `1`.
 
