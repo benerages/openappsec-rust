@@ -4,6 +4,8 @@
 const RATIO_FREE_BYTES: u64 = 64 * 1024;
 
 /// The most that decoding may use. A count equal to its limit is still allowed.
+///
+/// For the numbers of bytes, `u64::MAX` means one less.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Bytes given to the decoders.
@@ -66,8 +68,15 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(limits: Limits) -> Self {
+        // The counters stay at `u64::MAX` when they are full. This must be over every limit.
+        let below_full = |limit: u64| limit.min(u64::MAX.saturating_sub(1));
         Self {
-            limits,
+            limits: Limits {
+                body_bytes: below_full(limits.body_bytes),
+                output_bytes: below_full(limits.output_bytes),
+                work_bytes: below_full(limits.work_bytes),
+                ..limits
+            },
             input: 0,
             output: 0,
             repeated: 0,
