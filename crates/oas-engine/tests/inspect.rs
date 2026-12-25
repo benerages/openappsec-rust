@@ -7,16 +7,18 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
-use oas_decode::{FileType, Leaf, LimitKind, Limits, Location, SampleType, Skipped, TypeSet};
+use oas_decode::{
+    Budget, FileType, Leaf, LimitKind, Limits, Location, Outcome, SampleType, Skipped, TypeSet,
+};
 use oas_engine::{
     Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
-    NoExceptions, NoTrace, NothingLearned, Pool, Reason, Report, RequestHead, Scan, ScanEvent,
-    ScanOf, SkipReason, Switches, Trace, inspect,
+    NoExceptions, NoTrace, NothingLearned, Pool, Reason, Report, RequestHead, Sample, Scan,
+    ScanEvent, ScanOf, Scratch, SkipReason, Stage, Switches, Trace, ValueWork, inspect, scan,
 };
 
 const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
@@ -990,6 +992,303 @@ fn every_part_of_a_long_value_is_merged_with_the_name() {
     for word in ["<script", "union"] {
         assert!(found.score.keywords.contains(&word.into()), "{word}");
     }
+}
+
+// `ValueWork::Bounded`.
+
+fn bounded<'a>() -> Engine<'a> {
+    Engine {
+        switches: Switches {
+            value_work: ValueWork::Bounded,
+            ..Switches::CPP
+        },
+        ..engine()
+    }
+}
+
+/// Adds up what the scans of each value found, and keeps the outcomes.
+#[derive(Default)]
+struct Outcomes {
+    /// Kind, input and outcome of each scan.
+    scans: Vec<(ScanOf, Vec<u8>, Outcome)>,
+    /// The bytes of the texts in the findings of all scans.
+    texts: usize,
+}
+
+impl Trace for Outcomes {
+    fn scan(&mut self, of: ScanOf, input: &[u8], result: &Scan) {
+        self.scans.push((of, input.to_vec(), result.outcome));
+        if let Some(findings) = &result.findings {
+            let patterns = findings.patterns.values().flatten();
+            let lists = findings.keywords.iter().chain(&findings.regexes);
+            self.texts += lists.chain(patterns).map(Vec::len).sum::<usize>();
+        }
+    }
+}
+
+fn outcomes(engine: &Engine<'_>, uri: &[u8], body: &[u8]) -> (Outcomes, Report) {
+    let mut seen = Outcomes::default();
+    let mut inspection = Inspection::head(engine, &head(uri, &[]), &mut seen);
+    inspection.body(body);
+    let report = inspection.finish();
+    (seen, report)
+}
+
+const STOPPED: Outcome = Outcome::Incomplete(LimitKind::Work);
+const OF_WORK: Reason = Reason::Limit(LimitKind::Work);
+
+/// A text of so many bytes that ends at the limit for the work of one scan.
+fn expensive(bytes: usize) -> Vec<u8> {
+    let start =
+        b"[aa]'* id //c\n ../..2f \" \" %g1 %c0%ae \"a\",\"b\" 0x41/ /%c1%9c ^sele^ct \t/*%2525";
+    let mut text = start.to_vec();
+    while text.len() < bytes {
+        text.extend(b"a ");
+    }
+    text.truncate(bytes);
+    text
+}
+
+/// A text of so many bytes with patterns that match nearly all of it.
+fn long_matches(bytes: usize) -> Vec<u8> {
+    let end = b" $a . b }} } %> ' \" ) ` from a.b where c -- \n";
+    let mut text = b"1 union select a /* ".to_vec();
+    while text.len() + end.len() < bytes {
+        text.extend(b"{a");
+    }
+    text.truncate(bytes - end.len());
+    text.extend(end);
+    text
+}
+
+/// All parts of a long value but the last have this length.
+const PART: usize = 65_536;
+
+/// A text in JSON, with quotes.
+fn json(text: &[u8]) -> String {
+    let escaped = text.iter().map(|byte| {
+        if byte.is_ascii_alphanumeric() || *byte == b' ' {
+            char::from(*byte).to_string()
+        } else {
+            format!("\\u{byte:04x}")
+        }
+    });
+    format!("\"{}\"", escaped.collect::<String>())
+}
+
+fn base64(text: &str) -> Vec<u8> {
+    let (mut out, mut bits, mut count) = (Vec::new(), 0_u32, 0);
+    for byte in text.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => break,
+        };
+        bits = (bits << 6 | u32::from(digit)) & 0xFFFF;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from(bits >> count & 0xFF).unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn the_golden_requests_have_the_same_report_with_the_switch() {
+    let path = "../oas-eval/tests/golden/request.cases.jsonl.gz";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    let lines = BufReader::new(GzDecoder::new(File::open(path).unwrap())).lines();
+    let text = |value: &serde_json::Value| base64(value.as_str().unwrap());
+    let mut different = Vec::new();
+    let mut requests = 0;
+    for line in lines {
+        let case: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        requests += 1;
+        let uri = text(&case["uri"]);
+        let headers = case["headers"].as_array().unwrap().iter();
+        let headers: Vec<_> = headers
+            .map(|pair| (text(&pair[0]), text(&pair[1])))
+            .collect();
+        let headers: Vec<Header<'_>> = headers.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let body: Vec<_> = case["chunks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect();
+        let body: Vec<&[u8]> = body.iter().map(Vec::as_slice).collect();
+        let all = trace(&engine(), &head(&uri, &headers), &body).1;
+        let ours = trace(&bounded(), &head(&uri, &headers), &body).1;
+        if all != ours {
+            different.push(case["id"].clone());
+        }
+    }
+    assert_eq!(requests, 5_177);
+    assert!(different.is_empty(), "{different:?}");
+}
+
+#[test]
+fn one_value_cannot_use_the_budget_of_the_next() {
+    // Together a little less than 1 MiB.
+    let long = expensive(PART).repeat(15);
+    let body = format!("{{\"a\":{},\"b\":\"<script>\"}}", json(&long));
+    assert!((900_000..1_048_576).contains(&body.len()));
+    let (seen, report) = outcomes(&bounded(), b"", body.as_bytes());
+    let is_of_b = |event: &ScanEvent| matches!(event, ScanEvent::Detection { name, score, .. } if name == b"b" && *score > 6.0);
+    assert!(report.events.iter().any(is_of_b));
+    let (last, long) = seen.scans.split_last().unwrap();
+    assert_eq!(last.2, Outcome::Complete);
+    assert_eq!(long.len(), 15);
+    assert!(long.iter().all(|scan| scan.2 == STOPPED));
+    let gaps: Vec<_> = report.gaps.iter().map(|gap| gap.reason).collect();
+    assert_eq!(gaps, [OF_WORK]);
+
+    // A name can be as long. The values are still examined.
+    let uri = [b"/?", &*expensive(900_000), b"=<script>&b=<script>"].concat();
+    let (seen, report) = outcomes(&bounded(), &uri, b"");
+    let scans: Vec<_> = seen.scans.iter().map(|scan| (scan.0, scan.2)).collect();
+    let value = (ScanOf::Value, Outcome::Complete);
+    assert_eq!(scans, [value, (ScanOf::Name, STOPPED), value, value]);
+    assert!(!report.is_complete());
+    let found = report.best_after_head.unwrap();
+    assert!(found.score.keywords.contains(&b"<script".to_vec()));
+}
+
+#[test]
+fn all_scans_of_a_request_end_at_their_limit() {
+    let body = expensive(PART).repeat(15);
+    let uri = [b"/?q=", &*body].concat();
+    let (seen, report) = outcomes(&bounded(), &uri, &body);
+    // The first scans have found something, and the last ones have nothing left. All are there.
+    assert_eq!(seen.scans.len(), 1 + 30);
+    assert_eq!(seen.scans.last().unwrap().2, STOPPED);
+    assert!(report.best.is_some());
+    assert_eq!(report.gaps.len(), 2);
+}
+
+/// Many short names below a long one.
+fn names_below(long: usize, count: usize) -> Vec<u8> {
+    let fields: Vec<_> = (0..count)
+        .map(|number| format!("\"{number:x}\":1"))
+        .collect();
+    format!(
+        "{{{}:{{{}}}}}",
+        json(&b"/**/".repeat(long / 4)),
+        fields.join(",")
+    )
+    .into_bytes()
+}
+
+#[test]
+fn many_names_with_one_long_start_end_at_their_limit() {
+    let limits = ValueWork::Bounded.limits().unwrap();
+    let uri = names_below(1_000, 1_000);
+    let (seen, report) = outcomes(&bounded(), &uri, b"");
+    assert!(!report.is_complete());
+    let names = || seen.scans.iter().filter(|scan| scan.0 == ScanOf::Name);
+    let values = || seen.scans.iter().filter(|scan| scan.0 == ScanOf::Value);
+    assert_eq!((names().count(), values().count()), (1_000, 1_000));
+    // The scans of the names that are complete, counted again one by one.
+    let work_of = |name: &[u8]| {
+        let sample = Sample {
+            value: name,
+            stage: Stage::Url,
+            binary: false,
+            split: None,
+        };
+        let mut budget = Budget::new(Limits::default());
+        let work = ValueWork::Bounded;
+        let mut scratch = Scratch::default();
+        let result = scan(&sample, &MODEL.signatures, work, &mut scratch, &mut budget);
+        assert_eq!(result.outcome, Outcome::Complete);
+        budget.work_used()
+    };
+    let is_complete = |scan: &&(ScanOf, Vec<u8>, Outcome)| scan.2 == Outcome::Complete;
+    let complete: u64 = names()
+        .filter(is_complete)
+        .map(|scan| work_of(&scan.1))
+        .sum();
+    let all: u64 = names().map(|scan| work_of(&scan.1)).sum();
+    assert!(
+        (limits.names_work / 2..=limits.names_work).contains(&complete),
+        "{complete}"
+    );
+    assert!(all > 3 * limits.names_work, "{all}");
+    assert_eq!(names().next_back().unwrap().2, STOPPED);
+    // The values do not depend on that.
+    assert!(values().all(|scan| scan.2 == Outcome::Complete));
+}
+
+#[test]
+fn a_value_is_scanned_again_if_the_scan_of_the_same_name_was_not_complete() {
+    // The names use up their limit. The last one has the same text as its value.
+    let names = (0..12_u32).map(|number| {
+        let text = [&b"/**/".repeat(12_000)[..], number.to_string().as_bytes()].concat();
+        [&*text, b"=1&"].concat()
+    });
+    let last = [&b"<script>"[..], &b"a".repeat(60_000)].concat();
+    let uri = [
+        b"/?",
+        &*names.flatten().collect::<Vec<_>>(),
+        &last,
+        b"=",
+        &last,
+    ]
+    .concat();
+    let (seen, report) = outcomes(&bounded(), &uri, b"");
+    let [.., of_name, of_value] = &*seen.scans else {
+        unreachable!()
+    };
+    assert_eq!((of_name.0, of_name.2), (ScanOf::Name, STOPPED));
+    assert_eq!((of_value.0, of_value.2), (ScanOf::Value, Outcome::Complete));
+    assert!(of_name.1 == last && of_value.1 == last);
+    assert!(report.gaps.iter().any(|gap| gap.reason == OF_WORK));
+    let is_found =
+        |event: &ScanEvent| matches!(event, ScanEvent::Detection { name, .. } if *name == last);
+    assert!(report.events.iter().any(is_found));
+}
+
+#[test]
+fn the_texts_of_all_scans_together_are_bounded() {
+    let limits = ValueWork::Bounded.limits().unwrap();
+    let parts = long_matches(PART).repeat(15);
+    let uri = [b"/?q=", &*parts].concat();
+    let (ours, report) = outcomes(&bounded(), &uri, &parts);
+    // The short forms come in addition.
+    let most = usize::try_from(limits.request_texts).unwrap() + 100_000;
+    assert!((most / 2..=most).contains(&ours.texts), "{}", ours.texts);
+    assert!(outcomes(&engine(), &uri, &parts).0.texts > most);
+    let output = Reason::Limit(LimitKind::Output);
+    assert!(report.gaps.iter().any(|gap| gap.reason == output));
+}
+
+#[test]
+fn a_limit_keeps_the_score_of_what_was_found() {
+    // The first pass finds everything, and the limit leaves out later steps.
+    let value = [&expensive(30_000)[..], b" 1 union select a from b"].concat();
+    let (seen, report) = outcomes(&bounded(), b"", &value);
+    assert_eq!(seen.scans.last().unwrap().2, STOPPED);
+    let found = report.best.unwrap();
+    for word in ["union", "select", "from", "id"] {
+        assert!(found.score.keywords.contains(&word.into()), "{word}");
+    }
+    let score = MODEL.scores.score(Pool::Base, &found.score.scored);
+    assert_eq!(found.score.score, score.score);
+    assert!(score.score > 8.0);
+
+    // Texts that are not kept count for the score all the same.
+    let value = long_matches(60_000);
+    let (seen, ours) = outcomes(&bounded(), b"", &value);
+    let (_, all) = outcomes(&engine(), b"", &value);
+    let stopped = Outcome::Incomplete(LimitKind::Output);
+    assert_eq!(seen.scans.last().unwrap().2, stopped);
+    let (ours, all) = (ours.best.unwrap(), all.best.unwrap());
+    assert_eq!(ours.score, all.score);
+    assert_eq!(ours.attack_types, all.attack_types);
 }
 
 #[test]

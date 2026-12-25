@@ -24,6 +24,22 @@ One `Budget` counts what decoding and scanning a request uses. It is in `crates/
 - Paths that a decoder repeats for each field count for `output_bytes`, but not for `ratio`.
 - From two open layers on, input counts only as work, not for `body_bytes` and not as the base of `ratio`.
 
+## Limits for scans
+
+With `ValueWork::Bounded`, the scans have limits of their own besides the ones above. The switch is off in `Switches::CPP`. The numbers are `ValueLimits` in `crates/oas-engine/src/switches.rs`.
+
+| Limit | Value | Counts |
+|---|---|---|
+| `scan_work_per_byte`, `scan_work_base` | 12, 4,096 | work of one scan: at most 12 bytes for each byte of the value or name, and 4,096 more |
+| `request_work` | 16 MiB | work of all scans of a request |
+| `names_work` | 1 MiB | work of the scans of names. It is a part of `request_work` |
+| `scan_texts_per_byte`, `scan_texts_base` | 4, 64 KiB | bytes of matched texts that the findings of one scan keep |
+| `request_texts` | 8 MiB | the same for all scans of a request |
+
+- Over a limit for work, the scan ends as `Incomplete(Work)`. Over one for texts, it goes on, keeps only short forms and ends as `Incomplete(Output)`. See `scan.md`.
+- The scans after it are not affected, unless a limit for the request is used up.
+- `begin_share` and `end_share` of `Budget` give one scan its part of the work. What does not fit the part is not done, and it does not count for `work_bytes` either. `work_bytes` still holds inside of a part.
+
 ## Work
 
 | Counts the length of its text | Times |

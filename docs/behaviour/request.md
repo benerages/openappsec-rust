@@ -127,6 +127,8 @@ The name that step 7 tests and scans is the key of the leaf (`deep.md`), also fo
 
 A long value has one leaf for each of its parts, and all of them have the same name. The name goes through step 7 and the steps after it for each part, but it is scanned only once: the scans of the last two names are kept, and an equal text in the same stage gets the same result. Names that differ are each scanned in full, also if they have a long start in common, as in a document with many fields under one long path. The limits `work_bytes` and `output_bytes` bound this, because each field counts its path as output and its full name as work. This holds also for a list whose items have one name, and for a value that is the same text as its name. The trace is told each result.
 
+With `ValueWork::Bounded`, all scans of a request together have limits for work and for texts, and the scans of names have a smaller one for work, see `limits.md`. A scan gets the smaller one of its own share and of what is left. If no work is left, it ends at once as `Incomplete(Work)`, and the report has a gap for the value of the request. The names can use up only their own part, so the values are still scanned then. A scan of a name that was kept counts nothing. A value that is the same text as its name does not take the result of a scan that ended at a limit: it is scanned with its own share.
+
 | The name is scanned if | Conditions |
 |---|---|
 | its encoding is unusual | key depth 2, `url_param`, `unescape(key)` differs from the key, and `is_url_encoded` is false for key or value |
