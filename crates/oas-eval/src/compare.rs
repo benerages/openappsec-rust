@@ -835,6 +835,14 @@ mod tests {
             &[(b"gzip", b"")],
             true,
         ),
+        // GraphQL.
+        (
+            Parser::Graphql,
+            &[br#"{a(x:"\u0041\u0127\n")}"#],
+            &[(b"a", b""), (b"x", b"A'\n")],
+            false,
+        ),
+        (Parser::Graphql, &[b"{a}\0junk"], &[(b"a", b"")], false),
     ];
 
     /// `hello` as a gzip member.
