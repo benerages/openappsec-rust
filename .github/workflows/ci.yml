@@ -36,6 +36,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add "$TARGET"
       - run: cargo fmt --check
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --release
       - name: Static build
@@ -66,10 +67,15 @@ jobs:
           tar -xzf deny.tar.gz -C "$HOME/.cargo/bin" --strip-components=1 "$name/cargo-deny"
       - run: cargo deny --locked check
 
+  fuzz:
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 60
+
   # The branch rule requires only this job.
   ci:
     if: always()
-    needs: [check, deny]
+    needs: [check, deny, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

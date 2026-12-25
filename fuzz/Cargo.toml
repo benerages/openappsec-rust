@@ -1,0 +1,31 @@
+[package]
+name = "oas-fuzz"
+description = "Fuzz targets, not part of any program"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
+oas-decode = { path = "../crates/oas-decode" }
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "urlencoded"
+path = "fuzz_targets/urlencoded.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: it needs nightly and links the C++ code of libFuzzer.
+[workspace]

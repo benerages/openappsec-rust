@@ -87,6 +87,32 @@ It takes the query strings, form bodies and JSON bodies. A body counts as JSON b
 
 [docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
 
+## Fuzz the decoders
+
+The targets `json` and `urlencoded` cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
+
+```sh
+cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
+```
+
+CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test in `crates/oas-decode/tests`.
+
+## Measure the decoders
+
+```sh
+cargo bench -p oas-decode --target x86_64-unknown-linux-musl
+```
+
+This prints the CPU time for one input, without the time of what receives the fields. The workflow `Benchmark` does the same on amd64 and arm64. On the same amd64 machine, compared with the parsers of the C++ agent:
+
+| Input | C++ | Rust |
+|---|---|---|
+| Query string, 33 bytes | 0.18 µs | 0.15 µs |
+| JSON, 9 KB | 18.5 µs | 12.2 µs |
+| JSON, 36 KB | 71 µs | 48 µs |
+
+The C++ parsers were built with `-O2` on Alpine and called in a loop, with a receiver that only counts. Their trace messages were compiled out. `parser_oracle` cannot give these numbers, because reading and writing its lines takes most of its time.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). Parts are ported from open-appsec, Copyright (C) 2022 Check Point Software Technologies Ltd.

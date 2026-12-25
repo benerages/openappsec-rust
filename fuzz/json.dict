@@ -1,0 +1,13 @@
+# Words of JSON that the fuzzer would need long to find.
+"true"
+"false"
+"null"
+"{\""
+"\":"
+"/*"
+"*/"
+"//"
+"\\u"
+"\\ud83d"
+"\\ude00"
+"1e+"
