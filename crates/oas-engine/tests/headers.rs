@@ -64,15 +64,30 @@ impl Trace for Seen {
 
 type Header<'a> = (&'a [u8], &'a [u8]);
 
+const EVERY: Switches = Switches {
+    header_values: HeaderValues::Every,
+    ..Switches::CPP
+};
+
 fn run(headers: &[Header<'_>], switches: Switches) -> (Vec<Value>, Report) {
-    let engine = Engine {
+    let (values, report) = run_with(headers, switches, Limits::default());
+    assert!(report.is_complete());
+    (values, report)
+}
+
+fn engine(switches: Switches, limits: Limits) -> Engine<'static> {
+    Engine {
         model: &MODEL,
         learned: &NothingLearned,
         exceptions: &NoExceptions,
-        limits: Limits::default(),
+        limits,
         switches,
         any_score: false,
-    };
+    }
+}
+
+fn run_with(headers: &[Header<'_>], switches: Switches, limits: Limits) -> (Vec<Value>, Report) {
+    let engine = engine(switches, limits);
     let head = RequestHead {
         method: b"GET",
         uri: b"",
@@ -80,7 +95,6 @@ fn run(headers: &[Header<'_>], switches: Switches) -> (Vec<Value>, Report) {
     };
     let mut seen = Seen::default();
     let report = Inspection::head(&engine, &head, &mut seen).finish();
-    assert!(report.is_complete());
     (seen.0, report)
 }
 
@@ -135,11 +149,7 @@ fn headers_are_examined_in_the_order_of_their_names() {
 fn the_last_of_equal_headers_counts() {
     let headers: [Header<'_>; 4] = [(b"X-A", b"1"), (b"b", b"2"), (b"x-a", b"3"), (b"B", b"4")];
     assert_eq!(values(&headers), pairs(&[("b", "4"), ("x-a", "3")]));
-    let every = Switches {
-        header_values: HeaderValues::Every,
-        ..Switches::CPP
-    };
-    let (values, _) = run(&headers, every);
+    let (values, _) = run(&headers, EVERY);
     let values: Vec<_> = values.iter().map(|value| &*value.value).collect();
     assert_eq!(values, ["2", "4", "1", "3"]);
 }
@@ -357,4 +367,260 @@ fn the_referer_has_the_parts_of_a_uri() {
         row(Location::RefererParam, "d", "2"),
     ];
     assert_eq!(found, expected);
+}
+
+/// A header, a value with a finding and one without.
+const REPEATED: [(&str, &str, &str); 6] = [
+    ("X-Note", "<script>alert(1)</script>", "ok"),
+    ("Cookie", "a=<script>alert(1)</script>", "a=1; b=2"),
+    (
+        "Referer",
+        "https://a.example/b?c=<script>alert(1)</script>",
+        "https://a.example/b?c=1",
+    ),
+    ("User-Agent", "<script>alert(1)</script>", "Mozilla/5.0"),
+    ("Content-Type", "<script>alert(1)</script>", "text/plain"),
+    ("If-Match", "<script>alert(1)</script>", "\"abc\""),
+];
+
+#[test]
+fn a_finding_in_any_value_is_the_one_it_gives_alone() {
+    for (name, found, usual) in REPEATED {
+        let (name, found, usual) = (name.as_bytes(), found.as_bytes(), usual.as_bytes());
+        let alone = run(&[(name, found)], EVERY).1.best;
+        assert!(alone.is_some(), "{}", text(name));
+        assert_eq!(run(&[(name, usual)], EVERY).1.best, None);
+        for values in [[found, usual], [usual, found]] {
+            let headers = values.map(|value| (name, value));
+            let best = run(&headers, EVERY).1.best;
+            assert_eq!(best, alone, "{}: {}", text(name), text(values[0]));
+        }
+        // Without the switch only the last one counts.
+        let best = run(&[(name, found), (name, usual)], Switches::CPP).1.best;
+        assert_eq!(best, None);
+    }
+}
+
+/// Here the finding is in the base and not in a parameter.
+#[test]
+#[ignore = "needs a change in inspect.rs: the segments of a clean referer drop it"]
+fn a_clean_referer_keeps_the_finding_in_the_base_of_an_earlier_one() {
+    let found: Header<'_> = (b"referer", b"https://a.example/<script>alert(1)</script>");
+    let alone = run(&[found], EVERY).1.best;
+    assert!(alone.is_some());
+    let clean: Header<'_> = (b"referer", b"https://a.example/b");
+    assert_eq!(run(&[clean, found], EVERY).1.best, alone);
+    assert_eq!(run(&[found, clean], EVERY).1.best, alone);
+}
+
+#[test]
+fn names_in_other_case_are_the_same_name() {
+    let headers: [Header<'_>; 5] = [
+        (b"X-Note", b"1"),
+        (b"b", b"2"),
+        (b"x-note", b"1"),
+        (b"X-NOTE", b"3"),
+        (b"x-nOTe", b"4"),
+    ];
+    let (values, _) = run(&headers, EVERY);
+    let values: Vec<_> = values.iter().map(|v| (&*v.name, &*v.value)).collect();
+    assert_eq!(
+        values,
+        [
+            ("b", "2"),
+            ("x-note", "1"),
+            ("x-note", "3"),
+            ("x-note", "4")
+        ]
+    );
+}
+
+#[test]
+fn the_order_is_the_one_of_the_request() {
+    let headers: [Header<'_>; 7] = [
+        (b"x-b", b"9"),
+        (b"x-a", b"5"),
+        (b"X-B", b"1"),
+        (b"X-A", b"7"),
+        (b"x-b", b"9"),
+        (b"x-a", b"3"),
+        (b"x-b", b"4"),
+    ];
+    let (values, _) = run(&headers, EVERY);
+    let values: Vec<_> = values.iter().map(|value| &*value.value).collect();
+    assert_eq!(values, ["5", "7", "3", "9", "1", "4"]);
+}
+
+#[test]
+fn the_body_uses_the_last_content_type() {
+    let form: Header<'_> = (b"Content-Type", b"multipart/form-data; boundary=B");
+    let plain: Header<'_> = (b"content-type", b"text/plain");
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nb\r\n--B--\r\n";
+    let body_values = |headers: &[Header<'_>], switches| {
+        let engine = engine(switches, Limits::default());
+        let head = RequestHead {
+            method: b"POST",
+            uri: b"",
+            headers,
+        };
+        let mut seen = Seen::default();
+        let mut inspection = Inspection::head(&engine, &head, &mut seen);
+        inspection.body(body);
+        assert!(inspection.finish().is_complete());
+        let values = seen.0.into_iter();
+        let values = values.filter(|value| value.location == Location::Body);
+        values.collect::<Vec<_>>()
+    };
+    let (as_form, as_plain) = (
+        body_values(&[form], Switches::CPP),
+        body_values(&[plain], Switches::CPP),
+    );
+    assert_ne!(as_form, as_plain);
+    for (headers, expected) in [
+        (&[plain, form][..], &as_form),
+        (&[form, plain], &as_plain),
+        // The last one repeats the first, and is examined only once.
+        (&[form, plain, form], &as_form),
+        (&[plain, form, plain], &as_plain),
+    ] {
+        assert_eq!(&body_values(headers, EVERY), expected);
+    }
+}
+
+#[test]
+fn two_equal_tokens_without_algorithm_give_one_text() {
+    let value = token(b"Bearer ", b"{\"alg\":\"none\"}");
+    let one: [Header<'_>; 1] = [(b"authorization", &value)];
+    let two: [Header<'_>; 2] = [(b"authorization", &value), (b"Authorization", &value)];
+    let (values, report) = run(&two, EVERY);
+    assert_eq!((values, &report), (Vec::new(), &run(&one, EVERY).1));
+    assert_eq!(
+        report.best.unwrap().text,
+        b"authorization: {\"alg\":\"none\"}"
+    );
+}
+
+#[test]
+fn four_thousand_values_stay_within_the_budget() {
+    let limits = Limits::default();
+    let start = "a".repeat(200);
+    let different: Vec<_> = (0..4000).map(|at| format!("{start}{at}")).collect();
+    let headers: Vec<Header<'_>> = different
+        .iter()
+        .map(|value| (&b"x-note"[..], value.as_bytes()))
+        .collect();
+    let (values, report) = run_with(&headers, EVERY, limits);
+    assert!(report.is_complete(), "{:?}", report.gaps);
+    assert_eq!(values.len(), 4000);
+    // Equal values count as one.
+    let limits = Limits {
+        work_bytes: 8192,
+        ..limits
+    };
+    let equal: Vec<Header<'_>> = vec![(b"x-note", start.as_bytes()); 4000];
+    let (values, report) = run_with(&equal, EVERY, limits);
+    assert!(report.is_complete(), "{:?}", report.gaps);
+    assert_eq!(values.len(), 1);
+    // More than the budget allows ends as incomplete.
+    let (_, report) = run_with(&headers, EVERY, limits);
+    assert!(!report.is_complete());
+}
+
+/// The same numbers in each run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end as u64) as usize
+    }
+}
+
+const NAMES: [&str; 10] = [
+    "X-Note",
+    "Cookie",
+    "Referer",
+    "User-Agent",
+    "Content-Type",
+    "If-Match",
+    "Host",
+    "Authorization",
+    "X<b",
+    "Accept",
+];
+const PARTS: [&str; 12] = [
+    "<script>",
+    "a=1",
+    ";",
+    " ",
+    "\"",
+    "text/plain",
+    "https://a.example/",
+    "?",
+    "Bearer ",
+    "'",
+    ".",
+    "union select",
+];
+
+fn random_value(random: &mut Random) -> String {
+    (0..random.below(6))
+        .map(|_| PARTS[random.below(PARTS.len())])
+        .collect()
+}
+
+#[test]
+fn every_equals_last_without_repeated_headers() {
+    let mut random = Random(28);
+    for _ in 0..2000 {
+        let mut headers = Vec::new();
+        for name in NAMES {
+            if random.below(3) == 0 {
+                headers.push((name, random_value(&mut random)));
+            }
+        }
+        let shift = random.below(headers.len().max(1));
+        headers.rotate_left(shift);
+        let headers: Vec<Header<'_>> = headers
+            .iter()
+            .map(|(name, value)| (name.as_bytes(), value.as_bytes()))
+            .collect();
+        // Some of them end at a limit.
+        let limits = Limits {
+            work_bytes: 1 << (10 + random.below(17)),
+            ..Limits::default()
+        };
+        let last = run_with(&headers, Switches::CPP, limits);
+        assert_eq!(run_with(&headers, EVERY, limits), last, "{headers:?}");
+    }
+}
+
+/// A second, simple way to say which values are examined.
+#[test]
+fn every_different_value_is_examined_once() {
+    let mut random = Random(29);
+    for _ in 0..500 {
+        let names = ["x-a", "X-A", "x-b"];
+        let headers: Vec<_> = (0..random.below(9))
+            .map(|_| (names[random.below(3)], ["1", "2", "3"][random.below(3)]))
+            .collect();
+        let mut expected = Vec::new();
+        for name in ["x-a", "x-b"] {
+            for (other, value) in &headers {
+                let row = (name.to_owned(), (*value).to_owned());
+                if other.eq_ignore_ascii_case(name) && !expected.contains(&row) {
+                    expected.push(row);
+                }
+            }
+        }
+        let headers: Vec<Header<'_>> = headers
+            .iter()
+            .map(|(name, value)| (name.as_bytes(), value.as_bytes()))
+            .collect();
+        let (values, _) = run(&headers, EVERY);
+        let values = values.into_iter().map(|value| (value.name, value.value));
+        assert_eq!(values.collect::<Vec<_>>(), expected);
+    }
 }

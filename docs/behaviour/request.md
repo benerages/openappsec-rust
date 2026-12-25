@@ -10,7 +10,7 @@ Names of headers, prefixes and content types are compared in any case of ASCII l
 
 1. `content-type`: type and boundary, see `header.md`. The boundary is used only for multipart.
 2. URI, with the stage `url`.
-3. Headers, sorted by the bytes of their names in lower case. If a name comes several times, `HeaderValues::Last` uses the last value.
+3. Headers, sorted by the bytes of their names in lower case. The switch `HeaderValues` says which values of a repeated name are examined, see below.
 4. First verdict (`best_after_head`).
 5. Body.
 6. Second verdict (`best`).
@@ -99,6 +99,20 @@ The value of a header has the location `header` and the name of the header. An e
 The whole prefix `negotiate ` with its space is compared. Entry `negotiate-prefix`.
 
 **Fixed finding:** location `header`, name of the header, text `<name>: <decoded text>` with the decoded text in lower case, score 9.0, keyword `alg:none`, attack type `JWT`. It has no scan, no exceptions and no events. If there is no best finding, it becomes the best one. Otherwise it is merged into it, as below, and the score stays.
+
+### Repeated headers
+
+Names that differ only in case are the same name. The switch `HeaderValues` has two values:
+
+| Value | Examined |
+|---|---|
+| `Last` | the last value of each name, as in C++ |
+| `Every` | each value, as if it were the only one of its name. The values of one name come in the order of the request |
+
+- With `Every`, two equal values of one name are examined once, at the place of the first one. The bytes are compared as they are.
+- What needs one value for the whole request takes the last one with both values of the switch: the content type for the body, and host and referer for the key of the learned state.
+- Each value that is examined counts as work like a header of its own. A request without a repeated name gives the same report with `Last` and `Every`.
+- The segments of a path are examined if the best finding so far has the location `referer`. With `Every` this can be the finding of an earlier referer. If the segments of the later one have no finding, the finding of the earlier one is dropped.
 
 ## Body
 

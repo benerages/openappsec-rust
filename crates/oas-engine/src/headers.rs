@@ -15,38 +15,71 @@ static UNSIGNED: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?-u)"alg"\s*:\s*"none""#).ok());
 
 /// The headers by their names in lower case, sorted by them.
-pub(crate) struct Headers<'a>(Vec<(Vec<u8>, &'a [u8])>);
+pub(crate) struct Headers<'a>(Vec<Header<'a>>);
+
+struct Header<'a> {
+    /// In lower case.
+    name: Vec<u8>,
+    value: &'a [u8],
+    /// An earlier header has the same name and value. It is not examined again, but it can still be
+    /// the last one of its name.
+    is_repeat: bool,
+}
 
 impl<'a> Headers<'a> {
     pub(crate) fn new(headers: &[(&'a [u8], &'a [u8])], which: HeaderValues) -> Self {
         let headers = headers.iter();
         let mut sorted: Vec<_> = headers
-            .map(|(name, value)| (name.to_ascii_lowercase(), *value))
+            .map(|(name, value)| Header {
+                name: name.to_ascii_lowercase(),
+                value,
+                is_repeat: false,
+            })
             .collect();
         // Equal names stay in their order.
-        sorted.sort_by(|(one, _), (other, _)| one.cmp(other));
-        if which == HeaderValues::Last {
-            sorted.dedup_by(|(name, value), (kept_name, kept_value)| {
-                let is_same = name == kept_name;
+        sorted.sort_by(|one, other| one.name.cmp(&other.name));
+        match which {
+            HeaderValues::Last => sorted.dedup_by(|header, kept| {
+                let is_same = header.name == kept.name;
                 if is_same {
-                    *kept_value = *value;
+                    kept.value = header.value;
                 }
                 is_same
-            });
+            }),
+            HeaderValues::Every => mark_repeats(&mut sorted),
         }
         Self(sorted)
     }
 
-    /// The last value of a header.
+    /// The last value of a header. The names are sorted, so few of them are compared.
     pub(crate) fn last(&self, name: &[u8]) -> Option<&'a [u8]> {
-        let mut headers = self.0.iter().rev();
-        headers
-            .find(|(other, _)| other == name)
-            .map(|(_, value)| *value)
+        let end = self.0.partition_point(|header| &*header.name <= name);
+        let header = self.0.get(end.checked_sub(1)?)?;
+        (header.name == name).then_some(header.value)
     }
 
+    /// The headers to examine.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &'a [u8])> {
-        self.0.iter().map(|(name, value)| (&**name, *value))
+        let headers = self.0.iter().filter(|header| !header.is_repeat);
+        headers.map(|header| (&*header.name, header.value))
+    }
+}
+
+/// Marks each header that has the name and the value of an earlier one. It sorts one reference for
+/// each header of a repeated name, so it copies no value and does not compare each with each.
+fn mark_repeats(sorted: &mut [Header<'_>]) {
+    for of_one_name in sorted.chunk_by_mut(|one, other| one.name == other.name) {
+        // Most names are there only once.
+        if of_one_name.len() > 1 {
+            let mut by_value: Vec<_> = of_one_name.iter_mut().collect();
+            // Equal values stay in their order, so the first one is not marked.
+            by_value.sort_by_key(|header| header.value);
+            let mut before = None;
+            for header in by_value {
+                header.is_repeat = before == Some(header.value);
+                before = Some(header.value);
+            }
+        }
     }
 }
 
