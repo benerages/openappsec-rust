@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::{iter, mem};
 
+use super::Field;
+
 pub const URL_RAW_BYTE: &str = "url-raw-byte";
 pub const URL_CUT_ESCAPE: &str = "url-cut-escape";
 pub const URL_PERCENT_SIGN: &str = "url-percent-sign";
@@ -29,22 +31,15 @@ pub const IDS: &[&str] = &[
     JSON_CONTROL_BYTE,
 ];
 
-/// How the fields in the rewritten input relate to the ones C++ found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Match {
-    Equal,
-    /// C++ stopped inside the last field and reports only its beginning, which can be empty.
-    LastIsCut,
-}
-
 #[derive(Debug)]
 pub struct Rewritten {
     pub input: Vec<u8>,
-    pub matches: Match,
     /// The rules that changed something.
     pub used: BTreeSet<&'static str>,
     /// What C++ keeps of the names that are too long for it, by the place of the field.
     long_names: BTreeMap<usize, Vec<u8>>,
+    /// The last field, if C++ stopped inside it.
+    cut: Option<Field>,
     /// Every outermost JSON name begins with a byte that does not belong to it.
     has_marks: bool,
 }
@@ -56,9 +51,9 @@ impl Rewritten {
     fn new(len: usize) -> Self {
         Self {
             input: Vec::with_capacity(len),
-            matches: Match::Equal,
             used: BTreeSet::new(),
             long_names: BTreeMap::new(),
+            cut: None,
             has_marks: false,
         }
     }
@@ -71,21 +66,34 @@ impl Rewritten {
         is_listed
     }
 
-    /// Makes the name or path of the field at this place in the rewritten input the one of C++.
-    pub fn restore_name(&self, at: usize, name: &mut Vec<u8>) {
-        if self.has_marks && !name.is_empty() {
-            name.remove(0);
+    /// Makes the fields of the rewritten input the ones of C++.
+    pub fn restore(&self, fields: &mut [Field]) {
+        for (at, (name, _)) in fields.iter_mut().enumerate() {
+            if self.has_marks && !name.is_empty() {
+                name.remove(0);
+            }
+            if let Some(kept) = self.long_names.get(&at) {
+                name.clone_from(kept);
+            }
         }
-        if let Some(kept) = self.long_names.get(&at) {
-            name.clone_from(kept);
+        if let (Some(last), Some(cut)) = (fields.last_mut(), &self.cut) {
+            last.clone_from(cut);
         }
     }
 
-    fn field_ended(&mut self, at: usize, name: &mut Name, listed: &[&'static str]) {
-        name.end_piece();
-        let name = mem::take(name);
+    fn field_ended(&mut self, at: usize, field: &mut Parts, listed: &[&'static str]) {
+        field.name.end_piece();
+        let name = mem::take(field).name;
         if name.is_shorter && self.uses(URL_LONG_NAME, listed) {
             self.long_names.insert(at, name.kept);
+        }
+    }
+
+    /// C++ stops inside this field.
+    fn field_cut(&mut self, field: Parts, listed: &[&'static str]) {
+        // If the rule is not listed, the field stays whole and is not the one of C++.
+        if !field.name.is_shorter || self.uses(URL_LONG_NAME, listed) {
+            self.cut = Some((field.name.kept, field.value.kept));
         }
     }
 }
@@ -95,28 +103,53 @@ const CPP_NAME_BYTES: usize = 64 * 1024;
 /// So many bytes from escapes are one piece at most.
 const CPP_ESCAPED_BYTES: usize = 16;
 
-/// A name as C++ collects it. A piece is what stands between escapes in one chunk, the bytes of
-/// escapes in a row, or a byte that C++ took for a part of an escape.
+/// A field as C++ collects it.
 #[derive(Default)]
-struct Name {
+struct Parts {
+    name: Part,
+    value: Part,
+    /// The name has ended.
+    is_in_value: bool,
+}
+
+impl Parts {
+    fn current(&mut self) -> &mut Part {
+        if self.is_in_value {
+            &mut self.value
+        } else {
+            &mut self.name
+        }
+    }
+
+    fn name_ended(&mut self) {
+        self.name.end_piece();
+        self.is_in_value = true;
+        self.value.has_no_limit = true;
+    }
+}
+
+/// A name or value as C++ collects it. A piece is what stands between escapes in one chunk, the
+/// bytes of escapes in a row, or a byte that C++ took for a part of an escape.
+#[derive(Default)]
+struct Part {
     kept: Vec<u8>,
+    /// C++ still has these bytes in its hands. It loses them if it stops here.
     piece: Vec<u8>,
     is_escaped: bool,
     is_shorter: bool,
-    /// The value has begun. Its bytes do not count.
-    has_ended: bool,
+    has_no_limit: bool,
 }
 
-impl Name {
+impl Part {
     fn push(&mut self, byte: u8, is_escaped: bool) {
-        if self.has_ended {
-            return;
-        }
-        if self.is_escaped != is_escaped || (is_escaped && self.piece.len() >= CPP_ESCAPED_BYTES) {
+        if self.is_escaped != is_escaped {
             self.end_piece();
         }
         self.is_escaped = is_escaped;
         self.piece.push(byte);
+        if is_escaped && self.piece.len() >= CPP_ESCAPED_BYTES {
+            self.end_piece();
+        }
     }
 
     fn push_alone(&mut self, bytes: &[u8]) {
@@ -128,7 +161,8 @@ impl Name {
     }
 
     fn end_piece(&mut self) {
-        if self.kept.len().saturating_add(self.piece.len()) < CPP_NAME_BYTES {
+        let len = self.kept.len().saturating_add(self.piece.len());
+        if self.has_no_limit || len < CPP_NAME_BYTES {
             self.kept.append(&mut self.piece);
         } else {
             self.is_shorter = true;
@@ -136,11 +170,26 @@ impl Name {
         }
     }
 
-    fn chunk_ended(&mut self) {
-        // Escapes are collected across chunks.
+    /// The bytes of escapes are collected across chunks and beyond the start of a further escape.
+    fn end_text(&mut self) {
         if !self.is_escaped {
             self.end_piece();
         }
+    }
+}
+
+/// The rule by which C++ stops here, and whether this is in an escape.
+fn url_stop(rest: &[u8]) -> Option<(&'static str, bool)> {
+    let is_raw = |byte: &u8| !(b' '..=b'~').contains(byte);
+    match rest {
+        [byte, ..] if is_raw(byte) => Some((URL_RAW_BYTE, false)),
+        [b'%'] => Some((URL_CUT_ESCAPE, true)),
+        [b'%', digit] if digit.is_ascii_hexdigit() => Some((URL_CUT_ESCAPE, true)),
+        [b'%', byte, ..] if is_raw(byte) => Some((URL_RAW_BYTE, true)),
+        [b'%', digit, byte, ..] if digit.is_ascii_hexdigit() && is_raw(byte) => {
+            Some((URL_RAW_BYTE, true))
+        }
+        _ => None,
     }
 }
 
@@ -165,38 +214,37 @@ pub fn urlencoded(chunks: &[Vec<u8>], listed: &[&'static str]) -> Rewritten {
         })
         .peekable();
     let mut fields = 0_usize;
-    let mut name = Name::default();
+    let mut field = Parts::default();
     // C++ skips spaces at the start of a name, and also after each decoded byte in it.
     let mut skips_spaces = true;
     let mut rest = &input[..];
     while let [byte, after @ ..] = rest {
         while ends.next_if(|left| *left >= rest.len()).is_some() {
-            name.chunk_ended();
+            field.current().end_text();
+        }
+        if let Some((id, is_in_escape)) = url_stop(rest)
+            && out.uses(id, listed)
+        {
+            if is_in_escape {
+                field.current().end_text();
+            }
+            out.field_cut(field, listed);
+            return out;
         }
         rest = after;
-        if !(b' '..=b'~').contains(byte) && out.uses(URL_RAW_BYTE, listed) {
-            out.matches = Match::LastIsCut;
-            break;
-        }
         match (byte, after) {
-            (b' ', _) if !name.has_ended && skips_spaces && out.uses(URL_NAME_SPACE, listed) => {
+            (b' ', _) if !field.is_in_value && skips_spaces && out.uses(URL_NAME_SPACE, listed) => {
                 continue;
             }
-            (b'%', [] | [b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'])
-                if out.uses(URL_CUT_ESCAPE, listed) =>
-            {
-                out.matches = Match::LastIsCut;
-                break;
-            }
             (b'%', [sign @ (b'&' | b'+' | b'='), after @ ..])
-                if (!name.has_ended || *sign != b'=') && out.uses(URL_PERCENT_SIGN, listed) =>
+                if (!field.is_in_value || *sign != b'=') && out.uses(URL_PERCENT_SIGN, listed) =>
             {
                 out.input.extend_from_slice(match sign {
                     b'&' => b"%25%26",
                     b'+' => b"%25%2B",
                     _ => b"%25%3D",
                 });
-                name.push_alone(&[b'%', *sign]);
+                field.current().push_alone(&[b'%', *sign]);
                 skips_spaces = true;
                 rest = after;
                 continue;
@@ -205,7 +253,9 @@ pub fn urlencoded(chunks: &[Vec<u8>], listed: &[&'static str]) -> Rewritten {
                 if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() =>
             {
                 out.input.extend_from_slice(&[b'%', *high, *low]);
-                name.push(escaped_byte(*high, *low).unwrap_or_default(), true);
+                field
+                    .current()
+                    .push(escaped_byte(*high, *low).unwrap_or_default(), true);
                 skips_spaces = true;
                 rest = after;
                 continue;
@@ -213,39 +263,37 @@ pub fn urlencoded(chunks: &[Vec<u8>], listed: &[&'static str]) -> Rewritten {
             // A sign that begins no escape. The rewritten input must not make one of it.
             (b'%', _) => {
                 out.input.extend_from_slice(b"%25");
-                name.push_alone(b"%");
+                field.current().push_alone(b"%");
                 // C++ takes the next byte for a part of the escape.
                 if let [next @ b' '..=b'~', after @ ..] = after
-                    && !b"%&+=".contains(next)
+                    && !b"%&+".contains(next)
+                    && (field.is_in_value || *next != b'=')
                 {
                     out.input.push(*next);
-                    name.push_alone(&[*next]);
+                    field.current().push_alone(&[*next]);
                     skips_spaces = true;
                     rest = after;
                 }
                 continue;
             }
             (b'&', _) => {
-                out.field_ended(fields, &mut name, listed);
+                out.field_ended(fields, &mut field, listed);
                 fields = fields.saturating_add(1);
                 skips_spaces = true;
             }
-            (b'=', _) if !name.has_ended => {
-                name.end_piece();
-                name.has_ended = true;
-            }
+            (b'=', _) if !field.is_in_value => field.name_ended(),
             (b'+', _) => {
-                name.push(b' ', true);
+                field.current().push(b' ', true);
                 skips_spaces = true;
             }
             _ => {
-                name.push(*byte, false);
+                field.current().push(*byte, false);
                 skips_spaces = false;
             }
         }
         out.input.push(*byte);
     }
-    out.field_ended(fields, &mut name, listed);
+    out.field_ended(fields, &mut field, listed);
     out
 }
 

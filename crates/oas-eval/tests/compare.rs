@@ -175,6 +175,74 @@ fn a_listed_difference_does_not_hide_a_missing_field() {
     assert_eq!(run.code, Some(3));
 }
 
+/// C++ keeps the pieces that it got before it stopped, and nothing else. The answers are from the
+/// C++ agent.
+#[test]
+fn a_field_that_cpp_cuts_passes_only_with_what_cpp_kept_of_it() {
+    let (cut, raw) = ("url-cut-escape", "url-raw-byte");
+    let sixteen = format!("a={}%4", "%41".repeat(16));
+    let more = format!("a={}%4", "%41".repeat(17));
+    let sixteen_kept = "A".repeat(16);
+    for (id, chunks, name, value) in [
+        (
+            cut,
+            &[&b"secretname=longvalue%4"[..]][..],
+            "secretname",
+            "longvalue",
+        ),
+        (cut, &[b"secret%4"], "secret", ""),
+        (cut, &[b"a=b%41%"], "a", "b"),
+        (cut, &[b"a=b+c%41d%4"], "a", "b cAd"),
+        (cut, &[b"a=%41", b"%4"], "a", ""),
+        (cut, &[b"a=b%", b"4"], "a", "b"),
+        (cut, &[b"a=%zz%4z%4"], "a", "%zz%4z"),
+        (cut, &[sixteen.as_bytes()], "a", &sixteen_kept),
+        (cut, &[more.as_bytes()], "a", &sixteen_kept),
+        (raw, &[b"name=value\n"], "name", ""),
+        (raw, &[b"name\n=value"], "", ""),
+        (raw, &[b"name=val", b"ue\n"], "name", "val"),
+        (raw, &[b"na", b"me\n"], "na", ""),
+        (raw, &[b"a=b+\n"], "a", "b"),
+        (raw, &[b"a=b+c\n"], "a", "b "),
+        (raw, &[b"a=b%41c\n"], "a", "bA"),
+        (raw, &[b"a=b%\n"], "a", "b"),
+        (raw, &[b"a=b%41%4\n"], "a", "b"),
+        (raw, &[b"a=%%\n"], "a", "%"),
+        (raw, &[b"a=%=\n"], "a", "%="),
+        (raw, &[b"a=%4=\n"], "a", "%4"),
+    ] {
+        let whole = (name.to_owned(), value.to_owned());
+        let shorter = |text: &str| text[..text.len().saturating_sub(1)].to_owned();
+        let wrong = [
+            (shorter(name), String::new()),
+            (String::new(), String::new()),
+            (name.to_owned(), shorter(value)),
+            (name.to_owned(), format!("{value}x")),
+        ];
+        let input = chunks.concat().escape_ascii().to_string();
+        for (name, value) in wrong.iter().chain([&whole]) {
+            let fields: Pairs = &[(name.as_bytes(), value.as_bytes())];
+            let run = compare(
+                "cut_by_cpp",
+                &case(1, "urlencoded", chunks),
+                &oracle(1, fields, id == raw),
+                &listed(id),
+            );
+            let code = if (name, value) == (&whole.0, &whole.1) {
+                0
+            } else {
+                3
+            };
+            assert_eq!(
+                run.code,
+                Some(code),
+                "{input}: {name}={value}: {}",
+                run.stdout
+            );
+        }
+    }
+}
+
 #[test]
 fn a_missing_oracle_line_makes_the_run_incomplete() {
     let cases: String = (1..=3)
@@ -644,7 +712,7 @@ fn a_long_name_passes_only_with_what_cpp_kept_of_it() {
         ),
         (
             "with_a_raw_byte",
-            vec!["aaa%41".to_owned(), a(70_000) + "b\n"],
+            vec!["aaa%41".to_owned(), a(70_000), "b\n".to_owned()],
             "aaaA".to_owned(),
             "",
             true,
@@ -684,7 +752,7 @@ fn several_listed_differences_can_be_in_one_input() {
         "several_differences",
         &(case(1, "urlencoded", &[b" a=%&b=2&c=1\n&d=4"])
             + &case(2, "json", &[b"[\"\\ud800\",\"\n\"]"])),
-        &(oracle(1, &[(b"a", b"%&b=2"), (b"c", b"1")], true) + &oracle(2, &[(b"", b"?")], true)),
+        &(oracle(1, &[(b"a", b"%&b=2"), (b"c", b"")], true) + &oracle(2, &[(b"", b"?")], true)),
         &list,
     );
     assert_eq!(run.code, Some(0), "{}", run.stdout);

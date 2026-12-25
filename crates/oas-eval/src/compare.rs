@@ -16,8 +16,6 @@ use base64::engine::general_purpose::STANDARD;
 use oas_decode::{Budget, Json, LimitKind, Limits, Outcome, Sink, UrlEncoded, ValueKind};
 use serde::{Deserialize, Serialize};
 
-use rules::Match;
-
 /// So many differences without an explanation are kept, the others are only counted.
 const KEPT: usize = 20;
 /// So many fields of a difference are printed.
@@ -97,14 +95,8 @@ fn explain(
         return none;
     }
     let mut expected = expected.fields;
-    for (at, (name, _)) in expected.iter_mut().enumerate() {
-        rewritten.restore_name(at, name);
-    }
-    let explained = match rewritten.matches {
-        Match::Equal => answer.fields == expected,
-        Match::LastIsCut => is_cut(&answer.fields, &expected),
-    };
-    let explained = explained
+    rewritten.restore(&mut expected);
+    let explained = answer.fields == expected
         && match case.parser {
             Parser::Json => are_forms_of(&answer.fields, &decoded.fields, &rewritten.used),
             Parser::Urlencoded => true,
