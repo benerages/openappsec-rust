@@ -73,10 +73,13 @@ C++ stops at the first end. For whole input it reports no error and only the dat
 | in the Deflate data, or the data is cut | what all complete codes and the bytes of stored blocks before this place give. A match of which only a part is there gives nothing |
 | wrong checksum or length at the end, or some of these bytes are missing | all of the data |
 
+- A block with its own codes can have none for the end of the block. For C++ this is an error before the first code of the block. The decoder reads on, and the data of the block is in the value. The input is always `Malformed`, because the block cannot end.
 - The checksum and the length at the end are always tested, those of every gzip member and the Adler-32 of zlib.
 - Input that ends too early is `Malformed`, also if only the last byte is missing.
 - Data of length 0 without an error is `Complete` with an empty value.
-- The output counts for the limits `output_bytes` and `ratio` before it is kept. If one of them is hit, the result is `Incomplete`, and the field has the data up to there.
+- The output counts for the limits `output_bytes` and `ratio` before it is kept. If one of them is hit, the result is `Incomplete`, and the field has the data up to there. The path counts for `output_bytes` before the data. If there is no room for it, there is no field.
+- The input counts for `ratio` in blocks of 1024 bytes from its start, each before its output. So the result does not depend on the pieces.
+- Each Deflate block after the first of its member, and each gzip member after the first, counts 2048 bytes for `work_bytes`, also if it is empty. Its data counts as usual.
 
 ## Examples
 
