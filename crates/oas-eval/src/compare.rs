@@ -868,6 +868,8 @@ mod tests {
             &[(b"Foo", b""), (b"Integer", b"1")],
             false,
         ),
+        // HTML.
+        (Parser::Html, &[b"<p>x</p></p>"], &[(b"html", b"x")], true),
     ];
 
     /// `hello` as a gzip member.
