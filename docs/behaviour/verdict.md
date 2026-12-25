@@ -75,7 +75,11 @@ rel = 10 * round(0.5 + 0.5 * erf((abs - mu) / sd / 2), 3)
 
 **Cleanup.** Before an event, if `n` is a multiple of 200,000: `avg_count` becomes the mean of `legit` over the entries by both, 0 without entries. Then entries with the mark are deleted, and the others get the mark. `Reputation::view` already shows the state after this.
 
-**Bounds.** Each map with texts from requests holds at most 100,000 entries, and the oldest one makes room. Keys are pairs, not joined texts. Entry `bounded-state`. All of this state is in memory, except the counters of URIs and names.
+- An event does not take the mark away. So an entry goes at the second cleanup after it was made, also if it was used in between.
+- Each of the events `Clean`, `Attack` and `Observed` makes the three entries if they are missing, also if it has no effect on them.
+- The cleanup is looked at once before an event. The first of the two updates for `Attack` can pass a multiple of 200,000 without one.
+
+**Bounds.** Each map with texts from requests holds at most 100,000 entries, and the one that was made first makes room. Keys are pairs, not joined texts. Entry `bounded-state`. All of this state is in memory, except the counters of URIs and names.
 
 ## Final score
 
@@ -105,15 +109,15 @@ Without keywords it is 0.
 
 ## Decision
 
-1. Protection is off: pass, `Cause::Off`, no events.
+1. Protection is off: pass, `Cause::Off`, no events. The other steps do not follow, so nothing is logged.
 2. Without an exception that accepts: the steps above, also for a request without a finding. They give threat, block and the numbers.
-3. Within 2, in the phase `Final` or if the request is blocked: the event `LearnScore`.
+3. Within 2, in the phase `Final` or if the final score blocks the request: the event `LearnScore`.
 4. An exception rejects: block, `Cause::Rejected`. A threat of `None` becomes `Info`.
 5. Otherwise, an exception accepts: pass, `Cause::Accepted`.
 6. `force_log` is set in 4 and 5 and if any exception matched, unless the exceptions suppress the log.
 7. `log` is set if the threat is above `Info`, or if all requests are logged.
 
-If one exception rejects and another accepts, step 2 is left out and the request is blocked.
+If one exception rejects and another accepts, step 2 is left out and the request is blocked. If step 2 is left out, all numbers of the verdict are 0.
 
 | Field | Rule |
 |---|---|
@@ -131,7 +135,7 @@ The verdict is reached after the headers and again at the end, with the best fin
 
 This is the same for API and application configurations.
 
-`LearnScore` carries the class, the pool of the finding's location (`base_scores` without a finding), the keywords, the pairs, whether the text is HTML, and the relative reputation, or 10 with `any_score`. The text is HTML if it has more than 3 `</`, or if it is longer than 30 bytes and has more than 5 matches of `<html|<p|<div|<img|<ul|<li|<body|<a`. In C++ this event can change the scores of the model after 5000 learned keywords. Here it is only returned; `commit` does not apply it.
+`LearnScore` carries the class, the pool of the finding's location (`base_scores` without a finding), the keywords, the pairs, whether the text is HTML, and the relative reputation, or 10 with `any_score`. `evaluate` does not know this option and always gives the relative reputation, so the one who uses the event has to put in the 10. The text is HTML if it has more than 3 `</`, or if it is longer than 30 bytes and has more than 5 matches of `<html|<p|<div|<img|<ul|<li|<body|<a`. In C++ this event can change the scores of the model after 5000 learned keywords. Here it is only returned; `commit` does not apply it.
 
 `evaluate` and `commit` use the same function `step`, so the standing in the verdict is the one that the state has afterwards. If other requests were committed in between, the event is applied to the newer state.
 

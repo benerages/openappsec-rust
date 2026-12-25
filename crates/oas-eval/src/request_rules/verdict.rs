@@ -1,4 +1,6 @@
 //! Differences in the verdict and the state.
 
-// Stub: task 19. No difference is known.
-pub(crate) const IDS: &[&str] = &[];
+/// The golden file never fills a map, so a test of `oas-learn` shows this one.
+const BOUNDED_STATE: &str = "bounded-state";
+
+pub(crate) const IDS: &[&str] = &[BOUNDED_STATE];
