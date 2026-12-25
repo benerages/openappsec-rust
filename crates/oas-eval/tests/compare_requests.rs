@@ -15,7 +15,7 @@ use oas_engine::{Cause, FieldScore, Finding, Findings, ScanOf, Standing, Threat,
 use oas_eval::compare_requests::{
     Explain, Level, Numbers, PerConfidence, Recorded, RecordedScan, RecordedValue, Replayed,
     RequestDifference, RequestResult, Summary, apply_user_limits, compare_all, compare_recorded,
-    compare_replayed, has_joined_parts, open_consents, verdicts,
+    compare_replayed, has_doubtful_parts, has_joined_parts, open_consents, verdicts,
 };
 use oas_eval::oracle::{OracleRequest, Verdicts};
 use oas_eval::requests::RequestCase;
@@ -546,6 +546,41 @@ fn only_a_key_with_a_nul_byte_may_have_a_higher_score() {
 }
 
 #[test]
+fn a_space_in_a_keyword_is_no_empty_key() {
+    // Only the name of a pair has two words with a space between them.
+    let with_keyword = |keyword: &str, pair: &str| {
+        let mut cpp = answer(3, 4.0);
+        let list = json!([b64(keyword)]);
+        let scored = &mut cpp["values"][1]["scans"][0]["scored"];
+        scored["keywords"] = list.clone();
+        scored["filtered"] = list;
+        scored["pairs"] = json!([b64(pair)]);
+        scored["after_filter"] = json!([]);
+        let higher = move || {
+            let mut scans = same()?;
+            let scored = scans[1].scored.as_mut().unwrap();
+            scored.keywords = words(&[keyword]);
+            scored.filtered = words(&[keyword]);
+            scored.pairs = words(&[pair]);
+            scored.scored = Vec::new();
+            scored.score = 6.0;
+            Ok(scans)
+        };
+        let mut ours = ours(Threat::Medium, 4.0);
+        ours.values[1].scans[0].scored = higher().unwrap()[1].scored.clone();
+        compare_with(&cpp, &ours, &Listed(&["score-key-nul"]), &higher)
+    };
+    for keyword in [" x", "x ", "x  y", " "] {
+        let result = with_keyword(keyword, "a b");
+        assert_eq!(result, differs(Level::Scores, 1), "{keyword:?}");
+    }
+    for keyword in ["", "\0", " \0"] {
+        let result = with_keyword(keyword, "a b");
+        assert_eq!(result, explained(&["score-key-nul"]), "{keyword:?}");
+    }
+}
+
+#[test]
 fn a_part_of_a_score_can_only_be_higher_with_a_higher_score_and_a_nul_byte() {
     // The parts belong to the keys `\0` and `a`, and to the pair of them.
     let with = |score: f64, parts: [f64; 3]| {
@@ -607,14 +642,18 @@ fn parts_of_a_long_value_are_joined() {
     let whole = of(&[("q", 0, 65_536), ("q", 65_536, 70_000)]);
     for parts in [
         &[("q", 0, 65_536), ("q", 65_536, 70_000)][..],
-        &[
-            ("q", 0, 16_384),
-            ("q", 16_384, 50_000),
-            ("q", 50_000, 70_000),
-        ],
+        &[("q", 0, 50_000), ("q", 50_000, 70_000)],
     ] {
         assert_eq!(compare(&with_values(parts), &whole), RequestResult::Equal);
     }
+    // Two records are enough for this value, so the last one can be another value.
+    let three = [
+        ("q", 0, 16_384),
+        ("q", 16_384, 50_000),
+        ("q", 50_000, 70_000),
+    ];
+    let result = compare(&with_values(&three), &whole);
+    assert_eq!(result, RequestResult::DoubtfulParts);
     // A byte is missing, the name changes, or the first part is too short for a part.
     for (parts, at) in [
         (&[("q", 0, 50_000), ("q", 50_001, 70_000)][..], 0),
@@ -673,11 +712,12 @@ fn a_value_after_a_long_one_is_not_lost() {
 fn a_long_value_of_cpp_can_end_with_an_empty_part() {
     // As in the golden request 3082, where the value has 16,384 bytes.
     let long = "a".repeat(16_384);
+    // Nothing in the answer says that this is one value, so it is not called equal.
     let (cpp, rust) = quiet_values(&[&long, "", "b"], &[&long, "b"]);
-    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
-    // Nothing in the answer says that this is one value, so these requests are counted.
+    assert_eq!(compare(&cpp, &rust), RequestResult::DoubtfulParts);
     assert!(has_joined_parts(&oracle(&cpp), &rust));
     let (cpp, rust) = quiet_values(&[&long, ""], &[&long, ""]);
+    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
     assert!(!has_joined_parts(&oracle(&cpp), &rust));
     let mut summary = Summary::default();
     summary.add_joined_parts();
@@ -685,6 +725,116 @@ fn a_long_value_of_cpp_can_end_with_an_empty_part() {
 
     let (cpp, rust) = quiet_values(&[&long, "", ""], &[&long]);
     assert_eq!(compare(&cpp, &rust), differs(Level::Values, 1));
+}
+
+#[test]
+fn an_empty_last_part_can_stand_before_an_empty_value() {
+    let long = "a".repeat(16_384);
+    let compare = |cpp: &[&str], rust: &[&str]| {
+        let (cpp, rust) = quiet_values(cpp, rust);
+        compare(&cpp, &rust)
+    };
+    for (cpp, rust) in [
+        (&[&long, "", ""][..], &[&long, ""][..]),
+        (&[&long, "", "", "b"], &[&long, "", "b"]),
+        (&[&long, "", "", ""], &[&long, "", ""]),
+        (&[&long, "", &long, ""], &[&long, &long, ""]),
+    ] {
+        assert_eq!(compare(cpp, rust), RequestResult::DoubtfulParts);
+    }
+    assert_eq!(
+        compare(&[&long, "", ""], &[&long, "", ""]),
+        RequestResult::Equal
+    );
+    // At most one empty record belongs to the long value.
+    assert_eq!(
+        compare(&[&long, "", "", ""], &[&long, ""]),
+        differs(Level::Values, 2)
+    );
+    assert_eq!(
+        compare(&[&long, ""], &[&long, "", ""]),
+        differs(Level::Values, 2)
+    );
+}
+
+#[test]
+fn a_join_is_doubtful_if_fewer_records_are_enough() {
+    let long = "a".repeat(140_000);
+    let is_doubtful = |lengths: &[usize]| {
+        let parts: Vec<_> = lengths.iter().map(|length| &long[..*length]).collect();
+        let whole = &long[..lengths.iter().sum()];
+        let (cpp, rust) = quiet_values(&parts, &[whole]);
+        let doubtful = has_doubtful_parts(&oracle(&cpp), &rust);
+        let result = compare(&cpp, &rust);
+        assert_eq!(result == RequestResult::DoubtfulParts, doubtful);
+        assert_eq!(result == RequestResult::Equal, !doubtful);
+        doubtful
+    };
+    assert!(!is_doubtful(&[20_000]));
+    assert!(!is_doubtful(&[65_536, 1]));
+    assert!(!is_doubtful(&[50_000, 15_537]));
+    assert!(!is_doubtful(&[65_536, 65_536, 1]));
+    assert!(is_doubtful(&[20_000, 1]));
+    assert!(is_doubtful(&[65_535, 1]));
+    assert!(is_doubtful(&[65_536, 0]));
+    assert!(is_doubtful(&[65_536, 36_864, 0]));
+    assert!(is_doubtful(&[65_536, 36_864, 1]));
+}
+
+#[test]
+fn doubtful_joins_are_counted_with_the_first_ids() {
+    let mut summary = Summary::default();
+    let result = RequestResult::DoubtfulParts;
+    summary.add(7, "a", &result, &PASS, Some(&PASS), &BTreeSet::new());
+    summary.add_doubtful_parts(7);
+    // The result can also be another one.
+    summary.add(9, "a", &explained(&["x"]), &PASS, None, &BTreeSet::new());
+    summary.add_doubtful_parts(9);
+    assert_eq!((summary.equal, summary.equal_but_doubtful), (0, 1));
+    assert_eq!((summary.doubtful_parts, summary.exit_code()), (2, 0));
+    let text = summary.to_string();
+    assert!(text.contains("equal: 0\n"), "{text}");
+    assert!(text.contains("equal but for doubtful joins: 1\n"), "{text}");
+    assert!(
+        text.contains("with doubtful joins: 2, first ids 7, 9\n"),
+        "{text}"
+    );
+    for id in 10..100 {
+        summary.add_doubtful_parts(id);
+    }
+    let text = summary.to_string();
+    assert!(text.contains("doubtful joins: 92, first ids 7, 9, 10,"));
+    assert!(text.contains(" 27\n") && !text.contains(" 28"), "{text}");
+}
+
+#[test]
+fn each_part_needs_the_same_kinds_of_scans() {
+    let long = "a".repeat(70_000);
+    let (first, last) = long.split_at(65_536);
+    let of = |last: &str| {
+        let (cpp, mut rust) = quiet_values(&[first, last], &[first, last]);
+        rust.values[0].window = Window::First;
+        rust.values[1].window = Window::Last;
+        (cpp, rust)
+    };
+    let (cpp, rust) = of(last);
+    assert_eq!(compare(&cpp, &rust), RequestResult::Equal);
+    for at in [0, 1] {
+        let mut missing = rust.clone();
+        missing.values[at].scans.clear();
+        assert_eq!(compare(&cpp, &missing), differs(Level::Scans, 0));
+        let mut name = rust.clone();
+        name.values[at].scans[0].of = ScanOf::Name;
+        assert_eq!(compare(&cpp, &name), differs(Level::Scans, 0));
+        // The same for C++: then only Rust scanned these bytes.
+        let mut missing = cpp.clone();
+        missing["values"][at]["scans"] = json!([]);
+        assert_eq!(compare(&missing, &rust), differs(Level::Scans, 0));
+    }
+    // A part without bytes needs no scan.
+    let (cpp, mut rust) = of("");
+    rust.values[1].scans.clear();
+    assert_eq!(compare(&cpp, &rust), RequestResult::DoubtfulParts);
 }
 
 #[test]

@@ -304,11 +304,14 @@ The first level that differs is reported, and later ones are not compared, becau
 | Result | Meaning |
 |---|---|
 | `Equal` | all levels are equal |
+| `DoubtfulParts` | no level differs, but records of C++ were joined to a value that needs fewer of them, see below. This is not equal |
 | `Explained` | listed differences explain everything, see below |
 | `Differs` | the first level that differs, and the place |
 | `NearThreshold` | rounding decides about the threat: it differs, and the final scores of both sides are within 1e-9 of the same limit 1, 3 or 6 |
 | `OverALimit` | Rust hit a limit |
 | `Unusable` | the answer has an error, or a pattern ended with an error. This is never equal |
+
+C++ records a long value in several parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. An empty record is the last part only if C++ has more empty records there than Rust has empty values. A value needs one record for each 65,536 bytes that have begun. If more were joined, the last one can also be a value of its own that Rust did not report. All parts with bytes need the same kinds of scans, of the name and of the value; otherwise `Scans` differs.
 
 A request is `Explained` only if all of these hold:
 

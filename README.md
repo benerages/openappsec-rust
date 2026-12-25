@@ -120,9 +120,9 @@ oas-eval compare-requests --oracle answers.jsonl --cases requests.jsonl --allow 
 | `--stage values`, `scans`, `scores`, `stage2` or `all` | compares up to this level. The default is `all` |
 | `--replay scans` or `scores` | gives the inputs that C++ recorded to this step alone |
 
-The exit codes are those of `compare`. A run in which more than 1 in 10,000 requests has no usable answer is incomplete. Requests over a limit of the engine and requests next to a threshold are counted on their own. They are not equal, and they do not change the exit code.
+The exit codes are those of `compare`. A run in which more than 1 in 10,000 requests has no usable answer is incomplete. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are counted on their own. They are not equal, and they do not change the exit code.
 
-C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one.
+C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one. A join is doubtful if the value needs fewer records: one for each 65,536 bytes that have begun. Then the last record can also be a value that Rust did not report. `with doubtful joins` counts these requests, whatever their result is, and names the first 20 ids. If nothing else differs, they are under `equal but for doubtful joins` and not under `equal`.
 
 `apply-cases answers.jsonl inputs.jsonl` writes the distinct inputs of all scans, in the form of the golden file `apply`.
 

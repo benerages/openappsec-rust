@@ -462,6 +462,9 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
                 if compared.has_joined_parts {
                     summary.add_joined_parts();
                 }
+                if compared.has_doubtful_parts {
+                    summary.add_doubtful_parts(case.id);
+                }
                 let verdicts = (stage == Level::Verdict).then_some(compared.verdicts);
                 (compared.result, verdicts)
             }

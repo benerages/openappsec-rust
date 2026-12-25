@@ -35,6 +35,8 @@ const TOLERANCE: f64 = 1e-9;
 const THRESHOLDS: [f64; 3] = [1.0, 3.0, 6.0];
 /// C++ divides a value only from this length on.
 const MIN_PART_BYTES: usize = 16_384;
+/// Each longer value has parts on both sides.
+const PART_BYTES: usize = 65_536;
 /// The only entry that allows a higher score for the same input.
 const SCORE_KEY_NUL: &str = "score-key-nul";
 /// So many differences are kept, the others are only counted.
@@ -55,6 +57,9 @@ pub enum Level {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestResult {
     Equal,
+    /// No level differs, but nothing in the answer of C++ says that the joined records are one
+    /// value. See [`has_doubtful_parts`].
+    DoubtfulParts,
     /// Listed differences explain everything.
     Explained(BTreeSet<&'static str>),
     Differs {
@@ -330,23 +335,23 @@ fn match_scores(cpp: Option<ScoreView<'_>>, ours: Option<ScoreView<'_>>) -> Scor
     if all.all(|(cpp, ours)| is_close(*cpp, *ours)) {
         return ScoreMatch::Same;
     }
-    // A pair has the name of both words, with a space between them. No word has a space.
-    let has_nul = |key: &Vec<u8>| {
-        let mut words = key.split(|byte| *byte == b' ');
-        words.any(|word| word.is_empty() || word.contains(&0))
-    };
+    // A pair has the name of both words with a space between them. No scored word has a space, but
+    // a keyword can have one.
+    let has_nul = |word: &[u8]| word.is_empty() || word.contains(&0);
+    let has_word_with_nul = |pair: &Vec<u8>| pair.split(|byte| *byte == b' ').any(has_nul);
     let is_higher = |(cpp, ours): &(f64, f64)| ours > cpp && !is_close(*cpp, *ours);
     let is_allowed = |pair: &(f64, f64)| is_higher(pair) || is_close(pair.0, pair.1);
     // First the parts of the words, then those of the pairs.
-    let mut keys = cpp.scored.iter().chain(cpp.pairs);
+    let words = cpp.scored.iter().map(|word| has_nul(word));
+    let mut keys = words.chain(cpp.pairs.iter().map(has_word_with_nul));
     let has_allowed_parts = parts.iter().all(|pair| {
-        let has_nul = keys.next().is_some_and(has_nul);
+        let has_nul = keys.next().unwrap_or(false);
         is_close(pair.0, pair.1) || (has_nul && is_higher(pair))
     });
     let mut keys = [cpp.keywords, cpp.filtered, cpp.scored]
         .into_iter()
         .flatten();
-    if keys.any(has_nul)
+    if keys.any(|key| has_nul(key))
         && scores.iter().any(is_higher)
         && scores.iter().all(is_allowed)
         && has_allowed_parts
@@ -369,8 +374,10 @@ struct Whole<'a> {
     is_long: bool,
     /// Another part can follow.
     is_open: bool,
-    /// It has several records.
-    is_joined: bool,
+    /// How many records it has.
+    records: usize,
+    /// All records with bytes have the same kinds of scans.
+    has_same_kinds: bool,
     scans: Vec<ScanView<'a>>,
 }
 
@@ -385,7 +392,8 @@ impl<'a> From<&'a Record> for Whole<'a> {
             kind: record.kind,
             is_long: record.value.len() >= MIN_PART_BYTES,
             is_open: record.value.len() >= MIN_PART_BYTES,
-            is_joined: false,
+            records: 1,
+            has_same_kinds: true,
             scans: record.scans.iter().map(ScanView::from).collect(),
         }
     }
@@ -406,7 +414,8 @@ impl<'a> From<&'a RecordedValue> for Whole<'a> {
             },
             is_long: value.value.len() >= MIN_PART_BYTES,
             is_open: matches!(value.window, Window::First | Window::Middle),
-            is_joined: false,
+            records: 1,
+            has_same_kinds: true,
             scans: value.scans.iter().map(ScanView::from).collect(),
         }
     }
@@ -435,13 +444,22 @@ impl Whole<'_> {
         self.scans.iter().any(|scan| scan.of == of)
     }
 
+    /// Whether there is a scan of a name and one of a value.
+    fn kinds(&self) -> [bool; 2] {
+        [ScanOf::Name, ScanOf::Value].map(|of| self.has_scan_of(of))
+    }
+
+    /// Whether fewer records are enough for so many bytes. Then the last one can be another value.
+    fn is_doubtful(&self) -> bool {
+        self.records > self.value.len().div_ceil(PART_BYTES).max(1)
+    }
+
     fn has_same_scans(&self, other: &Self) -> bool {
         // The two sides record a fixed finding in different ways.
         if self.kind != other.kind || self.kind != Kind::Scanned {
             return self.kind == other.kind;
         }
-        let mut kinds = [ScanOf::Name, ScanOf::Value].into_iter();
-        if !kinds.all(|of| self.has_scan_of(of) == other.has_scan_of(of)) {
+        if self.kinds() != other.kinds() || !self.has_same_kinds || !other.has_same_kinds {
             return false;
         }
         let is_long = self.is_long || other.is_long;
@@ -467,14 +485,15 @@ impl Whole<'_> {
     }
 }
 
-/// Joins the parts of long values. `continues` gets the index of the last value, the value so far
-/// and the next record of the same field.
+/// Joins the parts of long values. `continues` gets the index of the last value, the value so far,
+/// the next record of the same field and all records after it.
 fn join<'a>(
     values: impl Iterator<Item = Whole<'a>>,
-    continues: impl Fn(usize, &Whole<'a>, &Whole<'a>) -> bool,
+    continues: impl Fn(usize, &Whole<'a>, &Whole<'a>, &[Whole<'a>]) -> bool,
 ) -> Vec<Whole<'a>> {
     let mut joined = Vec::<Whole<'a>>::new();
-    for value in values {
+    let mut values = values.collect::<Vec<_>>().into_iter();
+    while let Some(value) = values.next() {
         let at = joined.len().saturating_sub(1);
         match joined.last_mut() {
             Some(last)
@@ -482,12 +501,13 @@ fn join<'a>(
                     && last.kind == Kind::Scanned
                     && value.kind == Kind::Scanned
                     && last.is_same_field(&value)
-                    && continues(at, last, &value) =>
+                    && continues(at, last, &value, values.as_slice()) =>
             {
+                last.has_same_kinds &= value.value.is_empty() || value.kinds() == last.kinds();
                 last.value.to_mut().extend_from_slice(&value.value);
                 last.scans.extend(value.scans);
                 last.is_open = value.is_open;
-                last.is_joined = true;
+                last.records = last.records.saturating_add(1);
             }
             _ => joined.push(value),
         }
@@ -501,22 +521,28 @@ fn join<'a>(
 /// parts with the same location and name. The borders depend on how the data arrived, and nothing
 /// marks the end. So the parts are joined up to the length of the value of Rust at the same place.
 /// The last part of C++ can be empty: a value of 16,384 bytes can have a part with all bytes and
-/// one with none. It is a value of its own if Rust has an empty one there.
+/// one with none. It is the last part only if C++ has more empty records there than Rust has empty
+/// values.
 ///
 /// Two values of C++ still count as one if Rust has one value with the bytes of both.
-/// [`has_joined_parts`] tells these requests.
+/// [`has_doubtful_parts`] tells these requests, and they are never equal.
 fn join_both<'a>(
     cpp: impl Iterator<Item = Whole<'a>>,
     ours: impl Iterator<Item = Whole<'a>>,
 ) -> [Vec<Whole<'a>>; 2] {
-    let ours = join(ours, |_, _, _| true);
-    let cpp = join(cpp, |at, last, value| {
-        let mut ours = ours.iter().skip(at);
-        let Some(whole) = ours.next() else {
+    let ours = join(ours, |_, _, _, _| true);
+    let cpp = join(cpp, |at, last, value, after| {
+        let Some([whole, ours @ ..]) = ours.get(at..) else {
             return false;
         };
         if value.value.is_empty() {
-            !ours.next().is_some_and(|next| next.is_same_value(value))
+            // The empty ones at the start.
+            let count = |records: &[Whole<'_>]| {
+                let records = records.iter();
+                let empty = records.take_while(|record| record.is_same_value(value));
+                empty.count()
+            };
+            count(after).saturating_add(1) > count(ours)
         } else {
             last.value.len() < whole.value.len()
         }
@@ -527,7 +553,13 @@ fn join_both<'a>(
 /// Whether records of C++ were joined to one value. Nothing in the answer says that they are one.
 pub fn has_joined_parts(cpp: &OracleRequest, ours: &Recorded) -> bool {
     let [cpp, _] = Sides::new(cpp, ours).values;
-    cpp.iter().any(|value| value.is_joined)
+    cpp.iter().any(|value| value.records > 1)
+}
+
+/// Whether records of C++ were joined to one value that needs fewer of them: one for each 65,536
+/// bytes that have begun. Then the last record can also be a value that Rust did not report.
+pub fn has_doubtful_parts(cpp: &OracleRequest, ours: &Recorded) -> bool {
+    Sides::new(cpp, ours).has_doubtful_parts()
 }
 
 /// How the numbers of one verdict compare.
@@ -598,6 +630,11 @@ impl<'a> Sides<'a> {
             numbers,
             head_only,
         }
+    }
+
+    fn has_doubtful_parts(&self) -> bool {
+        let [cpp, _] = &self.values;
+        cpp.iter().any(Whole::is_doubtful)
     }
 
     /// The first value for which `is_same` does not hold.
@@ -700,6 +737,7 @@ pub fn compare_recorded(
     }
     let sides = Sides::new(cpp, ours);
     let (first, at) = match sides.compare(up_to) {
+        Ok(false) if sides.has_doubtful_parts() => return RequestResult::DoubtfulParts,
         Ok(false) => return RequestResult::Equal,
         Ok(true) => return RequestResult::NearThreshold,
         Err(found) => found,
@@ -1102,6 +1140,8 @@ pub struct Compared {
     pub verdicts: Verdicts,
     /// See [`has_joined_parts`].
     pub has_joined_parts: bool,
+    /// See [`has_doubtful_parts`].
+    pub has_doubtful_parts: bool,
 }
 
 /// Like [`compare_request`], with everything that can be chosen.
@@ -1118,6 +1158,7 @@ pub fn compare_request_with(
         result: compare_recorded(case, cpp, &recorded, up_to, allowed, &replay),
         verdicts: recorded.verdicts,
         has_joined_parts: has_joined_parts(cpp, &recorded),
+        has_doubtful_parts: has_doubtful_parts(cpp, &recorded),
     }
 }
 
@@ -1171,6 +1212,8 @@ impl fmt::Display for PerConfidence {
 pub struct Summary {
     pub requests: u64,
     pub equal: u64,
+    /// See [`RequestResult::DoubtfulParts`]. These are not in `equal`.
+    pub equal_but_doubtful: u64,
     /// How many requests each listed difference explains. A request can show several.
     pub explained: BTreeMap<&'static str, u64>,
     /// Explained requests with an entry that nobody has agreed to yet.
@@ -1182,6 +1225,8 @@ pub struct Summary {
     pub unusable: u64,
     /// Requests in which records of C++ were joined to one value. They have a result as well.
     pub joined_parts: u64,
+    /// The ones of them for which [`has_doubtful_parts`] holds, whatever their result is.
+    pub doubtful_parts: u64,
     /// C++ blocks, and Rust hit a limit.
     pub old_blocks_over_a_limit: PerConfidence,
     /// Rust blocks and C++ does not, for each class.
@@ -1191,6 +1236,7 @@ pub struct Summary {
     /// Why the run ended before the last request.
     pub stopped: Option<String>,
     differences: Vec<(u64, String, Level, usize)>,
+    doubtful_ids: Vec<u64>,
 }
 
 impl Summary {
@@ -1208,6 +1254,7 @@ impl Summary {
         increase(&mut self.requests);
         match result {
             RequestResult::Equal => increase(&mut self.equal),
+            RequestResult::DoubtfulParts => increase(&mut self.equal_but_doubtful),
             RequestResult::Explained(ids) => {
                 for id in ids {
                     increase(self.explained.entry(id).or_default());
@@ -1247,6 +1294,14 @@ impl Summary {
         increase(&mut self.joined_parts);
     }
 
+    /// Counts a request for which [`has_doubtful_parts`] holds.
+    pub fn add_doubtful_parts(&mut self, id: u64) {
+        increase(&mut self.doubtful_parts);
+        if self.doubtful_ids.len() < KEPT {
+            self.doubtful_ids.push(id);
+        }
+    }
+
     /// Every request was compared, and at most 1 in 10,000 has no usable answer.
     pub fn is_complete(&self) -> bool {
         self.stopped.is_none() && self.unusable.saturating_mul(10_000) <= self.requests
@@ -1276,6 +1331,11 @@ impl fmt::Display for Summary {
         writeln!(f, "The run is {state}.")?;
         writeln!(f, "{} requests compared", self.requests)?;
         writeln!(f, "equal: {}", self.equal)?;
+        writeln!(
+            f,
+            "equal but for doubtful joins: {}",
+            self.equal_but_doubtful
+        )?;
         for (id, count) in &self.explained {
             writeln!(f, "{id}: {count}")?;
         }
@@ -1286,6 +1346,12 @@ impl fmt::Display for Summary {
         }
         writeln!(f, "unusable: {}", self.unusable)?;
         writeln!(f, "with joined parts of C++: {}", self.joined_parts)?;
+        write!(f, "with doubtful joins: {}", self.doubtful_parts)?;
+        for (at, id) in self.doubtful_ids.iter().enumerate() {
+            let before = if at == 0 { ", first ids " } else { ", " };
+            write!(f, "{before}{id}")?;
+        }
+        writeln!(f)?;
         for (level, count) in &self.differs {
             writeln!(f, "first difference in {level:?}: {count}")?;
         }
