@@ -28,7 +28,7 @@ The values of a request are examined in this order:
 
 Within one value: first a decoded Base64 text that comes in addition, then the fields of the decoder, the pieces of a split or the value itself. A name comes before its value.
 
-The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`. Only the input is counted apart: the decoders of the first layer can get up to `body_bytes`, 1 MiB, from URI and headers together, and as much from the body. So a body of 1 MiB is read to its end, whatever the length of the query and the cookies is.
+The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`. Only the input is counted apart: the decoders of the first layer can get up to `body_bytes`, 1 MiB, from URI and headers together, and as much from the body. So the length of the query and the cookies does not reduce the `body_bytes` that are left for the body. The other limits count both together.
 
 ## URI
 
