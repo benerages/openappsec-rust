@@ -56,7 +56,7 @@ A header value is a list of fields, separated by `;`. The decoder first finds th
 ";" => "" "", "" ""
 "a=%22x%22" => "a" "\"x\""  [header-empty-field]
 "a%%41=1" => "a%A" "1"
-"a=%%41" => "a" "%A"  [header-invalid-escape, header-empty-field]
+"a=%%41" => "a" "%A"  [header-empty-field]
 "a=\x01\n" => "a" "\x01\n"
 "%zcd=1" => "%zcd" "1"  [header-invalid-escape]
 "a=1; b%zcd=1; e=2" => "a" "1", "b%zcd" "1", "e" "2"  [header-invalid-escape]
