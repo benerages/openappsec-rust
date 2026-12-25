@@ -1,0 +1,2 @@
+# Compressed with gzip -9n, so that the same content gives the same file.
+crates/oas-eval/tests/golden/*.gz binary

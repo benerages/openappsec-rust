@@ -12,6 +12,107 @@ Goals, in this order:
 
 It is built and tested on amd64 and arm64.
 
+## Build
+
+`rustup` installs the toolchain named in `rust-toolchain.toml`. The programs are static and use no C libraries.
+
+```sh
+rustup target add x86_64-unknown-linux-musl  # or aarch64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+```
+
+[CI](.github/workflows/ci.yml) lists the checks every change must pass.
+
+## Measure a WAF
+
+`oas-eval` sends recorded requests to a server and counts for each class how many it blocks.
+
+The requests come from the public corpus of the [WAF comparison project](https://github.com/openappsec/waf-comparison-project). It is not part of this repository:
+
+| File | SHA-256 |
+|---|---|
+| [malicious.zip](https://downloads.openappsec.io/waf-comparison-project/malicious.zip) (0.5 MB) | `131314e5c13b07ec686e6b16b8010008063d977b5ff8eb552819c138c00b7b2b` |
+| [legitimate.zip](https://downloads.openappsec.io/waf-comparison-project/legitimate.zip) (1.2 GB) | `58faee18c54229759287a574f6f8cb1e3b951fa135e403ea9a679d2b18efd778` |
+
+```sh
+oas-eval import --set sqli --class sqli Malicious/sqli.json sqli.jsonl
+oas-eval replay --target http://nginx --cases sqli.jsonl --connections 3 --block-status 403 --source-header X-Lab-Ip --out report.json
+```
+
+`import` writes one JSON object per line. Files can be joined with `cat`; `--first-id N` keeps the ids unique. `--set` names the site the requests belong to.
+
+```json
+{"id":1,"class":"sqli","site":"shop","method":"POST","uri":"/a?b=c","headers":[["Host","shop.example"],["X-A","1"],["X-A","2"]],"body":{"b64":"/w=="}}
+```
+
+URI, header names, header values and body are strings, or `{"b64": "..."}` when they are not UTF-8.
+
+`replay` sends the bytes as they are, with these exceptions:
+
+- It sets `Content-Length` itself and leaves out `Transfer-Encoding` and `Connection`.
+- It adds `Host` when it is missing.
+- With `--source-header`, every site gets a fixed address in `100.64.0.0/10`, and the header carries it. Requests without a site do not get the header.
+
+In the report, `sent` includes `rejected` and `errors`, and the rate leaves both out:
+
+- `rejected`: The server answered 400, 413 or 414. It did not accept the request, so the WAF may not have seen it.
+- `errors`: There was no answer, or its status was 500 or more.
+
+The block status counts as blocked, whatever it is. Every other answer counts as passed. The run is complete only if every request was sent and there were no errors. An incomplete run has `"complete": false` and ends with exit code 2.
+
+## Compare with the C++ parsers
+
+`compare` decodes inputs and compares the fields with the ones the C++ agent found in the same inputs:
+
+```sh
+oas-eval compare --oracle oracle.jsonl --cases cases.jsonl --allow docs/differences.md
+```
+
+Both files have one JSON object per line, in the same order:
+
+```json
+{"id":1,"parser":"urlencoded","chunks":["YT0x","JmI9Mg=="]}
+{"id":1,"fields":[["YQ==","MQ=="],["Yg==","Mg=="]],"error":false}
+```
+
+The first line is a case, the parser is `json` or `urlencoded`. The second one is the answer, with path and value of each field. The tool `parser_oracle` in the agent's repository writes the answers.
+
+`decoder-cases` makes such cases from the requests that `import` writes:
+
+```sh
+oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
+```
+
+It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
+
+[docs/differences.md](docs/differences.md) lists the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`, which are compressed with `gzip -9n`.
+
+## Fuzz the decoders
+
+The targets `json` and `urlencoded` cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
+
+```sh
+cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
+```
+
+CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test in `crates/oas-decode/tests`.
+
+## Measure the decoders
+
+```sh
+cargo bench -p oas-decode --target x86_64-unknown-linux-musl
+```
+
+This prints the CPU time for one input, without the time of what receives the fields. The workflow `Benchmark` does the same on amd64 and arm64. On the same amd64 machine, compared with the parsers of the C++ agent:
+
+| Input | C++ | Rust |
+|---|---|---|
+| Query string, 33 bytes | 0.18 µs | 0.15 µs |
+| JSON, 9 KB | 18.5 µs | 12.2 µs |
+| JSON, 36 KB | 71 µs | 48 µs |
+
+The C++ parsers were built with `-O2` on Alpine and called in a loop, with a receiver that only counts. Their trace messages were compiled out. `parser_oracle` cannot give these numbers, because reading and writing its lines takes most of its time. A receiver that copies every field into its own memory is slower on musl because of its allocator, so receivers should not allocate per field.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE). Parts are ported from open-appsec, Copyright (C) 2022 Check Point Software Technologies Ltd.
