@@ -294,14 +294,15 @@ fn every_end_gives_the_depth_back() {
         let mut sink = Collect::default();
         let mut decoder = Json::new(b"json");
         let _ = decoder.push(input.as_bytes(), &mut budget, &mut sink);
-        let _ = decoder.finish(&mut budget, &mut sink);
-        budget.leave();
-        // A depth limit that was hit stays hit, so that case can only be seen in the others.
-        if input != "[[[" {
-            for _ in 0..3 {
-                assert_eq!(budget.enter(), Ok(()), "{input:?}");
-            }
-        }
+        let outcome = decoder.finish(&mut budget, &mut sink);
+        let is_too_deep = outcome == Outcome::Incomplete(LimitKind::Depth);
+        assert_eq!(is_too_deep, input == "[[[", "{input:?}");
+        // After the depth limit was hit, `enter` always fails. Only this output still has the depth.
+        let state = format!("{budget:?}");
+        assert!(
+            state.contains(" depth: 1, depth_hit: "),
+            "{input:?}: {state}"
+        );
     }
 }
 
