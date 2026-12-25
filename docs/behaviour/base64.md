@@ -12,9 +12,9 @@ The alphabet is everywhere `A-Z a-z 0-9 + /`, with the padding `=`.
 
 | Step | Rule |
 |---|---|
-| 1 | length % 4 = 1: Invalid |
-| 2 | Decode. The first `=` starts the padding; after it only `=` is allowed, at most 2 in total. Any other byte: Invalid |
-| 3 | A length that is no multiple of 4 without padding is allowed. Bits that are left over are ignored |
+| 1 | The length of the whole chunk, with every `=`, is 1 modulo 4: Invalid. No other length is an error, with or without padding |
+| 2 | The chunk has bytes of the alphabet, the data, and then 0, 1 or 2 `=`, the padding. Anything else is Invalid. The number of `=` does not have to fit the length of the data |
+| 3 | Decode the data only: 6 bits for each byte, and each full 8 bits give a byte. The 2, 4 or 6 bits that are left over at the end are ignored, whatever their value. So 27 bytes, 25 of data and `==`, give 18 bytes |
 | 4 | Count `np` = decoded bytes that are not 0x20-0x7E, LF or tab. Count `cr` = decoded CR (they are in `np` too) |
 | 5 | `E` = entropy of the chunk including `=`; `D` = entropy of the decoded bytes; `pad` = number of `=` |
 | 6 | decide, below |
@@ -60,6 +60,8 @@ In the examples, the first result is for `clear` = true and `prefix` = false, th
 "AAECAwQFBgcICQ==" => Incomplete "" ; second Incomplete "\x00\x01\x02\x03\x04\x05\x06\x07\x08\t"
 "aGVs=bG8" => Invalid ; second Invalid
 "aGVsbG8===" => Invalid ; second Invalid
+"aGVsbG8gd=" => Ok "hello " ; second Ok "hello "
+"aGVsbG8gd29ybA=" => Ok "hello worl" ; second Ok "hello worl"
 "a" => Invalid ; second Invalid
 "aGVsb" => Invalid ; second Invalid
 "aGVsbG8gd29ybGQ=x" => Invalid ; second Invalid
@@ -115,6 +117,7 @@ What the deep decoder does with the result is in `deep.md`.
 In the examples, `offset` is 0 unless the line begins with `offset 1`.
 
 ```text
+"bGluZTENmxpbmUyDQpsaW5lMw==" => Single ""
 "aGVsbG8gd29ybGQ=" => Single "hello world"
 "key=aGVsbG8gd29ybGQ=" => KeyValue "key" "hello world"
 "key==aGVsbG8gd29ybGQ" => AsIs

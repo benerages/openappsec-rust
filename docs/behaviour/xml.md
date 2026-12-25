@@ -26,6 +26,8 @@ The text of an element consists of pieces. Each piece is trimmed at both ends (s
 |---|---|
 | start tag, end tag, comment, processing instruction, start and end of a CDATA section | |
 | a reference | it is a piece of its own |
+| a `&` that begins no complete reference | what is left out after it, see "Errors", belongs to no piece. So `a & b` gives the pieces `a ` and ` b`, and the text `ab` |
+| a control character that is left out | |
 | CR LF | the CR is removed, the next piece begins with the LF |
 | CR without LF, or the first byte from 0x80 | from here on up to the next `<` or `&`, everything is one piece. In it, CR LF and CR become LF |
 
@@ -137,6 +139,8 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "<a k=\"1\" k=\"2\">x</a>" => "a.k" "1", "a.k" "2", "a" "x"; Malformed
 "<a k=\"<\">x</a>" => "a.k" "<", "a" "x"; Malformed
 "<a>a & b</a>" => "a" "ab"; Malformed
+"<a>a &foo b</a>" => "a" "ab"; Malformed
+"<a>a \x01 b</a>" => "a" "ab"; Malformed
 "<a>]]></a>" => "a" "]>"; Malformed
 "<a>\x01</a>" => "a" ""; Malformed
 "<a>x\x00y</a>" => "a" "xy"; Malformed

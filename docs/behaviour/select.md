@@ -15,10 +15,10 @@ It gets the value `v`, the statistics of the value, its place and the context of
 |---|---|
 | top data | depth 1, or depth 2 inside a multipart body |
 | whole | the value is complete, it is not one part of a long value |
-| GraphQL place | whole, and one of: the name is `query`, depth 1, `url_param` or `referer_param`; depth 1, `body`, content type GraphQL; the name is `query`, depth 2, `body`, content type JSON |
-| learned types | the types of the parameter that were learned, for the key from `filter_key` (`score.md`). Without learned types, none of the "learned" rows fits |
+| GraphQL place | whole, and one of: the own name (`deep.md`) is `query`, depth 1, `url_param` or `referer_param`; depth 1, `body`, content type GraphQL; the own name is `query`, depth 2, `body`, content type JSON |
+| learned types | the types of the parameter that were learned, for the key from `filter_key` (`score.md`) with the full name (`deep.md`). Without learned types, none of the "learned" rows fits |
 | of a type | `Samples::types(v)` has the type, see `signatures.md` |
-| learned delimiter | the first of ampersand, pipes, semicolon, asterisk, comma that was learned. Only this one counts, and `v` itself must be of that type too |
+| learned delimiter | At most one is picked, before rows 17 to 22 are looked at: the first of ampersand, pipes, semicolon, asterisk, comma that was learned, in this order. The order of the rows does not matter for it. If `v` is not of the picked type itself, there is no learned delimiter and none of the rows 17 to 22 fits, also if another one was learned |
 | pair text | every piece between the delimiters has a `=`. An empty last piece is fine |
 | ampersand pairs | `v` has a `&` and two `=`, no decoder `Binary` is open, and `v` has no space character or is the value of a cookie (location `cookie`, key depth 2) |
 | binary | `Samples::is_binary(v)` |

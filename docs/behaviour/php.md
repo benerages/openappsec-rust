@@ -6,7 +6,7 @@ Values in the format of the PHP function `serialize()`. The C++ source is `PHPSe
 
 The type letter can have either case. The input is a list of values one after the other.
 
-| Value | Form | Reported at the top level |
+| Value | Form | Reported if it is not in a container |
 |---|---|---|
 | Null | `N;` | `Null`, empty value |
 | Integer | `i:` text `;` | `Integer` and the text |
@@ -15,43 +15,56 @@ The type letter can have either case. The input is a list of values one after th
 | Boolean | `b:0;` or `b:1;` | `Boolean` and the digit |
 | String | `s:` length `:"` text `";` | `String` and the text |
 | Array | `a:` count `:{` elements `}` | nothing for itself |
-| Object | `O:` length `:"` name `":` count `:{` elements `}` | the name of the class with an empty value |
-| Class with data | `C:` length `:"` name `":` length `:{` data `}` | the name of the class with an empty value, then the fields of the data |
+| Object | `O:` length `:"` name `":` count `:{` elements `}` | the name of the class |
+| Class with data | `C:` length `:"` name `":` length `:{` data `}` | the name of the class, then the fields of the data |
 
 - The text of an integer, a number or a reference is everything up to the next `;`. It does not have to be a number.
-- A length or count can have spaces and one sign before its digits. No text at all means 0. Anything else is an error.
+- In the forms `O` and `C`, the name of the class is reported as a path with an empty value as soon as the `{` is read. This is so at every depth, also inside a container. The path is the name alone, without the names of the containers around it.
+- Array, object and class with data are the containers.
+- A length or count is all the text up to the `:`. It can have white space and one sign before its digits. No text at all means 0. Anything else is an error. A negative length is never right.
 - An element is a key and a value. A key is one of `N`, `i`, `d`, `r` and `s`.
 
-**Strings.** The length counts these units, and it has to be right. An escape can only have the forms in this table, the closing quote is the first `"` that belongs to none of them:
+**Strings.** The length counts these units, and it has to be right. It is tested at the end of the string. The string is read from left to right, and at each place the first row that fits counts. The closing quote is the first `"` that belongs to no escape, so `\"`, `\x"` and `\x0"` do not close the string:
 
 | Input | Output | Counts |
 |---|---|---|
 | `\0` | `@` | 1 |
 | `\x00` | `@` | 1 |
+| `\x0` and any other byte | the 4 bytes | 4 |
+| `\x` and any other byte | the 3 bytes | 3 |
 | `\` and any other byte | both bytes | 2 |
 | any other byte | the byte | 1 |
 
 ## Paths
 
 - An element is reported with its key as the path and its value.
-- If the value is a container or a class, the key is reported with an empty value, before anything inside.
+- If the value is a container, the key is reported with an empty value as soon as the type letter `a`, `O` or `C` is read, before anything inside. It stays reported whatever follows the letter.
+- If reading ends before the value is complete, the key depends on the place:
+
+  | Reading ends | Key |
+  |---|---|
+  | directly after the key: at the end of the input, at a `}`, or at another byte that is no type letter | reported with an empty value |
+  | after the letter `a`, `O` or `C` | was reported with an empty value |
+  | after another type letter: the value is cut or has an error | not reported |
+
 - Before the key stand the names of the containers around it, except the outermost one, each with a dot: `array.` for an array and `Object.` for an object. So `a:1:{i:0;a:1:{i:3;s:1:"y";}}` gives `0` with an empty value and `array.3` with `y`.
 
 ## Classes with data
 
-The data has exactly the number of bytes that the length names, and a `}` has to follow. The data is decoded as serialised PHP of its own, up to its end, with paths of its own. If that is `Malformed`, the whole data is reported as well, with the name of the class as the path. An input with a class with data is `Malformed` in every case, from the start of the class on. Entry `php-class`.
+The data has exactly the number of bytes that the length names, and a `}` has to follow. If the input ends directly after the data or before, the data is not decoded. Otherwise the data is decoded as serialised PHP of its own, up to its end, with paths of its own. If that is `Malformed`, the whole data is reported as well, with the name of the class as the path. An input with a class with data is `Malformed` in every case, from the start of the class on. Entry `php-class`.
 
 ## Errors
 
 | Error | Reading goes on |
 |---|---|
-| The number of elements is not the count, tested at the `}` of the container. Entry `php-count` | yes |
+| A container has more elements than its count, from the first byte after the last counted element on, or fewer elements at its `}`. Entry `php-count` | yes |
 | A `}` at the top level. Entry `php-top-level` | yes |
 | A second array, object or class at the top level. Entry `php-top-level` | yes |
 | A string that is not as long as it says, and every byte that does not fit | no |
-| The input ends inside a value or a container | |
+| The input ends inside a container, before a key or directly after one. Entry `php-count` | |
+| The input ends at another place inside a value or a container | |
 
-In each case the input is `Malformed` from the first error on. All fields up to the place where reading ends are reported. If reading ends directly after a key, the key is reported with an empty value.
+In each case the input is `Malformed` from the first error on. All fields up to the place where reading ends are reported.
 
 Containers inside each other count for the limit `depth`. A length never makes the decoder reserve memory.
 
@@ -101,6 +114,8 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "C:3:\"Foo\":4:{i:1;}" => "Foo" "", "Integer" "1"; Malformed
 "C:3:\"Foo\":4:{abcd}" => "Foo" "", "Foo" "abcd"; Malformed
 "C:3:\"Foo\":0:{}" => "Foo" ""; Malformed
+"C:3:\"Foo\":4:{i:1;" => "Foo" ""; Malformed
+"C:3:\"Foo\":4:{i:1;x" => "Foo" "", "Integer" "1"; Malformed
 "C:3:\"Foo\":0:{}x" => "Foo" ""; Malformed  [php-class]
 "a:1:{i:0;C:3:\"Foo\":4:{i:1;}}" => "0" "", "Foo" "", "Integer" "1"; Malformed
 "a:1:{i:0;C:3:\"Foo\":0:{}}" => "0" "", "Foo" ""; Malformed  [php-class]
@@ -113,6 +128,8 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "s:3:\"a\\x00b\";" => "String" "a@b"
 "s:6:\"a\\x00b\";" => no field; Malformed
 "s:5:\"a\\x41\";" => "String" "a\\x41"
+"s:3:\"\\x\"\";" => "String" "\\x\""
+"s:4:\"\\x0\"\";" => "String" "\\x0\""
 "s:4:\"a\\\"b\";" => "String" "a\\\"b"
 "s: 1:\"a\";" => "String" "a"
 "s:-1:\"a\";" => no field; Malformed
@@ -139,6 +156,12 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "a:1:{i:0;a:2:{i:1;a:1:{i:2;i:3;}}}" => "0" "", "array.1" "", "array.array.2" "3"; Malformed
 "a:1:{i:0;a:1:{i:1;a:1:{i:2;i:3;}}}x" => "0" "", "array.1" "", "array.array.2" "3"; Malformed
 "a:1:{i:0;x" => "0" ""; Malformed
+"a:1:{i:0;" => "0" ""; Malformed  [php-count]
+"a:1:{" => no field; Malformed  [php-count]
+"a:1:{i:0;a" => "0" ""; Malformed
+"a:1:{i:0;s:1:\"xx\";}" => no field; Malformed
+"a:1:{i:0;i:1" => no field; Malformed
+"a:1:{i:0;i:1;i:3;}" => "0" "1", "3" ""; Malformed  [php-count]
 "a:1:{i:0;a:2:{i:1;i:2;i:3;O:1:\"A\":1:{i:9;i:8;}}}" => "0" "", "array.1" "2", "array.3" "", "A" "", "array.Object.9" "8"
 "C:3:\"Foo\":0:{}}" => "Foo" ""; Malformed  [php-class]
 "C:3:\"Foo\":5:{i:1;}}" => "Foo" "", "Integer" "1", "Foo" "i:1;}"; Malformed  [php-class]

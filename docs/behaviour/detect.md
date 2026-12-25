@@ -316,14 +316,12 @@ textarea tfoot th thead time title tr track tt u var wbr event-source math svg h
 
 ## Query of a URL: `query_offset`
 
-For a value that is a URL. The result is the place where its query starts, or none.
+For a value that is a URL. The result is the place where its query starts, or none. In the steps, "has" means the statistics of the value (`slash`, `equal`, `colon`), as in `select.md`. They come from the text in which HTML entities are decoded, so a character that is written as an entity counts. Everything else, such as "starts with", the length and the bytes that are skipped, is about the value as it is.
 
 1. The value has `/` and `=`, more than 1 byte and starts with `/`: skip this byte and `[A-Za-z0-9._-]*` after it. If the value also has a `:` and more than 7 bytes, skip one more byte.
 2. Otherwise the value has `:` and `/`, more than 7 bytes and starts with `http://` or `https://` in lower case: skip that and `[A-Za-z0-9.:@_-]*`. The next byte must be a `/`, else there is no query.
 3. Otherwise there is no query.
 4. The query starts after the first `?` at or after this place. The search ends at a NUL. Without a `?` there is no query.
-
-In C++, the statistics tell whether the value has a `/`, `=` or `:`, so a character that is written as an HTML entity counts too.
 
 The result can be the length of the value, if the `?` is its last byte.
 
@@ -338,4 +336,6 @@ The result can be the length of the value, if the `?` is its last byte.
 "http://h?a=1" => none
 "HTTP://h/p?a=1" => none
 "/a/b=1?" => 7
+"/p?a&#61;1" => 3
+"/p?a" => none
 ```

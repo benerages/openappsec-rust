@@ -13,8 +13,8 @@ A byte in a state causes an action and leads to the next state. "Again" means th
 | start | next byte of the delimiter | - | start |
 | start, delimiter complete | CR, then LF | begin part: number + 1, the name is empty | key start |
 | key start / key | letter or `-` | append to header name | key |
-| key | `:` | - | value start |
-| key | CR, also after letters, which are then dropped | - | headers almost done |
+| key start / key | `:` | the header name ends. It can be empty | value start |
+| key start / key | CR, also after letters, which are then dropped | - | headers almost done |
 | headers almost done | LF | - | part start |
 | value start | 0x20 | skip | value start |
 | value start | other | again | value |
@@ -37,7 +37,8 @@ A byte in a state causes an action and leads to the next state. "Again" means th
 
 - The input is `Complete` only if it ends in the state "end". Data after the last delimiter is not read.
 - The data of a part is reported when its delimiter is complete. If the input ends before, that part is not reported.
-- The first byte of the data belongs to the data in every case. So the data of an empty part consists of the line break before the delimiter, and that line break has to be there in addition to the empty line after the headers.
+- The data ends before the CR LF that stands directly before the delimiter. This CR LF does not belong to the data, also if it is the first thing after the headers. So an empty part has two line breaks after its last header line: the empty line that ends the headers, and the CR LF before the delimiter.
+- A delimiter counts only after such a CR LF. If it stands directly after the empty line, its bytes are data, and the search goes on for the next one.
 - Lines end with CR LF. A line feed alone is no line end.
 
 ## Name of a part
@@ -59,6 +60,8 @@ The boundary is `B`. Notation: `"a" "b"` is a field with the path `a` and the va
 "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\r\n--B--" => "a" ""
 "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n--B--\r\n" => no field; Malformed
 "--B\r\n\r\nx\r\n--B--" => "" "x"
+"--B\r\n\r\n\r\n--B--" => "" ""
+"--B\r\n: a\r\n\r\nx\r\n--B--" => "" "x"
 "--B\r\nContent-Type: text/plain\r\n\r\nx\r\n--B--" => "" "x"
 "--B\r\nContent-Disposition: form-data\r\n\r\nx\r\n--B\r\nContent-Disposition: form-data; filename=\"q\"\r\n\r\ny\r\n--B--" => "part-1" "x", "part-2" "y"
 "--B--" => no field; Malformed
@@ -84,6 +87,7 @@ The boundary is `B`. Notation: `"a" "b"` is a field with the path `a` and the va
 "--B\r\nX1: 1\r\n\r\nx\r\n--B--" => no field; Malformed
 "--B\r\nContent-Disposition : form-data; name=\"a\"\r\n\r\nx\r\n--B--" => no field; Malformed
 "--B\r\nfoo\r\nx\r\n--B--" => "" "x"
+"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n--B\r\n\r\nx\r\n--B--" => "a" "--B\r\n\r\nx"
 "--B\r\nfoo\r\nx\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\ny\r\n--B--" => "" "x", "a" "y"
 "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B\r\n\r\ny\r\n--B--" => "a" "x", "" "y"
 "--B\r\nContent-Disposition: form-data; name=\"a\x00b\"\r\n\r\nx\x00y\r\n--B--" => "a\x00b" "x\x00y"
