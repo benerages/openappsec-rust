@@ -71,9 +71,10 @@ fn rewrite_string(mut rest: &[u8], out: &mut Rewritten, allowed: &Allowed) {
         };
         if rule.is_some_and(|id| out.uses(id, allowed)) {
             match low {
-                // The value of C++ ends here.
+                // The value of C++ ends here. The space keeps the quotes apart from those of a
+                // string that follows at once: three of them would begin a block string.
                 0 => {
-                    out.input.push(b'"');
+                    out.input.extend_from_slice(b"\" ");
                     return;
                 }
                 1..0x80 => out.input.extend(format!("\\u{low:04x}").bytes()),
@@ -535,6 +536,18 @@ mod tests {
 
     /// The value of `x` in the answer of C++, and whether these rules explain it.
     fn is_explained(input: &[u8], value: &[u8], cpp_error: bool, ids: &[&'static str]) -> bool {
+        are_explained(input, &[value], cpp_error, ids)
+    }
+
+    /// The same for an `x` with several values.
+    fn are_explained(
+        input: &[u8],
+        values: &[&[u8]],
+        cpp_error: bool,
+        ids: &[&'static str],
+    ) -> bool {
+        let mut cpp = vec![(b"a".to_vec(), Vec::new())];
+        cpp.extend(values.iter().map(|value| (b"x".to_vec(), value.to_vec())));
         let allowed = Allowed(ids.iter().map(|id| (*id, Consent::NotNeeded)).collect());
         let args = Args::default();
         let compared = Compared {
@@ -542,7 +555,7 @@ mod tests {
             input,
             chunks: &[input.to_vec()],
             args: &args,
-            cpp: &[(b"a".to_vec(), Vec::new()), (b"x".to_vec(), value.to_vec())],
+            cpp: &cpp,
             cpp_error,
             ours: &decode(Parser::Graphql, &args, &[input]),
         };
@@ -576,6 +589,20 @@ mod tests {
         for text in [r"\u0041", r"\\u0127", "\u{127}"] {
             let input = format!("{{a(x:\"{text}\")}}");
             assert!(!is_explained(input.as_bytes(), b"b", false, &[UNICODE]));
+        }
+    }
+
+    #[test]
+    fn a_string_can_follow_one_that_ends_at_once() {
+        for (first, id) in [(r"\u0000b", NUL), (r"\u0100b", UNICODE)] {
+            for separator in ["", " "] {
+                let input = format!("{{a(x:[\"{first}\"{separator}\"c\"])}}");
+                let input = input.as_bytes();
+                let shown = input.escape_ascii();
+                assert!(are_explained(input, &[b"", b"c"], false, &[id]), "{shown}");
+                assert!(!are_explained(input, &[b"", b"d"], false, &[id]), "{shown}");
+                assert!(!are_explained(input, &[b"", b"c"], true, &[id]), "{shown}");
+            }
         }
     }
 
