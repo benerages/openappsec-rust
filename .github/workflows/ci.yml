@@ -84,5 +84,5 @@ jobs:
     steps:
       - name: Every job succeeded
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: test "$FAILED" = false
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.result == "success")' <<< "$NEEDS"

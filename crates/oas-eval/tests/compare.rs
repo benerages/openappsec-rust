@@ -180,6 +180,74 @@ fn a_listed_difference_does_not_hide_a_missing_field() {
     assert_eq!(run.code, Some(3));
 }
 
+/// C++ keeps the pieces that it got before it stopped, and nothing else. The answers are from the
+/// C++ agent.
+#[test]
+fn a_field_that_cpp_cuts_passes_only_with_what_cpp_kept_of_it() {
+    let (cut, raw) = ("url-cut-escape", "url-raw-byte");
+    let sixteen = format!("a={}%4", "%41".repeat(16));
+    let more = format!("a={}%4", "%41".repeat(17));
+    let sixteen_kept = "A".repeat(16);
+    for (id, chunks, name, value) in [
+        (
+            cut,
+            &[&b"secretname=longvalue%4"[..]][..],
+            "secretname",
+            "longvalue",
+        ),
+        (cut, &[b"secret%4"], "secret", ""),
+        (cut, &[b"a=b%41%"], "a", "b"),
+        (cut, &[b"a=b+c%41d%4"], "a", "b cAd"),
+        (cut, &[b"a=%41", b"%4"], "a", ""),
+        (cut, &[b"a=b%", b"4"], "a", "b"),
+        (cut, &[b"a=%zz%4z%4"], "a", "%zz%4z"),
+        (cut, &[sixteen.as_bytes()], "a", &sixteen_kept),
+        (cut, &[more.as_bytes()], "a", &sixteen_kept),
+        (raw, &[b"name=value\n"], "name", ""),
+        (raw, &[b"name\n=value"], "", ""),
+        (raw, &[b"name=val", b"ue\n"], "name", "val"),
+        (raw, &[b"na", b"me\n"], "na", ""),
+        (raw, &[b"a=b+\n"], "a", "b"),
+        (raw, &[b"a=b+c\n"], "a", "b "),
+        (raw, &[b"a=b%41c\n"], "a", "bA"),
+        (raw, &[b"a=b%\n"], "a", "b"),
+        (raw, &[b"a=b%41%4\n"], "a", "b"),
+        (raw, &[b"a=%%\n"], "a", "%"),
+        (raw, &[b"a=%=\n"], "a", "%="),
+        (raw, &[b"a=%4=\n"], "a", "%4"),
+    ] {
+        let whole = (name.to_owned(), value.to_owned());
+        let shorter = |text: &str| text[..text.len().saturating_sub(1)].to_owned();
+        let wrong = [
+            (shorter(name), String::new()),
+            (String::new(), String::new()),
+            (name.to_owned(), shorter(value)),
+            (name.to_owned(), format!("{value}x")),
+        ];
+        let input = chunks.concat().escape_ascii().to_string();
+        for (name, value) in wrong.iter().chain([&whole]) {
+            let fields: Pairs = &[(name.as_bytes(), value.as_bytes())];
+            let run = compare(
+                "cut_by_cpp",
+                &case(1, "urlencoded", chunks),
+                &oracle(1, fields, id == raw),
+                &listed(id),
+            );
+            let code = if (name, value) == (&whole.0, &whole.1) {
+                0
+            } else {
+                3
+            };
+            assert_eq!(
+                run.code,
+                Some(code),
+                "{input}: {name}={value}: {}",
+                run.stdout
+            );
+        }
+    }
+}
+
 #[test]
 fn a_missing_oracle_line_makes_the_run_incomplete() {
     let cases: String = (1..=3)
@@ -399,6 +467,262 @@ fn a_known_difference_explains_nothing_else() {
     }
 }
 
+/// C++ puts a dot before the path if only the outermost name is empty.
+#[test]
+fn only_a_path_through_an_empty_name_at_the_top_passes() {
+    let list = listed("json-empty-name");
+    let one: &[u8] = b"1";
+    for (name, input, paths, error, code) in [
+        ("top", r#"{"":{"a":1},"b":1}"#, &[".a", "b"][..], false, 0),
+        (
+            "top_other",
+            r#"{"":{"a":1},"b":1}"#,
+            &[".a", ".b"],
+            false,
+            3,
+        ),
+        ("none", r#"{"a":1}"#, &[".a"], false, 3),
+        ("no_name", "[1]", &["."], false, 3),
+        ("twice", r#"{"":{"":{"b":1}}}"#, &[".b"], false, 0),
+        ("twice_other", r#"{"":{"":{"b":1}}}"#, &["..b"], false, 3),
+        ("dot", r#"{"":{".b":1}}"#, &["..b"], false, 0),
+        (
+            "below",
+            r#"{"a":{"":{"b":1}},"":1}"#,
+            &["a..b", ""],
+            false,
+            3,
+        ),
+        (
+            "arrays",
+            r#"[{"":[{"b":1},1,{"":1}]},{"a":1}]"#,
+            &[".b", "", "", "a"],
+            false,
+            0,
+        ),
+        (
+            "nested",
+            r#"{"":{"b":{"":{"c":1}}},"x":{"y":1}}"#,
+            &[".b.c", "x.y"],
+            false,
+            0,
+        ),
+        ("second", r#"{"":{"b":1}} {"c":1}"#, &[".b", "c"], false, 0),
+        (
+            "second_other",
+            r#"{"":{"b":1}} {"c":1}"#,
+            &[".b", ".c"],
+            false,
+            3,
+        ),
+        // The names say nothing about an error.
+        ("error", r#"{"":{"b":1}}"#, &[".b"], true, 3),
+        ("no_field", r#"{"":{"b":{}}}"#, &[], true, 3),
+        ("no_path", r#"{"":1}"#, &[""], true, 3),
+    ] {
+        let fields: Vec<_> = paths.iter().map(|path| (path.as_bytes(), one)).collect();
+        let run = compare(
+            &format!("empty_name_{name}"),
+            &case(1, "json", &[input.as_bytes()]),
+            &oracle(1, &fields, error),
+            &list,
+        );
+        assert_eq!(run.code, Some(code), "{name}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn an_error_needs_a_reason_too() {
+    let list: String = KNOWN.iter().map(|(id, _)| listed(id)).collect();
+    for (name, parser, input, fields, right) in [
+        (
+            "surrogate",
+            "json",
+            &br#"["\ud800"]"#[..],
+            &[(&b""[..], &b"?"[..])][..],
+            false,
+        ),
+        ("sign", "urlencoded", b"a=%+", &[(b"a", b"%+")], false),
+        ("raw", "urlencoded", b"a=1\n", &[(b"a", b"")], true),
+    ] {
+        for error in [right, !right] {
+            let run = compare(
+                &format!("error_{name}"),
+                &case(1, parser, &[input]),
+                &oracle(1, fields, error),
+                &list,
+            );
+            let code = if error == right { 0 } else { 3 };
+            assert_eq!(run.code, Some(code), "{name} {error}: {}", run.stdout);
+        }
+    }
+}
+
+/// What C++ finds is written with up to three times as many bytes to decode it.
+#[test]
+fn a_listed_difference_passes_in_a_long_input() {
+    let signs = "%+".repeat(200_000);
+    let input = format!("a={signs}&b=1");
+    let cases = case(1, "urlencoded", &[input.as_bytes()]);
+    let list = listed("url-percent-sign");
+    for (value, code) in [(&signs[..], 0), (&signs[2..], 3)] {
+        let fields: Pairs = &[(b"a", value.as_bytes()), (b"b", b"1")];
+        let run = compare("long_input", &cases, &oracle(1, fields, false), &list);
+        assert_eq!(run.code, Some(code), "{}", run.stdout);
+    }
+}
+
+/// C++ gets a name in pieces and drops each piece that would bring it to 64 KiB. The answers with
+/// code 0 are from the C++ agent.
+#[test]
+fn a_long_name_passes_only_with_what_cpp_kept_of_it() {
+    const MOST: usize = 64 * 1024 - 1;
+    let a = |len: usize| "a".repeat(len);
+    let b = |len: usize| "b".repeat(len);
+    let id = "url-long-name";
+    let list = listed(id);
+    let list_of = |other: &str| format!("{list}{}", listed(other));
+    let (signs, bytes) = (list_of("url-percent-sign"), list_of("url-raw-byte"));
+    let spaces = list_of("url-name-space");
+    let whole = &list;
+    let none = &String::new();
+    for (name, chunks, found, value, error, allow, code) in [
+        ("whole", vec![a(70_000)], String::new(), "", false, whole, 0),
+        (
+            "not_listed",
+            vec![a(70_000)],
+            String::new(),
+            "",
+            false,
+            none,
+            3,
+        ),
+        ("other_name", vec![a(70_000)], b(4), "", false, whole, 3),
+        ("some_of_it", vec![a(70_000)], a(4), "", false, whole, 3),
+        (
+            "other_value",
+            vec![a(70_000)],
+            String::new(),
+            "1",
+            false,
+            whole,
+            3,
+        ),
+        ("short", vec![a(MOST)], String::new(), "", false, whole, 3),
+        (
+            "limit",
+            vec![a(MOST + 1)],
+            String::new(),
+            "",
+            false,
+            whole,
+            0,
+        ),
+        // The last chunk does not fit any more.
+        (
+            "last",
+            vec![a(30_000), b(30_000), a(10_000)],
+            a(30_000) + &b(30_000),
+            "",
+            false,
+            whole,
+            0,
+        ),
+        (
+            "last_other",
+            vec![a(30_000), b(30_000), a(10_000)],
+            a(40_000),
+            "",
+            false,
+            whole,
+            3,
+        ),
+        // The last chunk fits again.
+        (
+            "gap",
+            vec![a(30_000), b(40_000), a(5_000)],
+            a(35_000),
+            "",
+            false,
+            whole,
+            0,
+        ),
+        // Up to 16 escapes are one piece.
+        (
+            "escapes",
+            vec![a(MOST - 5) + &"%41".repeat(40) + "zz=1"],
+            a(MOST - 5) + "zz",
+            "1",
+            false,
+            whole,
+            0,
+        ),
+        (
+            "escapes_and_chunks",
+            vec![
+                a(MOST - 5) + "%4",
+                "1%41ccccccc".to_owned(),
+                "d=1".to_owned(),
+            ],
+            a(MOST - 5) + "AAd",
+            "1",
+            false,
+            whole,
+            0,
+        ),
+        (
+            "no_escape",
+            vec![a(MOST - 5) + "+%42+cd%zz%4x=1"],
+            a(MOST - 5) + " B cd",
+            "1",
+            false,
+            whole,
+            0,
+        ),
+        (
+            "with_a_sign",
+            vec![a(MOST) + "%&q=1"],
+            a(MOST),
+            "1",
+            false,
+            &signs,
+            0,
+        ),
+        (
+            "with_a_raw_byte",
+            vec!["aaa%41".to_owned(), a(70_000), "b\n".to_owned()],
+            "aaaA".to_owned(),
+            "",
+            true,
+            &bytes,
+            0,
+        ),
+        (
+            "with_spaces",
+            vec![a(MOST + 1) + "+ + + =2"],
+            " ".repeat(3),
+            "2",
+            false,
+            &spaces,
+            0,
+        ),
+    ] {
+        let chunks: Vec<_> = chunks.iter().map(String::as_bytes).collect();
+        let run = compare(
+            &format!("long_name_{name}"),
+            &case(1, "urlencoded", &chunks),
+            &oracle(1, &[(found.as_bytes(), value.as_bytes())], error),
+            allow,
+        );
+        assert_eq!(run.code, Some(code), "{name}: {}", run.stdout);
+        assert_eq!(
+            run.stdout.contains(&format!("\n{id}: 1\n")),
+            code == 0,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn several_listed_differences_can_be_in_one_input() {
     let list: String = KNOWN.iter().map(|(id, _)| listed(id)).collect();
@@ -406,7 +730,7 @@ fn several_listed_differences_can_be_in_one_input() {
         "several_differences",
         &(case(1, "urlencoded", &[b" a=%&b=2&c=1\n&d=4"])
             + &case(2, "json", &[b"[\"\\ud800\",\"\n\"]"])),
-        &(oracle(1, &[(b"a", b"%&b=2"), (b"c", b"1")], true) + &oracle(2, &[(b"", b"?")], true)),
+        &(oracle(1, &[(b"a", b"%&b=2"), (b"c", b"")], true) + &oracle(2, &[(b"", b"?")], true)),
         &list,
     );
     assert_eq!(run.code, Some(0), "{}", run.stdout);

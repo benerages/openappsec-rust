@@ -1,7 +1,9 @@
+#![allow(clippy::arithmetic_side_effects)]
+
 mod common;
 
 use common::Collect;
-use oas_decode::{Budget, Decoder, LimitKind, Limits, UrlEncoded};
+use oas_decode::{Budget, Decoder, Json, LimitKind, Limits, Outcome, UrlEncoded};
 
 #[test]
 fn defaults_are_the_documented_values() {
@@ -112,6 +114,89 @@ fn huge_counts_do_not_wrap() {
     assert_eq!(b.work(1), Err(LimitKind::Work));
     assert_eq!(b.output(usize::MAX), Err(LimitKind::Output));
     assert_eq!(b.output(1), Err(LimitKind::Output));
+}
+
+/// The most bytes that any limit allows.
+const MOST: usize = usize::MAX - 1;
+
+const UNLIMITED: Limits = Limits {
+    body_bytes: u64::MAX,
+    depth: u16::MAX,
+    fields: u32::MAX,
+    layers: u8::MAX,
+    output_bytes: u64::MAX,
+    ratio: u32::MAX,
+    work_bytes: u64::MAX,
+};
+
+#[test]
+fn the_largest_byte_limits_are_still_limits() {
+    let mut b = Budget::new(UNLIMITED);
+    assert_eq!(b.input(MOST), Ok(()));
+    assert_eq!(b.input(0), Ok(()));
+    assert_eq!(b.output(MOST), Ok(()));
+    assert_eq!(b.output(0), Ok(()));
+    assert_eq!(b.work(MOST), Ok(()));
+    assert_eq!(b.work(0), Ok(()));
+    for _ in 0..2 {
+        assert_eq!(b.input(1), Err(LimitKind::Body));
+        assert_eq!(b.output(1), Err(LimitKind::Output));
+        assert_eq!(b.work(1), Err(LimitKind::Work));
+    }
+    // A limit that was hit stays hit.
+    assert_eq!(b.input(0), Err(LimitKind::Body));
+    assert_eq!(b.output(0), Err(LimitKind::Output));
+    assert_eq!(b.work(0), Err(LimitKind::Work));
+}
+
+#[test]
+fn input_over_the_largest_limit_is_not_complete() {
+    for kind in [LimitKind::Body, LimitKind::Work] {
+        let used_up = || {
+            let mut b = Budget::new(UNLIMITED);
+            let result = match kind {
+                LimitKind::Body => b.input(MOST),
+                _ => b.work(MOST),
+            };
+            assert_eq!(result, Ok(()));
+            b
+        };
+        let (mut b, mut found) = (used_up(), Collect::default());
+        let mut decoder = UrlEncoded::new(b'&');
+        assert_eq!(decoder.push(b"a=1&b=2", &mut b, &mut found), Err(kind));
+        let outcome = decoder.finish(&mut b, &mut found);
+        assert_eq!(outcome, Outcome::Incomplete(kind));
+
+        let (mut b, mut found) = (used_up(), Collect::default());
+        let mut decoder = Json::new(b"");
+        assert_eq!(decoder.push(b"[1,2]", &mut b, &mut found), Err(kind));
+        let outcome = decoder.finish(&mut b, &mut found);
+        assert_eq!(
+            (outcome, found.fields.len()),
+            (Outcome::Incomplete(kind), 0)
+        );
+    }
+}
+
+#[test]
+fn a_path_over_the_largest_output_limit_is_not_reported() {
+    // The path is reported again, so it counts like more output.
+    for (used, fields, outcome) in [
+        (MOST - 2, 1, Outcome::Complete),
+        (MOST - 1, 0, Outcome::Incomplete(LimitKind::Output)),
+        (MOST, 0, Outcome::Incomplete(LimitKind::Output)),
+    ] {
+        let (mut b, mut found) = (Budget::new(UNLIMITED), Collect::default());
+        b.input(usize::MAX / 2).unwrap();
+        b.output(used).unwrap();
+        let mut decoder = Json::new(b"");
+        let _ = decoder.push(br#"{"a":1}"#, &mut b, &mut found);
+        assert_eq!(
+            (decoder.finish(&mut b, &mut found), found.fields.len()),
+            (outcome, fields),
+            "{used}"
+        );
+    }
 }
 
 #[test]

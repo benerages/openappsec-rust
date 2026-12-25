@@ -5,6 +5,7 @@
 //! is `{"id":1,"fields":[["<base64 path>","<base64 value>"]],"error":false}`.
 
 mod args;
+mod fields;
 mod rules;
 
 use std::collections::BTreeMap;
@@ -133,10 +134,11 @@ fn base64_pairs<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Field>,
 /// An input with a difference, for the rules.
 pub(crate) struct Compared<'a> {
     pub input: &'a [u8],
+    /// The pieces of the input. What C++ keeps can depend on them.
+    pub chunks: &'a [Vec<u8>],
     pub args: &'a Args,
     pub cpp: &'a [Field],
     pub cpp_error: bool,
-    #[allow(dead_code)] // Stub: task 05
     pub ours: &'a Decoded,
 }
 
@@ -371,6 +373,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
         }
         let compared = Compared {
             input: &case.chunks.concat(),
+            chunks: &case.chunks,
             args: &case.args,
             cpp,
             cpp_error: answer.error,
@@ -658,5 +661,105 @@ impl fmt::Display for Comparison {
             write!(f, "{difference}")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inputs in pieces, and what C++ finds in them.
+    type Known<'a> = (Parser, &'a [&'a [u8]], &'a [(&'a [u8], &'a [u8])], bool);
+
+    const KNOWN: &[Known] = &[
+        (
+            Parser::Urlencoded,
+            &[b"a=%&b=2&c=3", b"&d=4\n&e=5"],
+            &[(b"a", b"%&b=2"), (b"c", b"3"), (b"d", b"")],
+            true,
+        ),
+        (
+            Parser::Urlencoded,
+            &[b"a=1& b=2&c=3%4"],
+            &[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")],
+            false,
+        ),
+        (
+            Parser::Json,
+            &[b"[1,\"\\ud8", b"00x\",2,\"x\ny\",3,4]"],
+            &[(b"", b"1"), (b"", b"?"), (b"", b"2")],
+            true,
+        ),
+        (
+            Parser::Json,
+            &[br#"{"":{"a":1,"\udc00":2},"b":"x\ud800"}"#],
+            &[(b".a", b"1"), (b".\xed\xb0\x80", b"2"), (b"b", b"x?")],
+            false,
+        ),
+        // The fault can be in a field that only the decoder finds.
+        (Parser::Json, &[b"[1,\"x\ny\",2,3]"], &[(b"", b"1")], true),
+        (
+            Parser::Json,
+            &[b"{\"a\":{\"b\":1},\"k\":\"x\ny\",\"c\":{\"d\":2},\"e\":3}"],
+            &[(b"a.b", b"1")],
+            true,
+        ),
+        (Parser::Json, &[b"3"], &[], true),
+    ];
+
+    fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
+        fields
+            .iter()
+            .map(|(path, value)| (path.to_vec(), value.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_fault_of_the_decoder_is_not_explained() {
+        let allowed = Allowed(rules::ids().map(|id| (id, Consent::NotNeeded)).collect());
+        let args = Args::default();
+        for (parser, chunks, fields, error) in KNOWN {
+            let input = chunks.concat();
+            let chunks: Vec<_> = chunks.iter().map(|chunk| chunk.to_vec()).collect();
+            let cpp = owned(fields);
+            let explain = |ours: &Decoded| {
+                let compared = Compared {
+                    input: &input,
+                    chunks: &chunks,
+                    args: &args,
+                    cpp: &cpp,
+                    cpp_error: *error,
+                    ours,
+                };
+                rules::explain(*parser, &compared, &allowed)
+            };
+            let pieces: Vec<_> = chunks.iter().map(Vec::as_slice).collect();
+            let decoded = || decode(*parser, &args, &pieces);
+            assert!(!explain(&decoded()).is_empty(), "{fields:?}");
+            let count = decoded().fields.len();
+            for at in 0..count {
+                let faults: [fn(&mut Vec<Field>, usize); 4] = [
+                    |fields, at| drop(fields.remove(at)),
+                    |fields, at| fields.insert(at, (b"z".to_vec(), b"9".to_vec())),
+                    |fields, at| fields[at].0.push(b'z'),
+                    |fields, at| fields[at].1.push(b'z'),
+                ];
+                for (fault, change) in faults.iter().enumerate() {
+                    let mut decoded = decoded();
+                    change(&mut decoded.fields, at);
+                    let rules = explain(&decoded);
+                    assert!(rules.is_empty(), "{fields:?}: fault {fault} at {at}");
+                }
+            }
+            let mut decoded = decoded();
+            let wrong = match decoded.outcome {
+                Outcome::Complete => Outcome::Malformed { offset: 0 },
+                _ => Outcome::Complete,
+            };
+            for outcome in [wrong, Outcome::Incomplete(LimitKind::Work)] {
+                decoded.outcome = outcome;
+                assert!(explain(&decoded).is_empty(), "{fields:?}: {outcome:?}");
+            }
+        }
     }
 }

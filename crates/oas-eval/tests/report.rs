@@ -253,6 +253,29 @@ fn an_option_that_cannot_work_ends_before_the_run() {
 }
 
 #[test]
+fn a_target_that_cannot_work_leaves_the_old_report() {
+    let dir = scratch("a_target_that_cannot_work");
+    let (input, out) = (dir.join("cases.jsonl"), dir.join("report.json"));
+    std::fs::write(&input, case_line(1, "a", "/")).unwrap();
+    std::fs::write(&out, "old").unwrap();
+    for target in ["", "https://127.0.0.1", "http://", "http://127.0.0.1:x"] {
+        let output = oas_eval(&[
+            "replay",
+            "--target",
+            target,
+            "--cases",
+            input.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{target:?}");
+        assert!(error.contains(target), "{target:?}: {error}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old", "{target:?}");
+    }
+}
+
+#[test]
 fn the_report_never_replaces_the_cases() {
     let dir = scratch("the_report_never_replaces_the_cases");
     let (input, link) = (dir.join("cases.jsonl"), dir.join("link"));

@@ -36,4 +36,4 @@ jobs:
         shell: bash # also fails if only the first command of a pipe fails
         run: |
           cargo bench --locked -p oas-decode --target "$TARGET" | tee result.txt
-          { echo "### $NAME"; echo '```'; lscpu | grep 'Model name'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### $NAME"; echo '```'; lscpu | grep 'Model name' || echo 'Model name: unknown'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

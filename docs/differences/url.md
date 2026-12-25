@@ -23,3 +23,9 @@ Example: `a=%&b=2` gives `a` = `%` and `b` = `2`, not one field `a` = `%&b=2`.
 Reason: Names keep all their spaces, also those at the start and those after a `+` or an escape.
 
 Example: `a+ b=1` gives a name with two spaces between `a` and `b`, not one.
+
+## url-long-name
+
+Reason: A name is reported whole, also from 64 KiB on.
+
+Example: A name of 70,000 bytes without a value gives a field with the whole name, not one with an empty or shorter name.

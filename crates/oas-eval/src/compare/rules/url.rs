@@ -1,54 +1,236 @@
 //! Differences in URL-encoded fields.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 
-use super::{Match, Rewritten};
-use crate::compare::{Allowed, Compared, Parser, decode};
+use super::Rewritten;
+use crate::compare::{Allowed, Compared, Field, Parser, fields};
 
 const RAW_BYTE: &str = "url-raw-byte";
 const CUT_ESCAPE: &str = "url-cut-escape";
 const PERCENT_SIGN: &str = "url-percent-sign";
 const NAME_SPACE: &str = "url-name-space";
+const LONG_NAME: &str = "url-long-name";
 
-pub(crate) const IDS: &[&str] = &[RAW_BYTE, CUT_ESCAPE, PERCENT_SIGN, NAME_SPACE];
+pub(crate) const IDS: &[&str] = &[RAW_BYTE, CUT_ESCAPE, PERCENT_SIGN, NAME_SPACE, LONG_NAME];
 
 pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static str> {
-    let rewritten = rewrite(c.input, allowed);
-    let expected = decode(Parser::Urlencoded, c.args, &[&rewritten.input]).fields;
-    rewritten.explains(c.cpp, &expected)
+    // Stub: task 05. The rules know what C++ does only for the usual form.
+    if c.args.url_encoded() != (b'&', true, true) {
+        return BTreeSet::new();
+    }
+    let kept = rewrite(c.chunks, allowed);
+    // C++ reports an error for a raw byte and for nothing else.
+    if c.cpp_error != kept.rewritten.used.contains(RAW_BYTE) {
+        return BTreeSet::new();
+    }
+    let Some(mut expected) = fields::find(Parser::Urlencoded, c.args, &kept.rewritten.input) else {
+        return BTreeSet::new();
+    };
+    kept.restore(&mut expected.fields);
+    kept.rewritten.explains(c, &expected.fields)
+}
+
+/// What C++ keeps of the fields.
+struct Kept {
+    /// The input with the same fields, but whole.
+    rewritten: Rewritten,
+    /// What C++ keeps of the names that are too long for it, by the place of the field.
+    long_names: BTreeMap<usize, Vec<u8>>,
+    /// The last field, if C++ stopped inside it.
+    cut: Option<Field>,
+}
+
+impl Kept {
+    /// Makes the fields of the rewritten input the ones of C++.
+    fn restore(&self, fields: &mut [Field]) {
+        for (at, (name, _)) in fields.iter_mut().enumerate() {
+            if let Some(kept) = self.long_names.get(&at) {
+                name.clone_from(kept);
+            }
+        }
+        if let (Some(last), Some(cut)) = (fields.last_mut(), &self.cut) {
+            last.clone_from(cut);
+        }
+    }
+
+    fn field_ended(&mut self, at: usize, field: &mut Parts, allowed: &Allowed) {
+        field.name.end_piece();
+        let name = mem::take(field).name;
+        if name.is_shorter && self.rewritten.uses(LONG_NAME, allowed) {
+            self.long_names.insert(at, name.kept);
+        }
+    }
+
+    /// C++ stops inside this field.
+    fn field_cut(&mut self, field: Parts, allowed: &Allowed) {
+        // If the rule is not listed, the field stays whole and is not the one of C++.
+        if !field.name.is_shorter || self.rewritten.uses(LONG_NAME, allowed) {
+            self.cut = Some((field.name.kept, field.value.kept));
+        }
+    }
+}
+
+/// C++ drops each piece of a name that would bring it to this length.
+const CPP_NAME_BYTES: usize = 64 * 1024;
+/// So many bytes from escapes are one piece at most.
+const CPP_ESCAPED_BYTES: usize = 16;
+
+/// A field as C++ collects it.
+#[derive(Default)]
+struct Parts {
+    name: Part,
+    value: Part,
+    /// The name has ended.
+    is_in_value: bool,
+}
+
+impl Parts {
+    fn current(&mut self) -> &mut Part {
+        if self.is_in_value {
+            &mut self.value
+        } else {
+            &mut self.name
+        }
+    }
+
+    fn name_ended(&mut self) {
+        self.name.end_piece();
+        self.is_in_value = true;
+        self.value.has_no_limit = true;
+    }
+}
+
+/// A name or value as C++ collects it. A piece is what stands between escapes in one chunk, the
+/// bytes of escapes in a row, or a byte that C++ took for a part of an escape.
+#[derive(Default)]
+struct Part {
+    kept: Vec<u8>,
+    /// C++ still has these bytes in its hands. It loses them if it stops here.
+    piece: Vec<u8>,
+    is_escaped: bool,
+    is_shorter: bool,
+    has_no_limit: bool,
+}
+
+impl Part {
+    fn push(&mut self, byte: u8, is_escaped: bool) {
+        if self.is_escaped != is_escaped {
+            self.end_piece();
+        }
+        self.is_escaped = is_escaped;
+        self.piece.push(byte);
+        if is_escaped && self.piece.len() >= CPP_ESCAPED_BYTES {
+            self.end_piece();
+        }
+    }
+
+    fn push_alone(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.end_piece();
+            self.push(byte, false);
+        }
+        self.end_piece();
+    }
+
+    fn end_piece(&mut self) {
+        let len = self.kept.len().saturating_add(self.piece.len());
+        if self.has_no_limit || len < CPP_NAME_BYTES {
+            self.kept.append(&mut self.piece);
+        } else {
+            self.is_shorter = true;
+            self.piece.clear();
+        }
+    }
+
+    /// The bytes of escapes are collected across chunks and beyond the start of a further escape.
+    fn end_text(&mut self) {
+        if !self.is_escaped {
+            self.end_piece();
+        }
+    }
+}
+
+/// C++ reports an error for such a byte and stops.
+pub(crate) fn is_raw(byte: &u8) -> bool {
+    !(b' '..=b'~').contains(byte)
+}
+
+/// The rule by which C++ stops here, and whether this is in an escape.
+fn url_stop(rest: &[u8]) -> Option<(&'static str, bool)> {
+    match rest {
+        [byte, ..] if is_raw(byte) => Some((RAW_BYTE, false)),
+        [b'%'] => Some((CUT_ESCAPE, true)),
+        [b'%', digit] if digit.is_ascii_hexdigit() => Some((CUT_ESCAPE, true)),
+        [b'%', byte, ..] if is_raw(byte) => Some((RAW_BYTE, true)),
+        [b'%', digit, byte, ..] if digit.is_ascii_hexdigit() && is_raw(byte) => {
+            Some((RAW_BYTE, true))
+        }
+        _ => None,
+    }
+}
+
+/// The byte of an escape with these digits.
+pub(crate) fn escaped_byte(high: u8, low: u8) -> Option<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let byte = digit(high)?.checked_mul(16)?.checked_add(digit(low)?)?;
+    u8::try_from(byte).ok()
 }
 
 /// Rewrites the input by the listed rules.
-fn rewrite(input: &[u8], allowed: &Allowed) -> Rewritten {
-    let mut out = Rewritten::with_capacity(input.len());
-    let mut in_name = true;
+fn rewrite(chunks: &[Vec<u8>], allowed: &Allowed) -> Kept {
+    let input = chunks.concat();
+    let mut kept = Kept {
+        rewritten: Rewritten::with_capacity(input.len()),
+        long_names: BTreeMap::new(),
+        cut: None,
+    };
+    // How much is left after each chunk.
+    let mut left = input.len();
+    let mut ends = chunks
+        .iter()
+        .map(|chunk| {
+            left = left.saturating_sub(chunk.len());
+            left
+        })
+        .peekable();
+    let mut fields = 0_usize;
+    let mut field = Parts::default();
     // C++ skips spaces at the start of a name, and also after each decoded byte in it.
     let mut skips_spaces = true;
-    let mut rest = input;
+    let mut rest = &input[..];
     while let [byte, after @ ..] = rest {
-        rest = after;
-        if !(b' '..=b'~').contains(byte) && out.uses(RAW_BYTE, allowed) {
-            out.matches = Match::LastIsCut;
-            break;
+        while ends.next_if(|left| *left >= rest.len()).is_some() {
+            field.current().end_text();
         }
+        if let Some((id, is_in_escape)) = url_stop(rest)
+            && kept.rewritten.uses(id, allowed)
+        {
+            if is_in_escape {
+                field.current().end_text();
+            }
+            kept.field_cut(field, allowed);
+            return kept;
+        }
+        rest = after;
         match (byte, after) {
-            (b' ', _) if in_name && skips_spaces && out.uses(NAME_SPACE, allowed) => {
+            (b' ', _)
+                if !field.is_in_value
+                    && skips_spaces
+                    && kept.rewritten.uses(NAME_SPACE, allowed) =>
+            {
                 continue;
             }
-            (b'%', [] | [b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'])
-                if out.uses(CUT_ESCAPE, allowed) =>
-            {
-                out.matches = Match::LastIsCut;
-                break;
-            }
             (b'%', [sign @ (b'&' | b'+' | b'='), after @ ..])
-                if (in_name || *sign != b'=') && out.uses(PERCENT_SIGN, allowed) =>
+                if (!field.is_in_value || *sign != b'=')
+                    && kept.rewritten.uses(PERCENT_SIGN, allowed) =>
             {
-                out.input.extend_from_slice(match sign {
+                kept.rewritten.input.extend_from_slice(match sign {
                     b'&' => b"%25%26",
                     b'+' => b"%25%2B",
                     _ => b"%25%3D",
                 });
+                field.current().push_alone(&[b'%', *sign]);
                 skips_spaces = true;
                 rest = after;
                 continue;
@@ -56,32 +238,47 @@ fn rewrite(input: &[u8], allowed: &Allowed) -> Rewritten {
             (b'%', [high, low, after @ ..])
                 if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() =>
             {
-                out.input.extend_from_slice(&[b'%', *high, *low]);
+                kept.rewritten.input.extend_from_slice(&[b'%', *high, *low]);
+                field
+                    .current()
+                    .push(escaped_byte(*high, *low).unwrap_or_default(), true);
                 skips_spaces = true;
                 rest = after;
                 continue;
             }
             // A sign that begins no escape. The rewritten input must not make one of it.
-            (b'%', [next, after @ ..]) if (b' '..=b'~').contains(next) && *next != b'%' => {
-                out.input.extend_from_slice(&[b'%', b'2', b'5', *next]);
-                (in_name, skips_spaces) = match next {
-                    b'&' => (true, true),
-                    b'=' => (false, false),
-                    _ => (in_name, true),
-                };
-                rest = after;
-                continue;
-            }
             (b'%', _) => {
-                out.input.extend_from_slice(b"%25");
+                kept.rewritten.input.extend_from_slice(b"%25");
+                field.current().push_alone(b"%");
+                // C++ takes the next byte for a part of the escape.
+                if let [next @ b' '..=b'~', after @ ..] = after
+                    && !b"%&+".contains(next)
+                    && (field.is_in_value || *next != b'=')
+                {
+                    kept.rewritten.input.push(*next);
+                    field.current().push_alone(&[*next]);
+                    skips_spaces = true;
+                    rest = after;
+                }
                 continue;
             }
-            (b'&', _) => (in_name, skips_spaces) = (true, true),
-            (b'=', _) => in_name = false,
-            (b'+', _) => skips_spaces = true,
-            _ => skips_spaces = false,
+            (b'&', _) => {
+                kept.field_ended(fields, &mut field, allowed);
+                fields = fields.saturating_add(1);
+                skips_spaces = true;
+            }
+            (b'=', _) if !field.is_in_value => field.name_ended(),
+            (b'+', _) => {
+                field.current().push(b' ', true);
+                skips_spaces = true;
+            }
+            _ => {
+                field.current().push(*byte, false);
+                skips_spaces = false;
+            }
         }
-        out.input.push(*byte);
+        kept.rewritten.input.push(*byte);
     }
-    out
+    kept.field_ended(fields, &mut field, allowed);
+    kept
 }
