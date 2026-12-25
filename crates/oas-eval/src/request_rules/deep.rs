@@ -17,7 +17,7 @@ use oas_decode::{
     BinaryText, Budget, Confluence, ContentType, Context, Decoder, Delimited, Endian, FileTail,
     Format, GraphQl, Gzip, Html, Json, LearnedTypes, Limits, Location, LongValues, Multipart,
     Outcome, Pairs, PdfTail, Percent, Php, Place, Samples, ScreenedJson, SensorData, Sink, Skipped,
-    Stats, UrlEncoded, ValueKind, Xml, detect, select,
+    Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
 };
 
 const DEPTH_LOST: &str = "depth-lost";
@@ -69,7 +69,7 @@ pub(super) const OF_VALUES: [&str; 15] = [
 
 const BASE64: &[u8] = b"#base64";
 /// What stands for an entity with a system id.
-const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
+pub(super) const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
 /// So many values can be inside each other. The next one is not taken apart.
 const LEVELS: usize = 7;
 /// Rust examines a longer value in parts of this length.
@@ -106,7 +106,18 @@ impl Rules {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Leaf,
+    /// It stands for a content that is not examined.
+    Content,
+    /// The text of a token without a signature. It is no value and has no record.
+    Token,
+}
+
 /// A value that reaches the scanner. A long one is there as a whole.
+///
+/// What follows after `rescan` is only right for the values of Rust.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Found {
     /// C++ can have another text than the name of a location.
@@ -114,6 +125,23 @@ pub(super) struct Found {
     pub(super) name: Vec<u8>,
     pub(super) value: Vec<u8>,
     pub(super) rescan: bool,
+    pub(super) kind: Kind,
+    /// The name that is tested and scanned.
+    pub(super) key: Vec<u8>,
+    /// The number of values around it.
+    pub(super) depth: usize,
+    pub(super) key_depth: u16,
+    pub(super) binary: bool,
+    /// The separator before a piece.
+    pub(super) split: Option<Split>,
+    /// The format of the outermost value.
+    pub(super) root: Option<Format>,
+}
+
+impl Found {
+    pub(super) fn place(&self) -> Option<Location> {
+        crate::requests::location(std::str::from_utf8(&self.location).ok()?)
+    }
 }
 
 /// What is the same for all values of a request.
@@ -136,6 +164,7 @@ pub(super) struct Value<'a> {
     level: usize,
     key_depth: u16,
     in_binary: bool,
+    split: Option<Split>,
     below_multipart: bool,
     /// Where the pieces end in which C++ got it. Only the body has more than one.
     ends: &'a [usize],
@@ -150,6 +179,7 @@ impl<'a> Value<'a> {
             level: 1,
             key_depth: 1_u16.saturating_add(own.is_some().into()),
             in_binary: false,
+            split: None,
             below_multipart: false,
             ends: &[],
         }
@@ -170,6 +200,7 @@ impl<'a> Value<'a> {
             level: self.level.saturating_add(1),
             key_depth: self.key_depth.saturating_add(1),
             in_binary: self.in_binary,
+            split: None,
             below_multipart: self.below_multipart,
             ends: &[],
         }
@@ -186,6 +217,8 @@ pub(super) struct Walk<'a> {
     /// So many values are not open any more, but C++ still counts them.
     lost: usize,
     rescan: bool,
+    /// The decoder of the outermost value that is open.
+    root: Option<Format>,
     found: Vec<Found>,
     /// It has met something that it cannot follow.
     gave_up: bool,
@@ -284,6 +317,7 @@ impl<'a> Walk<'a> {
             names: Vec::new(),
             lost: 0,
             rescan: false,
+            root: None,
             found: Vec::new(),
             gave_up: false,
         }
@@ -350,24 +384,48 @@ impl<'a> Walk<'a> {
         crate::requests::location(first)
     }
 
-    fn report(&mut self, name: Vec<u8>, value: &[u8]) {
+    fn report(&mut self, kind: Kind, value: Value<'_>, name: Vec<u8>, text: &[u8]) {
+        let depth = value.level.saturating_sub(1);
+        let key = if depth == 0 {
+            value.own.unwrap_or_default().to_vec()
+        } else {
+            name.clone()
+        };
         self.found.push(Found {
             location: self.names.first().cloned().unwrap_or_default(),
             name,
-            value: value.to_vec(),
+            value: text.to_vec(),
             rescan: self.rescan,
+            kind,
+            key,
+            depth,
+            key_depth: value.key_depth,
+            binary: value.in_binary,
+            split: value.split,
+            root: self.root,
         });
     }
 
-    fn leaf(&mut self, text: &[u8]) {
+    fn leaf(&mut self, value: Value<'_>, text: &[u8]) {
         let name = self.name();
         if !name.is_empty() || !text.is_empty() {
-            self.report(name, text);
+            self.report(Kind::Leaf, value, name, text);
+        }
+    }
+
+    /// Notes a token without a signature. C++ and Rust have no record for it.
+    pub(super) fn token(&mut self, name: &[u8], text: &[u8]) {
+        if self.rules.is_none() {
+            let value = Value::new(Location::Header, Some(name), text);
+            self.report(Kind::Token, value, name.to_vec(), text);
         }
     }
 
     /// Examines a value. It calls itself for the values inside, at most [`LEVELS`] times deep.
     pub(super) fn value(&mut self, value: Value<'_>) {
+        if value.level == 1 {
+            self.root = None;
+        }
         self.names.extend(value.own.map(<[u8]>::to_vec));
         let own = value.own.unwrap_or_default();
         let depth = if self.lost > 0 && self.uses(DEPTH_LOST) {
@@ -377,7 +435,7 @@ impl<'a> Walk<'a> {
         };
         if depth > LEVELS {
             if !own.is_empty() || !value.bytes.is_empty() {
-                self.leaf(value.bytes);
+                self.leaf(value, value.bytes);
                 // C++ keeps the name of a value that it does not take apart.
                 if self.uses(NAME_RESTORED) {
                     return;
@@ -397,7 +455,7 @@ impl<'a> Walk<'a> {
     fn examine(&mut self, value: Value<'_>, own: &[u8], depth: usize) -> Option<()> {
         let location = value.location;
         if is_not_divided(location, value.level, &self.name()) {
-            self.leaf(value.bytes);
+            self.leaf(value, value.bytes);
             return Some(());
         }
 
@@ -514,13 +572,16 @@ impl<'a> Walk<'a> {
             }
         }
 
+        if value.level == 1 && choice.is_some() {
+            self.root = choice.as_ref().map(|choice| choice.format);
+        }
         // The name with an operator stands before the text.
         let has_operator = !is_long && detect::is_nosql_key(own);
         let with_name = |text: &[u8]| [own, b"=", text].concat();
         if has_operator && (choice.is_none() || self.uses(NOSQL_PREFIX)) {
             text = with_name(&text);
         } else if has_operator {
-            self.leaf(&with_name(bytes));
+            self.leaf(value, &with_name(bytes));
         }
 
         let mut start = 0;
@@ -553,7 +614,7 @@ impl<'a> Walk<'a> {
                 // C++ has forgotten the pieces before the one with the error.
                 start = piece_with(value.ends, decoded.stopped_at);
                 if choice.format == Format::Multipart {
-                    self.open_part(value.ends, &text, start);
+                    self.open_part(value, &text, start);
                 }
             } else if is_form {
                 let context = Context {
@@ -561,6 +622,7 @@ impl<'a> Walk<'a> {
                     ..context
                 };
                 if let Some(choice) = choose(first, &context) {
+                    self.root = Some(choice.format);
                     let of_decoder = text.get(choice.offset..).unwrap_or_default();
                     let Some(decoded) = self.decode(value, choice.format, of_decoder) else {
                         self.gave_up = true;
@@ -580,18 +642,29 @@ impl<'a> Walk<'a> {
     fn itself(&mut self, value: Value<'_>, bytes: &[u8], stats: &Stats, text: &[u8]) -> Option<()> {
         if value.location != Location::Url && !bytes.is_empty() {
             let is_list = |byte: &u8| byte.is_ascii_alphanumeric() || b"_=-.,()%".contains(byte);
+            let mut split = Split::Semicolon;
+            // Whether an empty piece comes first.
+            let mut has_empty = false;
             let mut pieces: Vec<(&[u8], &[u8])> = Vec::new();
             if stats.can_split_semicolon && stats.semicolon {
                 let runs = bytes.split(|byte| *byte == b';' || !is_list(byte));
                 pieces.extend(runs.map(|piece| (&b"sem"[..], piece)));
+                let first = bytes.iter().find(|byte| **byte == b';' || is_list(byte));
+                has_empty = first == Some(&b';');
             } else if stats.can_split_pipe && stats.pipe {
                 let runs = bytes.split(|byte| *byte == b'|');
                 pieces.extend(runs.map(|piece| (&b"pipe"[..], piece)));
+                split = Split::Pipe;
+                has_empty = bytes.starts_with(b"|");
             }
             if !pieces.is_empty() {
                 self.gave_up |= bytes.len() > PART_BYTES;
-                for (own, piece) in pieces.into_iter().filter(|(_, piece)| !piece.is_empty()) {
-                    self.value(value.inner(own, piece));
+                let pieces = pieces.into_iter().filter(|(_, piece)| !piece.is_empty());
+                for (at, (own, piece)) in pieces.enumerate() {
+                    self.value(Value {
+                        split: (at > 0 || has_empty).then_some(split),
+                        ..value.inner(own, piece)
+                    });
                 }
                 return Some(());
             }
@@ -601,7 +674,7 @@ impl<'a> Walk<'a> {
         match inner {
             Some((b"", b"")) if self.uses(VALUE_NOT_LOST) => {}
             Some((b"", b"")) | None => {
-                self.leaf(text);
+                self.leaf(value, text);
                 let is_parameter =
                     matches!(value.location, Location::UrlParam | Location::RefererParam);
                 if value.level == 1
@@ -610,7 +683,7 @@ impl<'a> Walk<'a> {
                     && self.uses(EMPTY_PART)
                 {
                     // The end is an empty value for C++, and the name takes its place.
-                    self.leaf(value.own.unwrap_or_default());
+                    self.leaf(value, value.own.unwrap_or_default());
                 }
                 return Some(());
             }
@@ -639,12 +712,20 @@ impl<'a> Walk<'a> {
                         Skipped::SensorData => b"SENSOR_DATA",
                     };
                     self.names.push(last.into());
-                    self.report(self.name(), b"");
+                    self.report(Kind::Content, value, self.name(), b"");
                     self.names.pop();
                 }
                 Item::Entity(path) => {
                     self.names.push(path);
-                    self.report(self.name(), ENTITY);
+                    // Its path is no name that is scanned.
+                    let inside = Value {
+                        level: 2,
+                        key_depth: 1,
+                        in_binary: false,
+                        split: None,
+                        ..value
+                    };
+                    self.report(Kind::Leaf, inside, self.name(), ENTITY);
                     self.names.pop();
                 }
             }
@@ -676,7 +757,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The data of a part that has no end, as far as C++ had it before the last piece of the body.
-    fn open_part(&mut self, ends: &[usize], text: &[u8], start: usize) {
+    fn open_part(&mut self, value: Value<'_>, text: &[u8], start: usize) {
         let Some(before) = text.get(..start) else {
             return;
         };
@@ -689,10 +770,10 @@ impl<'a> Walk<'a> {
         let data = after(before, b"\r\n\r\n").unwrap_or_default();
         let name = after(before, b"name=\"").unwrap_or_default();
         let name = name.split(|byte| *byte == b'"').next().unwrap_or_default();
-        self.gave_up |= ends.len() != 2;
+        self.gave_up |= value.ends.len() != 2;
         if data.len() >= CPP_PART_BYTES {
             self.names.push(name.to_vec());
-            self.leaf(&data);
+            self.leaf(value, &data);
             self.names.pop();
         }
     }

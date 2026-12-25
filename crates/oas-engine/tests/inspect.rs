@@ -927,3 +927,90 @@ fn a_long_key_is_not_copied_for_every_segment() {
     // The finding was not confirmed, and not refuted either.
     assert!(report.best.is_some());
 }
+
+/// Whether the report is complete with so many bytes of work.
+fn is_complete_with(work: u64, uri: &[u8]) -> bool {
+    let mut engine = engine();
+    engine.limits.work_bytes = work;
+    trace(&engine, &head(uri, &[]), &[]).1.is_complete()
+}
+
+#[test]
+fn a_name_is_scanned_only_once_for_a_long_value() {
+    // The value has 16 parts, and each of them belongs to the same unusual name.
+    let name = [&b"A"[..], &b"/**/".repeat(16_000)].concat();
+    let value = b"1".repeat(16 * 65_536 - 70_000);
+    let uri = [b"/?", &*name, b"=", &value].concat();
+    // One scan of the name of 64,001 bytes counts 240,000 bytes of work. With a scan for each part
+    // the request needs 19.2 million bytes, with only one 15.9 million.
+    assert!(is_complete_with(17_500_000, &uri));
+
+    // Each part still tells the trace the scan of the name.
+    let (values, _) = run(&uri, b"");
+    assert_eq!(values.len(), 16);
+    for part in &values[1..] {
+        let kinds: Vec<_> = part.scans.iter().map(|(of, ..)| *of).collect();
+        assert_eq!(kinds, [ScanOf::Name, ScanOf::Value]);
+        assert_eq!(part.scans[0], values[1].scans[0]);
+        assert_eq!(part.scans[0].1, name);
+        assert_eq!(part.scored[0].0, values[1].scored[0].0);
+    }
+}
+
+#[test]
+fn a_repeated_name_is_scanned_only_once() {
+    // A list in a path. Each item has the name of the list.
+    let name = b"/**/".repeat(2_000);
+    let uri = [b"{\"", &*name, b"\":[1", &b",1".repeat(499), b"]}"].concat();
+    let (values, _) = run(&uri, b"");
+    let names = values.iter().map(|value| value.scans[0].clone());
+    assert_eq!(names.filter(|scan| scan.0 == ScanOf::Name).count(), 500);
+    assert!(is_complete_with(38_000_000, &uri));
+}
+
+#[test]
+fn a_text_that_is_name_and_value_is_scanned_only_once() {
+    let name = b"/**/".repeat(16_000);
+    let uri = [b"/?", &*name].concat();
+    let (values, _) = run(&uri, b"");
+    let [(of_name, first, _), (of_value, second, _)] = &*values[1].scans else {
+        unreachable!()
+    };
+    assert_eq!((of_name, of_value), (&ScanOf::Name, &ScanOf::Value));
+    assert_eq!((first, second), (&name, &name));
+    // With two scans it would be 1,310,000 bytes, with one it is 1,070,000.
+    assert!(is_complete_with(1_200_000, &uri));
+}
+
+#[test]
+fn every_part_of_a_long_value_is_merged_with_the_name() {
+    let text = [&b"1".repeat(65_536)[..], b"1 union select"].concat();
+    let found = best(&[b"/?%3Cscript%3E=", &*text].concat(), b"");
+    assert_eq!(found.text, b"<script>?1 union select");
+    for word in ["<script", "union"] {
+        assert!(found.score.keywords.contains(&word.into()), "{word}");
+    }
+}
+
+#[test]
+fn only_name_and_data_of_a_part_are_values() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b.txt\"\r\n\
+                 Content-Type: text/plain\r\n\r\n1\r\n--B--\r\n";
+    let (values, report) = trace(&engine(), &head(b"", &headers), &[body]);
+    let values = rows(&values);
+    let of_body = values.iter().filter(|row| row.0 == "body");
+    assert!(of_body.eq([&row("body", "a", "1")]));
+    assert_eq!(report.gaps, []);
+}
+
+#[test]
+fn head_and_body_share_the_limit_for_input() {
+    let mut engine = engine();
+    engine.limits.body_bytes = 20;
+    let body = &b"a=12345678&b=901234"[..];
+    assert!(trace(&engine, &head(b"", &[]), &[body]).1.is_complete());
+    let (_, report) = trace(&engine, &head(b"/?c=1", &[]), &[body]);
+    let kinds = report.gaps.iter().map(|gap| (gap.location, gap.reason));
+    assert!(kinds.eq([(Location::Body, Reason::Limit(LimitKind::Body))]));
+}

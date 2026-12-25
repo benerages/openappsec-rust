@@ -92,9 +92,10 @@ fn no_piece_is_empty() {
         u64::MAX,
     );
     let chunks: Vec<_> = lines.into_iter().map(|(_, chunks)| chunks).collect();
-    let expected: [&[&[u8]]; 4] = [&[b""], &[b"a"], &[b"ab"], &[b"a", b"b"]];
+    // An empty query is no input.
+    let expected: [&[&[u8]]; 3] = [&[b"a"], &[b"ab"], &[b"a", b"b"]];
     assert_eq!(chunks, expected);
-    assert_eq!((written.inputs, written.lines), (3, 4));
+    assert_eq!((written.inputs, written.lines), (2, 3));
 }
 
 #[test]

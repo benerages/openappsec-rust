@@ -3,7 +3,7 @@
 //! The steps are in `docs/behaviour/request.md`.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 use std::sync::LazyLock;
 
@@ -15,8 +15,8 @@ use regex::bytes::Regex;
 
 use crate::best::{Fixed, finding, is_better, unite, unite_patterns};
 use crate::{
-    Engine, FieldScore, Finding, Findings, Gap, Hit, Learned, Reason, Sample, ScanEvent, ScanOf,
-    Scratch, SkipReason, Stage, Trace, filter_key, scan, score_field, unescape,
+    Engine, FieldScore, Finding, Findings, Gap, Hit, Learned, Reason, Sample, Scan, ScanEvent,
+    ScanOf, Scratch, SkipReason, Stage, Trace, filter_key, scan, score_field, unescape,
 };
 
 /// Stands for an entity with a system id.
@@ -94,11 +94,24 @@ enum What {
     Skipped(Skipped),
 }
 
+/// So many scans of names are kept. All parts of a long value have the same name, but a part that
+/// was decoded has `#base64` at its end.
+const KEPT_NAMES: usize = 2;
+
+/// A name that was scanned, with the result.
+struct ScannedName {
+    stage: Stage,
+    name: Vec<u8>,
+    scan: Scan,
+}
+
 /// Examines the leaves and keeps what was found in the request so far.
 pub(crate) struct Scanner<'a, T: Trace> {
     engine: &'a Engine<'a>,
     trace: &'a mut T,
     scratch: Scratch,
+    /// The last names that were scanned. A name can be long and stand before many parts or values.
+    names: VecDeque<ScannedName>,
     pub(crate) best: Option<Finding>,
     pub(crate) events: Vec<ScanEvent>,
     pub(crate) gaps: Vec<Gap>,
@@ -131,6 +144,7 @@ impl<'a, T: Trace> Scanner<'a, T> {
             engine,
             trace,
             scratch: Scratch::default(),
+            names: VecDeque::new(),
             best: None,
             events: Vec::new(),
             gaps: Vec::new(),
@@ -388,10 +402,29 @@ impl<'a, T: Trace> Scanner<'a, T> {
         }
     }
 
+    /// Scans a name or a value. A text that was scanned as a name just before has the same result.
     fn scan(&mut self, of: ScanOf, sample: &Sample<'_>, budget: &mut Budget) -> Option<Findings> {
-        let signatures = &self.engine.model.signatures;
-        let work = self.engine.switches.value_work;
-        let result = scan(sample, signatures, work, &mut self.scratch, budget);
+        let is_plain = !sample.binary && sample.split.is_none();
+        let known = self
+            .names
+            .iter()
+            .find(|known| is_plain && known.stage == sample.stage && known.name == sample.value);
+        let result = if let Some(known) = known {
+            known.scan.clone()
+        } else {
+            let signatures = &self.engine.model.signatures;
+            let work = self.engine.switches.value_work;
+            let result = scan(sample, signatures, work, &mut self.scratch, budget);
+            if of == ScanOf::Name {
+                self.names.truncate(KEPT_NAMES.saturating_sub(1));
+                self.names.push_front(ScannedName {
+                    stage: sample.stage,
+                    name: sample.value.to_vec(),
+                    scan: result.clone(),
+                });
+            }
+            result
+        };
         self.trace.scan(of, sample.value, &result);
         if let Outcome::Incomplete(kind) = result.outcome {
             self.limit.get_or_insert(kind);

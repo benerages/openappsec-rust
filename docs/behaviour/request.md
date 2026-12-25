@@ -28,7 +28,7 @@ The values of a request are examined in this order:
 
 Within one value: first a decoded Base64 text that comes in addition, then the fields of the decoder, the pieces of a split or the value itself. A name comes before its value.
 
-The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`.
+The result is the same for every way of cutting the body into pieces. Empty pieces change nothing. One budget counts the whole request, see `limits.md`. The limit `body_bytes` of 1 MiB holds for all that the decoders of the first layer get in URI, headers and body together. So a body that is only a little shorter than 1 MiB can end with a gap for the limit `Body`, because the query and the cookies count too.
 
 ## URI
 
@@ -104,6 +104,8 @@ The whole prefix `negotiate ` with its space is compared. Entry `negotiate-prefi
 
 The body is one value with the location `body` and an empty name. The content type is used for three things: the boundary for multipart, the place of GraphQL for the types GraphQL and JSON (`select.md`), and the keywords of WBXML (`score.md`). The decoder is chosen from the content in all other cases.
 
+Of a body that is decoded as multipart without an error, only the name and the data of each part are values. File names, the content type of a part and its other headers are not examined, and the report has no gap for them. See `multipart.md`.
+
 ## Examining a leaf
 
 Each leaf of `deep.md` goes through these steps. `depth` is 0 for a value of the request itself.
@@ -122,6 +124,8 @@ Each leaf of `deep.md` goes through these steps. `depth` is 0 for a value of the
 Steps 5 and 6 are left out if an exception ignores the field.
 
 The name that step 7 tests and scans is the key of the leaf (`deep.md`), also for `name_is_harmless`. For `?q=aGVsbG8gd29ybGQ%3d` it is `q`, which needs no scan, and not `q.#base64`.
+
+A long value has one leaf for each of its parts, and all of them have the same name. The name goes through step 7 and the steps after it for each part, but it is scanned only once: the scans of the last two names are kept, and an equal text in the same stage gets the same result. This holds also for a list whose items have one name, and for a value that is the same text as its name. The trace is told each result.
 
 | The name is scanned if | Conditions |
 |---|---|
@@ -328,6 +332,6 @@ A request is `Explained` only if all of these hold:
 2. The inputs that C++ scanned give the same result in `scan` and in `score_field`. Only for the entry `score-key-nul` may a score be higher.
 3. It is not a request that C++ blocks and Rust lets pass.
 
-To check the first point, `oas-eval` finds the values of a request a second time, with code that uses neither `Deep` nor the inspection: once as Rust must have them, and once as C++ has them under the listed entries. Every record of both sides must be there, in the same order, and nothing else. Entries of single decoders can take part, because their differences show inside requests too. Only whether the segments of a path were examined is taken from the records, and it must be the same on both sides.
+To check the first point, `oas-eval` finds the values of a request a second time, with code that uses neither `Deep` nor the inspection: once as Rust must have them, and once as C++ has them under the listed entries. Every record of both sides must be there, in the same order, and nothing else. Entries of single decoders can take part, because their differences show inside requests too. Each value of Rust is then given to `scan` and `score_field` directly. Findings, scores and the best finding, after the headers and at the end, must be exactly the recorded ones. Whether the segments of a path were examined and whether the request ended after the headers is taken from the records. For the segments it must be the same on both sides.
 
 The kind of configuration does not change the verdict.

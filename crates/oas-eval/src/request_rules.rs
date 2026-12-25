@@ -10,6 +10,7 @@ use crate::compare_requests::{RequestDifference, Setup};
 
 pub(crate) mod clean_headers;
 pub(crate) mod deep;
+mod examine;
 pub(crate) mod request;
 pub(crate) mod score;
 pub(crate) mod signatures;

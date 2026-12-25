@@ -93,7 +93,7 @@ The first line is a case. The second one is the answer, with path and value of e
 oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
 ```
 
-It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
+It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; empty and repeated inputs are left out. `--limit N` ends after N inputs.
 
 The files in [docs/differences](docs/differences/README.md) list the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. If the only thing left is that somebody has to agree to a listed difference, the exit code is 4. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`; [testdata](testdata/README.md) says how they and the answers are made. The whole requests in the files `request*` come from [tools/golden/requests.py](tools/golden/requests.py), which also describes how to get the answers.
 

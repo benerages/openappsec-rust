@@ -1156,7 +1156,7 @@ fn replay(
 }
 
 /// Adds what the scan of the name found and the one of the value did not.
-fn merge(findings: &mut Findings, name: Findings) {
+pub(crate) fn merge(findings: &mut Findings, name: Findings) {
     let add = |list: &mut Vec<Vec<u8>>, more: Vec<Vec<u8>>| {
         for word in more {
             if !list.contains(&word) {

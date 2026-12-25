@@ -1,8 +1,9 @@
 //! Differences in whole requests.
 //!
 //! [`explain`] finds all values of a request again, once for Rust and once for C++ with the listed
-//! differences, and compares them with what both sides have. [`Walk`] takes each value apart. This
-//! module has the order of the values in URI and headers.
+//! differences, and compares them with what both sides have. [`Walk`] takes each value apart, and
+//! [`is_examined`] scans and scores the ones of Rust again. This module has the order of the values
+//! in URI and headers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,8 +13,9 @@ use oas_decode::{
 use oas_engine::CleanHeaders;
 
 use super::deep::{
-    About, CPP_PART_BYTES, Found, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES, Rules, Value, Walk,
+    About, CPP_PART_BYTES, Found, Kind, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES, Rules, Value, Walk,
 };
+use super::examine::{is_examined, unsigned_head};
 use crate::compare::Allowed;
 use crate::compare_requests::{RecordedValue, RequestDifference, Setup};
 use crate::oracle::{BlockPlace, Record};
@@ -71,7 +73,7 @@ fn explain_with(
     }
     let is_blocked = ours.end.is_none() && ours.verdicts.critical;
     let expected = request.values(None, of_ours, !is_blocked)?;
-    if !is_ours(&expected, &ours.values) {
+    if !is_ours(&expected, &ours.values) || !is_examined(request, &expected, ours, !is_blocked) {
         return None;
     }
 
@@ -94,7 +96,8 @@ fn explain_with(
 
 /// Rust has exactly these values, a long one in parts of the same length.
 fn is_ours(expected: &[Found], ours: &[RecordedValue]) -> bool {
-    let parts = expected.iter().flat_map(|found| {
+    let values = expected.iter().filter(|found| found.kind != Kind::Token);
+    let parts = values.flat_map(|found| {
         let empty = found.value.is_empty().then_some(&b""[..]);
         let parts = empty.into_iter().chain(found.value.chunks(PART_BYTES));
         parts.map(move |part| (found, part))
@@ -104,7 +107,6 @@ fn is_ours(expected: &[Found], ours: &[RecordedValue]) -> bool {
             (&*found.location, &*found.name, found.rescan)
                 == (ours.location.name().as_bytes(), &*ours.name, ours.rescan)
                 && part == ours.value
-                && (ours.skipped.is_some() || !ours.scans.is_empty())
         })
 }
 
@@ -156,10 +158,10 @@ fn part_lengths(length: usize) -> Vec<usize> {
 }
 
 /// A request, and what decides about its values besides it.
-struct Request<'a> {
-    case: &'a RequestCase,
-    setup: &'a Setup<'a>,
-    keys: Keys,
+pub(super) struct Request<'a> {
+    pub(super) case: &'a RequestCase,
+    pub(super) setup: &'a Setup<'a>,
+    pub(super) keys: Keys,
     content_type: ContentType,
     boundary: Option<Vec<u8>>,
 }
@@ -187,6 +189,10 @@ impl<'a> Request<'a> {
             content_type,
             boundary: boundary.filter(|_| content_type == ContentType::Multipart),
         }
+    }
+
+    pub(super) fn is_wbxml_type(&self) -> bool {
+        self.content_type == ContentType::Wbxml
     }
 
     /// All values in their order. `None` if a value has something that [`Walk`] cannot follow.
@@ -285,6 +291,10 @@ impl<'a> Request<'a> {
             });
         };
         if name == b"authorization" {
+            if let Some(head) = unsigned_head(value) {
+                walk.token(name, &[name, b": ", &head].concat());
+                return;
+            }
             if is_examined_token(value) {
                 examine(value);
             }
@@ -389,13 +399,14 @@ mod tests {
     use std::sync::LazyLock;
 
     use flate2::read::GzDecoder;
-    use oas_engine::Model;
+    use oas_engine::{FieldScore, Finding, Findings, Model, ScanOf, SkipReason};
 
     use super::*;
-    use crate::compare_requests::{Level, Recorded, record};
+    use crate::compare_requests::{Level, Recorded, RecordedScan, record};
     use crate::golden::read_lines;
     use crate::learned::TestLearned;
     use crate::oracle::OracleRequest;
+    use crate::policy::TestPolicy;
 
     static MODEL: LazyLock<Model> = LazyLock::new(|| {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
@@ -424,6 +435,22 @@ mod tests {
             at: 0,
         };
         explain_with(&Request::new(case, &setup), &difference, allowed)
+    }
+
+    fn no_score() -> FieldScore {
+        FieldScore {
+            score: 0.0,
+            score_unfiltered: 0.0,
+            keywords: Vec::new(),
+            scored: Vec::new(),
+            filtered: Vec::new(),
+            parts: Vec::new(),
+            pairs: Vec::new(),
+        }
+    }
+
+    fn each_scan(values: &mut [RecordedValue], at: usize, change: fn(&mut RecordedScan)) {
+        values[at].scans.iter_mut().for_each(change);
     }
 
     /// A request of the golden file `request` for each rule. Some need more than one.
@@ -499,8 +526,46 @@ mod tests {
                     assert_eq!(found, None, "{number}, C++, {at}: {number_of_change}");
                 }
             }
+            // A changed best finding.
+            let finding = Finding {
+                location: Location::Url,
+                name: Vec::new(),
+                text: b"x".to_vec(),
+                score: no_score(),
+                patterns: BTreeMap::new(),
+                attack_types: BTreeSet::new(),
+            };
+            let changes: [fn(&mut Option<Finding>, &Finding); 5] = [
+                |best, other| {
+                    *best = match best {
+                        Some(_) => None,
+                        None => Some(other.clone()),
+                    }
+                },
+                |best, _| best.iter_mut().for_each(|best| best.text.push(b'x')),
+                |best, _| best.iter_mut().for_each(|best| best.name.push(b'x')),
+                |best, _| best.iter_mut().for_each(|best| best.score.score += 1.0),
+                |best, _| best.iter_mut().for_each(|best| best.score.keywords.clear()),
+            ];
+            for (number_of_change, change) in changes.iter().enumerate() {
+                for is_head in [true, false] {
+                    let mut changed = ours.clone();
+                    let best = if is_head {
+                        &mut changed.best_head
+                    } else {
+                        &mut changed.best_end
+                    };
+                    change(best, &finding);
+                    if changed == ours {
+                        continue;
+                    }
+                    let found = explained(case, cpp, &changed, all_ids());
+                    assert_eq!(found, None, "{number}, best, {is_head}: {number_of_change}");
+                }
+            }
+            // For values, scans, findings and scores.
             for at in 0..ours.values.len() {
-                let changes: [fn(&mut Vec<RecordedValue>, usize); 7] = [
+                let changes: [fn(&mut Vec<RecordedValue>, usize); 14] = [
                     |values, at| values[at].value.push(b'x'),
                     |values, at| values[at].name.push(b'x'),
                     |values, at| values[at].location = Location::RefererParam,
@@ -508,6 +573,43 @@ mod tests {
                     |values, at| values[at].scans.clear(),
                     |values, at| drop(values.remove(at)),
                     |values, at| values.insert(at, values[at].clone()),
+                    |values, at| values[at].skipped = Some(SkipReason::OwnCookie),
+                    |values, at| {
+                        let more = values[at].scans.clone();
+                        values[at].scans.extend(more);
+                    },
+                    |values, at| each_scan(values, at, |scan| scan.of = ScanOf::Name),
+                    |values, at| {
+                        // As if the text was not suspicious, and the other way round.
+                        each_scan(values, at, |scan| {
+                            scan.findings = match &scan.findings {
+                                Some(_) => None,
+                                None => Some(Findings::default()),
+                            };
+                        });
+                    },
+                    |values, at| {
+                        each_scan(values, at, |scan| {
+                            if let Some(findings) = &mut scan.findings {
+                                findings.keywords.push(b"x".to_vec());
+                            }
+                        });
+                    },
+                    |values, at| {
+                        each_scan(values, at, |scan| {
+                            scan.scored = match &scan.scored {
+                                Some(_) => None,
+                                None => Some(no_score()),
+                            };
+                        });
+                    },
+                    |values, at| {
+                        each_scan(values, at, |scan| {
+                            if let Some(score) = &mut scan.scored {
+                                score.score += 1.0;
+                            }
+                        });
+                    },
                 ];
                 for (number_of_change, change) in changes.iter().enumerate() {
                     let mut changed = ours.clone();
@@ -525,13 +627,20 @@ mod tests {
     /// The walk is only a proof if it finds the same as the inspection where nothing differs.
     #[test]
     fn the_walk_finds_what_the_inspection_finds() {
-        let learned = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/learned.json");
-        let learned = TestLearned::from_json(&std::fs::read(learned).unwrap()).unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        let read = |name| std::fs::read(folder.join(name)).unwrap();
+        let learned = TestLearned::from_json(&read("learned.json")).unwrap();
+        let policy = TestPolicy::from_json(&read("policy.json")).unwrap();
         let mut without_answer = Vec::new();
-        for name in ["request", "request_learned"] {
+        // The kinds of values that `examine` knows. Each of them must occur.
+        let mut seen = [0; 8];
+        for name in ["request", "request_policy", "request_learned"] {
             let mut setup = Setup::new(&MODEL);
             if name == "request_learned" {
                 setup.learned = &learned;
+            }
+            if name == "request_policy" {
+                setup.policy = Some(&policy);
             }
             let cases: Vec<RequestCase> = read_lines(&format!("{name}.cases"));
             let answers: Vec<OracleRequest> = read_lines(&format!("{name}.oracle"));
@@ -546,13 +655,31 @@ mod tests {
                 });
                 let has_body = ours.end.is_some();
                 let request = Request::new(case, &setup);
-                let Some(expected) = request.values(None, rescans, has_body) else {
+                let is_blocked = !has_body && ours.verdicts.critical;
+                let Some(expected) = request.values(None, rescans, !is_blocked) else {
                     without_answer.push((name, case.id));
                     continue;
                 };
                 assert!(is_ours(&expected, &ours.values), "{name} {}", case.id);
+                let is_examined = is_examined(&request, &expected, &ours, !is_blocked);
+                assert!(is_examined, "{name} {}", case.id);
+                let of_skip = |why| ours.values.iter().any(|value| value.skipped == Some(why));
+                let any = |test: &dyn Fn(&Found) -> bool| expected.iter().any(test);
+                for (seen, is_there) in seen.iter_mut().zip([
+                    any(&|found| found.kind == Kind::Token),
+                    any(&|found| found.kind == Kind::Content),
+                    any(&|found| found.split.is_some()),
+                    any(&|found| found.binary),
+                    any(&|found| found.rescan),
+                    any(&|found| found.key.starts_with(b"csp-report.")),
+                    of_skip(SkipReason::FixedFinding),
+                    of_skip(SkipReason::AnalyticsCookie),
+                ]) {
+                    *seen += i32::from(is_there);
+                }
             }
         }
+        assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
         assert_eq!(without_answer, []);
     }
 }

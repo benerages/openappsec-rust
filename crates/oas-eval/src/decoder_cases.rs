@@ -30,7 +30,8 @@ struct Line {
 /// Writes the query string, form body and JSON body of every case, up to `limit` inputs.
 ///
 /// Every input has one line with the whole and, if it is longer than one byte, one line with
-/// three pieces. The ids count from 1. An input that was there before is left out.
+/// three pieces. The ids count from 1. An empty input
+/// and one that was there before are left out.
 pub fn decoder_cases(cases: impl BufRead, mut out: impl Write, limit: u64) -> io::Result<Written> {
     let mut written = Written::default();
     let mut seen = HashSet::new();
@@ -64,7 +65,8 @@ pub fn decoder_cases(cases: impl BufRead, mut out: impl Write, limit: u64) -> io
 
 fn inputs(case: &Case) -> impl Iterator<Item = (Parser, &[u8])> {
     let mut uri = case.uri.splitn(2, |byte| *byte == b'?');
-    let query = uri.nth(1).map(|query| (Parser::Urlencoded, query));
+    let query = uri.nth(1).filter(|query| !query.is_empty());
+    let query = query.map(|query| (Parser::Urlencoded, query));
 
     let mut is_form = false;
     let mut is_json = case.body.starts_with(b"{") || case.body.starts_with(b"[");
