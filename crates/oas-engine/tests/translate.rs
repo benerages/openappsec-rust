@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use oas_engine::signatures::translate::{Function, Pattern, Translated, translate};
@@ -29,6 +30,17 @@ fn unpacked(name: &str) -> String {
 fn model_pattern(name: &str) -> String {
     let model: Value = serde_json::from_str(&unpacked("waap.data.gz")).unwrap();
     model["waap_signatures"][name].as_str().unwrap().to_owned()
+}
+
+fn row(list: &str) -> Vec<String> {
+    let table = unpacked("patterns.tsv.gz");
+    let mut rows = table.lines().map(|row| row.split('\t'));
+    let row = rows.find(|row| row.clone().next() == Some(list)).unwrap();
+    row.map(str::to_owned).collect()
+}
+
+fn single_pattern(list: &str) -> Pattern {
+    Pattern::new(list, list, &row(list)[5]).unwrap()
 }
 
 /// The regex without `(?-u)(?:` and `)`.
@@ -78,6 +90,8 @@ fn every_pattern_translates_to_the_checked_text() {
         "headers_re.accept-charset",
         "headers_re.accept-encoding",
         "headers_re.accept-language",
+        "format_types_regex_list.html_input",
+        "html_regex",
         "evasion_hex_regex",
     ];
     assert_eq!(functions, expected);
@@ -157,7 +171,7 @@ fn only_a_quantifier_keeps_its_braces() {
         ("a{b}", r"a\x7Bb\x7D"),
         ("{a", r"\x7Ba"),
         ("a{1,", r"a\x7B1\x2C"),
-        // Possessive. At the end it takes the same as the usual quantifier.
+        // Possessive. At the end it gives the same answer as the usual quantifier.
         ("a{4,}+", "a{4,}+"),
     ] {
         assert_eq!(inner(pcre2), expected, "{pcre2:?}");
@@ -228,6 +242,34 @@ fn everything_else_is_an_error() {
     ] {
         let result = translate(TEST, pcre2);
         assert!(result.is_err(), "{pcre2:?}: {result:?}");
+    }
+}
+
+#[test]
+fn a_possessive_quantifier_has_no_ranges() {
+    for pcre2 in ["a{2}+", "a?+", "a++"] {
+        assert!(translate(TEST, pcre2).is_ok(), "{pcre2}");
+        assert!(translate(RANGE, pcre2).is_err(), "{pcre2}");
+    }
+}
+
+#[test]
+fn nothing_follows_the_end() {
+    for pcre2 in ["a$", "(a$)", "(a$|b)|c", "((a|b$)|c)"] {
+        assert!(translate(TEST, pcre2).is_ok(), "{pcre2}");
+    }
+    for pcre2 in [
+        r"a$\n",
+        r"a$\b",
+        "a$b",
+        "a$$",
+        "a$?",
+        r"(a$)\n",
+        r"(a$|b)\n",
+        r"((a|b$)|c)\n",
+        "(a$)*",
+    ] {
+        assert!(translate(TEST, pcre2).is_err(), "{pcre2}");
     }
 }
 
@@ -383,4 +425,134 @@ fn a_hex_number_needs_the_right_neighbours() {
             "{value:?}"
         );
     }
+}
+
+const HTML_INPUT: &str = "format_types_regex_list.html_input";
+const HTML_REGEX: &str = "html_regex";
+
+#[test]
+fn two_tags_are_at_most_400_bytes_apart() {
+    for (list, tag) in [(HTML_INPUT, "<a>"), (HTML_REGEX, "<body>")] {
+        let pattern = single_pattern(list);
+        for (gap, expected) in [(0, true), (400, true), (401, false)] {
+            let value = format!("{tag}{}{tag}", "\n".repeat(gap));
+            assert_eq!(pattern.is_match(value.as_bytes()), expected, "{gap}");
+            // The last ">" on the line of the tag counts.
+            let value = format!("{tag}{}>{}{tag}", "x".repeat(500), "x".repeat(gap));
+            assert_eq!(pattern.is_match(value.as_bytes()), expected, "{gap}");
+        }
+    }
+    for (value, input, regex) in [
+        ("<a><a", false, false),
+        ("<a\n><a>", false, false),
+        ("<a><a\n>", false, false),
+        ("<a <a>", false, false),
+        ("<a <a><a>", true, false),
+        ("</a></h6 x>", true, false),
+        ("<h7><h7>", false, false),
+        ("<ab><ab>", false, false),
+        ("<A><A>", false, false),
+        ("<body><head x>", true, true),
+        ("</body></head>", true, false),
+        ("<html", false, true),
+        ("<htmlx", false, true),
+    ] {
+        let value_bytes = value.as_bytes();
+        assert_eq!(
+            single_pattern(HTML_INPUT).is_match(value_bytes),
+            input,
+            "{value}"
+        );
+        assert_eq!(
+            single_pattern(HTML_REGEX).is_match(value_bytes),
+            regex,
+            "{value}"
+        );
+    }
+}
+
+/// The functions give the answers of the patterns with a gap that a regex can count.
+#[test]
+fn the_functions_for_tags_agree_with_a_regex() {
+    let input = r"(?-u)(?:</?(?:div|li|ul|tr|th|p|table|body|html|title|h[1-6]|input|img|head|label|button|br|hr|a)\b[^\n]*?>(?s:.){0,400}?){2}";
+    let regex = r"(?-u)(?:<(?:body|head)\b[^\n]*>(?s:.){0,400}){2}|<html";
+    let parts = [
+        "<", "</", ">", "\n", " ", "x", "/", "_", "a", "h1", "h7", "p", "ul", "br", "hr", "table",
+        "body", "head", "html", "div", "<a", "</p", "<body", "<head", "<body>", "<head>", "<a>",
+    ];
+    // Around the longest gap.
+    let gaps: Vec<_> = (394..=404)
+        .map(|length| "x\n>".repeat(200)[..length].to_owned())
+        .collect();
+    let mut state = 1_u64;
+    let mut random = |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % most as u64).unwrap()
+    };
+    let values: Vec<_> = (0..100_000)
+        .map(|_| {
+            let mut value = String::new();
+            for _ in 0..random(12) {
+                if random(12) == 0 {
+                    let gap = &gaps[random(gaps.len())];
+                    let without = ["", ">", "\n", ">\n"][random(4)];
+                    value.extend(
+                        gap.chars()
+                            .map(|char| if without.contains(char) { 'x' } else { char }),
+                    );
+                } else {
+                    value.push_str(parts[random(parts.len())]);
+                }
+            }
+            value
+        })
+        .collect();
+    for (list, regex) in [(HTML_INPUT, input), (HTML_REGEX, regex)] {
+        let regex = regex::bytes::Regex::new(regex).unwrap();
+        let pattern = single_pattern(list);
+        let mut found = 0;
+        for value in &values {
+            let expected = regex.is_match(value.as_bytes());
+            assert_eq!(
+                pattern.is_match(value.as_bytes()),
+                expected,
+                "{list}: {value:?}"
+            );
+            found += usize::from(expected);
+        }
+        assert!((1000..99_000).contains(&found), "{list}: {found}");
+    }
+}
+
+/// The middle of some runs. Other programs take time too, and the states of the runs before stay.
+fn time(pattern: &Pattern, value: &[u8]) -> Duration {
+    let runs = (0..9).map(|_| {
+        let start = Instant::now();
+        assert!(!pattern.is_match(value));
+        start.elapsed()
+    });
+    let mut runs: Vec<_> = runs.collect();
+    runs.sort_unstable();
+    runs[4]
+}
+
+#[test]
+fn many_ends_of_a_tag_take_little_time() {
+    for (list, tag) in [(HTML_INPUT, "<a>"), (HTML_REGEX, "<body>")] {
+        let value = format!("{tag}{}", ">".repeat(1 << 20));
+        let time = time(&single_pattern(list), value.as_bytes());
+        assert!(time < Duration::from_secs(1), "{list}: {time:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "only a release build has the speed")]
+fn the_types_of_a_sample_have_room_for_their_states() {
+    let mut value = b" code conf.shserver code ".to_vec();
+    value.extend(b". ".repeat(1 << 19));
+    let pattern = single_pattern("format_types_regex_list.administration_config");
+    let time = time(&pattern, &value);
+    assert!(time < Duration::from_millis(50), "{time:?}");
 }

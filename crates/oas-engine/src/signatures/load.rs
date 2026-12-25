@@ -1,12 +1,14 @@
 //! Reads the patterns and the words that activate them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
 use crate::LoadError;
-use crate::signatures::translate::{Pattern, Translated, compile, group_name, translate};
+use crate::signatures::translate::{
+    Pattern, Translated, compile, find_named, group_name, translate,
+};
 use crate::signatures::{List, PatternId};
 
 const NO_REGEX: &str = "_noregex";
@@ -59,11 +61,11 @@ impl Signatures {
             .get("waap_signatures")
             .ok_or(LoadError::Missing("waap_signatures"))?;
         let texts = Texts {
-            specific: strings(model, "specific_acuracy_keywords_regex_list")?,
-            words: strings(model, "words_regex_list")?,
-            pattern: strings(model, "pattern_regex_list")?,
-            response_words: strings(model, "resp_body_words_regex_list")?,
-            response_pattern: strings(model, "resp_body_pattern_regex_list")?,
+            specific: filled(model, "specific_acuracy_keywords_regex_list")?,
+            words: filled(model, "words_regex_list")?,
+            pattern: filled(model, "pattern_regex_list")?,
+            response_words: filled(model, "resp_body_words_regex_list")?,
+            response_pattern: filled(model, "resp_body_pattern_regex_list")?,
         };
         let mut lists = Lists {
             specific: list(List::Specific, &texts.specific)?,
@@ -188,7 +190,7 @@ impl Words {
     /// Also turns the patterns that a word stands for into literals.
     fn new(model: &Value, texts: &Texts<'_>, lists: &mut Lists) -> Result<Self, LoadError> {
         let entries = object(model, "preconditions")?;
-        let keys = strings(model, "precondition_keys")?;
+        let keys = filled(model, "precondition_keys")?;
         let mut places = HashMap::new();
         for (list, patterns) in [
             (List::Specific, &texts.specific),
@@ -288,7 +290,44 @@ impl Words {
             });
         }
         words.empty = numbers.get("").copied();
+        words.check_activation()?;
         Ok(words)
+    }
+
+    /// Each word with request patterns must be able to become active: as the empty word or a form
+    /// of a key, by a set of such a word, or by a group with enough words of these kinds.
+    fn check_activation(&self) -> Result<(), LoadError> {
+        let forms = self.keys.iter().flat_map(|key| {
+            let forms = [key.base, key.napre, key.napost, key.napost_napre];
+            forms.into_iter().flatten()
+        });
+        let found: BTreeSet<usize> = forms.chain(self.empty).collect();
+        let mut active = found.clone();
+        for word in found.iter().filter_map(|number| self.words.get(*number)) {
+            active.extend(&word.sets);
+        }
+        let groups = active
+            .iter()
+            .filter_map(|number| self.words.get(*number))
+            .flat_map(|word| &word.groups);
+        let mut counts = vec![0_usize; self.groups.len()];
+        for group in groups {
+            if let Some(count) = counts.get_mut(*group) {
+                *count = count.saturating_add(1);
+            }
+        }
+        let full = self.groups.iter().zip(counts);
+        let full = full.filter(|(group, count)| *count >= group.needed);
+        active.extend(full.map(|(group, _)| group.word));
+        for (number, word) in self.words.iter().enumerate() {
+            if !word.patterns.is_empty() && !active.contains(&number) {
+                return Err(LoadError::Precondition {
+                    word: word.name.clone(),
+                    reason: "it has patterns, but nothing makes it active".to_owned(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The number of a word, a new one if it has none yet.
@@ -400,18 +439,36 @@ fn list_pattern(list: List, index: usize, pcre2: &str) -> Result<Compiled, Strin
         list,
         index: u16::try_from(index).map_err(|_| "the list is too long")?,
     };
-    let (regex, search): (_, fn(Regex) -> Search) = match translate(list_name(list), pcre2)? {
-        Translated::Whole(text) => (compile(&text)?, Search::Whole),
-        Translated::Named(text) => (compile(&text)?, Search::Named),
+    let list = list_name(list);
+    let name = group_name(pcre2).ok_or("there is no named group around it")?;
+    let search = match translate(list, pcre2)? {
+        Translated::Whole(text) => Search::Whole(compile(list, &text)?),
+        Translated::Named(text) => Search::Named(compile(list, &text)?),
         Translated::Function(_) => return Err("a function has no ranges".to_owned()),
     };
-    if regex.is_match(b"") {
-        return Err("it matches the empty text".to_owned());
+    if matches_empty(&search) {
+        return Err("it matches an empty text".to_owned());
     }
     Ok(Compiled {
         id,
-        name: group_name(pcre2).unwrap_or_default().to_owned(),
-        search: search(regex),
+        name: name.to_owned(),
+        search,
+    })
+}
+
+/// Searches each place of values that have every pair of neighbours: the start or the end, a word
+/// character and another byte. A pattern without a length cannot ask for more.
+fn matches_empty(search: &Search) -> bool {
+    let values: [&[u8]; 7] = [b"", b"a", b" ", b"aa", b"a ", b" a", b"  "];
+    values.iter().any(|value| {
+        (0..=value.len()).any(|start| {
+            let range = match search {
+                Search::Literal(_) => None,
+                Search::Whole(regex) => regex.find_at(value, start).map(|found| found.range()),
+                Search::Named(regex) => find_named(regex, value, start),
+            };
+            range.is_some_and(|range| range.is_empty())
+        })
     })
 }
 
@@ -433,7 +490,7 @@ pub(crate) fn single(name: &str, pcre2: &str) -> Result<Regex, LoadError> {
         reason,
     };
     match translate(name, pcre2).map_err(error)? {
-        Translated::Whole(text) => compile(&text).map_err(error),
+        Translated::Whole(text) => compile(name, &text).map_err(error),
         Translated::Named(_) => Err(error("only a list has named groups".to_owned())),
         Translated::Function(_) => Err(error("it is a function".to_owned())),
     }
@@ -449,6 +506,15 @@ fn wrong_form(name: &str) -> LoadError {
 
 fn strings<'m>(model: &'m Value, name: &'static str) -> Result<Vec<&'m str>, LoadError> {
     string_list(entry(model, name)?).ok_or_else(|| wrong_form(name))
+}
+
+/// The same, but an empty list is an error.
+fn filled<'m>(model: &'m Value, name: &'static str) -> Result<Vec<&'m str>, LoadError> {
+    let list = strings(model, name)?;
+    if list.is_empty() {
+        return Err(LoadError::Json(format!("{name} is empty")));
+    }
+    Ok(list)
 }
 
 fn string_list(list: &Value) -> Option<Vec<&str>> {

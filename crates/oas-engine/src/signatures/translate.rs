@@ -19,6 +19,9 @@ pub use crate::signatures::special::Function;
 const PROGRAM_BYTES: usize = 1 << 20;
 /// For each pattern and thread. The default of 2 MiB is too much for 2000 patterns.
 const CACHE_BYTES: usize = 64 << 10;
+/// There are few patterns for the types of a sample, and one of them needs more states.
+const TYPE_CACHE_BYTES: usize = 256 << 10;
+const TYPES: &str = "format_types_regex_list";
 
 /// The capture with the keyword in [`Translated::Named`]. Capture 1 is around it.
 const NAMED_GROUP: usize = 2;
@@ -41,6 +44,8 @@ const RANGES: [&str; 7] = [
     "semicolon_split_re",
     "uri_parser_regex",
 ];
+
+const NO_GROUP: &str = "there is no named group around it";
 
 /// `$` outside of a list.
 const END: &str = r"(?:\n?\z)";
@@ -87,10 +92,14 @@ pub fn translate(list: &str, pcre2: &str) -> Result<Translated, String> {
     } else {
         Purpose::Test
     };
+    if purpose == Purpose::List && group_name(pcre2).is_none() {
+        return Err(NO_GROUP.to_owned());
+    }
     match by_hand(pcre2) {
         Some(Hand::Text(text)) => Ok(Translated::Whole(text.to_owned())),
         Some(Hand::Function(function)) => Ok(Translated::Function(function)),
         Some(Hand::EndOfText) => Translator::new(purpose, r"\z").run(pcre2),
+        Some(Hand::EndInside) => Translator::new(purpose, END).run(pcre2),
         Some(Hand::Follows) => {
             let mut translator = Translator::new(purpose, END);
             translator.after = Some(FOLLOWS);
@@ -98,7 +107,10 @@ pub fn translate(list: &str, pcre2: &str) -> Result<Translated, String> {
         }
         None => {
             let mut translator = Translator::new(purpose, END);
-            translator.end_is_fixed = purpose != Purpose::Test;
+            translator.place = match purpose {
+                Purpose::Test => EndPlace::LastOfBranch,
+                Purpose::List | Purpose::Range => EndPlace::LastOfList,
+            };
             translator.run(pcre2)
         }
     }
@@ -120,16 +132,35 @@ enum Member {
     Other,
 }
 
+/// Where a pattern may have a `$`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndPlace {
+    /// Somebody looked at the pattern.
+    Any,
+    /// Nothing can follow it, also after the groups around it. What it becomes takes the LF.
+    LastOfBranch,
+    /// Only as the last item of a list pattern. It then moves behind the named group.
+    LastOfList,
+}
+
+#[derive(Default)]
+struct Open {
+    /// Whether the group has a `|`.
+    branches: bool,
+    /// Whether a branch before the last `|` ends with `$`.
+    ended: bool,
+}
+
 struct Translator {
     purpose: Purpose,
     out: String,
-    /// For each open group whether it has a `|`.
-    open: Vec<bool>,
+    open: Vec<Open>,
     last: Last,
     /// What `$` becomes.
     end: &'static str,
-    /// Whether `$` may only be the last item. It then moves behind the named group.
-    end_is_fixed: bool,
+    place: EndPlace,
+    /// Whether the last item is a `$` or a group that can end with it.
+    ended: bool,
     /// What stands after the named group.
     after: Option<&'static str>,
 }
@@ -142,7 +173,8 @@ impl Translator {
             open: Vec::new(),
             last: Last::Nothing,
             end,
-            end_is_fixed: false,
+            place: EndPlace::Any,
+            ended: false,
             after: None,
         }
     }
@@ -153,12 +185,12 @@ impl Translator {
         }
         let mut rest = pcre2;
         if self.purpose == Purpose::List {
-            let name = group_name(pcre2).ok_or("there is no named group around it")?;
+            let name = group_name(pcre2).ok_or(NO_GROUP)?;
             rest = pcre2.strip_prefix("(?P<").unwrap_or(pcre2);
             rest = rest.strip_prefix(name).unwrap_or(rest);
             rest = rest.strip_prefix('>').unwrap_or(rest);
             let _ = write!(self.out, "(?P<{name}>");
-            self.open.push(false);
+            self.open.push(Open::default());
         }
         while !rest.is_empty() {
             rest = self.step(rest)?;
@@ -179,6 +211,9 @@ impl Translator {
 
     /// Translates the next item and gets the rest.
     fn step<'a>(&mut self, rest: &'a str) -> Result<&'a str, String> {
+        if self.ended && self.place == EndPlace::LastOfBranch && !rest.starts_with([')', '|']) {
+            return Err("something follows a \"$\"".to_owned());
+        }
         for (pcre2, rust, last) in [
             (r"(?<!\w)", r"\b{start-half}", Last::Nothing),
             (r"(?!\w)", r"\b{end-half}", Last::Nothing),
@@ -194,7 +229,7 @@ impl Translator {
                 if after.starts_with('?') {
                     break;
                 }
-                self.open.push(false);
+                self.open.push(Open::default());
                 return Ok(self.item(open, Last::Nothing, after));
             }
         }
@@ -203,13 +238,16 @@ impl Translator {
         let after = chars.as_str();
         match first {
             Some(')') => {
-                self.open.pop().ok_or("a group has no start")?;
+                let group = self.open.pop().ok_or("a group has no start")?;
+                self.ended |= group.ended;
                 Ok(self.item(")", Last::Item, after))
             }
             Some('|') => {
-                if let Some(branches) = self.open.last_mut() {
-                    *branches = true;
+                if let Some(group) = self.open.last_mut() {
+                    group.branches = true;
+                    group.ended |= self.ended;
                 }
+                self.ended = false;
                 Ok(self.item("|", Last::Nothing, after))
             }
             Some('*' | '+' | '?') => self.quantifier(rest, 1),
@@ -250,8 +288,14 @@ impl Translator {
         match self.last {
             Last::Item => Ok(self.item(quantifier, Last::Quantifier, after)),
             Last::Quantifier if quantifier == "?" => Ok(self.item("?", Last::Nothing, after)),
-            // Possessive. Nothing follows that could take a part back, so it changes nothing.
-            Last::Quantifier if quantifier == "+" && after.is_empty() && self.open.is_empty() => {
+            // Possessive. Nothing follows that could take a part back, so the answer is the same.
+            // In Rust it repeats the item once more, so the range is another one.
+            Last::Quantifier
+                if quantifier == "+"
+                    && after.is_empty()
+                    && self.open.is_empty()
+                    && self.purpose == Purpose::Test =>
+            {
                 Ok(self.item("+", Last::Nothing, after))
             }
             _ => Err(format!(
@@ -261,10 +305,12 @@ impl Translator {
     }
 
     fn end<'a>(&mut self, after: &'a str) -> Result<&'a str, String> {
-        if !self.end_is_fixed {
+        if self.place != EndPlace::LastOfList {
+            self.ended = true;
             return Ok(self.item(self.end, Last::Nothing, after));
         }
-        let is_last = after.bytes().all(|byte| byte == b')') && !self.open.contains(&true);
+        let is_last =
+            after.bytes().all(|byte| byte == b')') && !self.open.iter().any(|group| group.branches);
         if self.purpose != Purpose::List || !is_last {
             return Err("\"$\" is not the last item of a list pattern".to_owned());
         }
@@ -393,11 +439,16 @@ pub(super) fn group_name(pcre2: &str) -> Option<&str> {
 }
 
 /// Both limits are on purpose: a pattern that needs more is an error, and the memory for searching
-/// stays small.
-pub(super) fn compile(text: &str) -> Result<Regex, String> {
+/// stays small. `list` is that of [`translate`].
+pub(super) fn compile(list: &str, text: &str) -> Result<Regex, String> {
+    let cache = if list.starts_with(TYPES) {
+        TYPE_CACHE_BYTES
+    } else {
+        CACHE_BYTES
+    };
     RegexBuilder::new(text)
         .size_limit(PROGRAM_BYTES)
-        .dfa_size_limit(CACHE_BYTES)
+        .dfa_size_limit(cache)
         .build()
         .map_err(|error| error.to_string())
 }
@@ -427,8 +478,8 @@ impl Pattern {
     pub fn new(list: &str, name: &str, pcre2: &str) -> Result<Self, LoadError> {
         let compiled = translate(list, pcre2).and_then(|translated| {
             Ok(match translated {
-                Translated::Whole(text) => Compiled::Whole(compile(&text)?),
-                Translated::Named(text) => Compiled::Named(compile(&text)?),
+                Translated::Whole(text) => Compiled::Whole(compile(list, &text)?),
+                Translated::Named(text) => Compiled::Named(compile(list, &text)?),
                 Translated::Function(function) => Compiled::Function(function),
             })
         });

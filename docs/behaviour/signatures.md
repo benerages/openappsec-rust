@@ -32,9 +32,10 @@ The file is JSON. The object `waap_signatures` has these entries:
 | `user_agent_prefix_re` | 1 | removed from the value |  |
 
 - An entry that is missing, a pattern that cannot be translated, a pattern under two words and a number that is not valid are load errors. There is no partial model.
-- A list pattern has the form `(?P<name>...)` with exactly one named group around the whole pattern. Anything else is an error, and so is a list pattern that matches the empty string. The match is the text of this group.
+- A list pattern has the form `(?P<name>...)` with exactly one named group around the whole pattern. Anything else is an error, and so is a list pattern that matches the empty string or an empty place inside of a value. The match is the text of this group.
 - Names are not unique: `xss_html_special` stands at `words_regex_list` 56 to 60. A pattern is identified by its list and its index from 0.
-- Every request pattern has an entry in `preconditions`.
+- An empty list of patterns and an empty `precondition_keys` are load errors.
+- Every request pattern has an entry in `preconditions`. Its word must be able to become active: as the empty word or a form of a key, by a `set` of such a word, or by an `and_condition` with enough of these words. Anything else is a load error.
 - There are 1576 patterns for requests, 364 for responses and 65 single ones.
 
 These patterns are in the code and not in the model:
@@ -61,7 +62,7 @@ The patterns are written for PCRE2 without options: bytes, case-sensitive, ASCII
 | `(?!\w)` | `\b{end-half}` |
 | `(?>\b)` | `\b` |
 | `(?>.\|[\r\n])` | `(?s:.)` |
-| `(?P<name>`, `(?:`, `(`, `)`, `\|`, `*`, `+`, `?` | unchanged. A possessive `+` after another quantifier only at the end of a single pattern, because nothing follows there that could take a part back. Elsewhere it is an error |
+| `(?P<name>`, `(?:`, `(`, `)`, `\|`, `*`, `+`, `?` | unchanged. A possessive `+` after another quantifier only at the end of a pattern for yes or no, because nothing follows there that could take a part back. Elsewhere it is an error |
 | `{n}`, `{n,}`, `{n,m}` | unchanged |
 | `{,m}` and the forms above with blanks | error, because the versions of PCRE2 read them differently |
 | other `{`, `}` | `\x7B`, `\x7D` |
@@ -77,9 +78,11 @@ The patterns are written for PCRE2 without options: bytes, case-sensitive, ASCII
 
 | Place of `$` | Rust | Which |
 |---|---|---|
-| Pattern that is used only for yes or no | `(?:\n?\z)` in place | single patterns, `headers_re`, `format_types_regex_list` |
+| Last item of an alternative in a pattern that is used only for yes or no. Nothing may follow the groups around it | `(?:\n?\z)` in place | single patterns, `headers_re`, `format_types_regex_list` |
 | Last item of a list pattern, also inside closing brackets | removed, and `(?:\n?\z)` is added **after** the named group. The match is the named group | `words_regex_list` 1003; `pattern_regex_list` 12, 13, 46, 85, 90 |
 | Last item in an alternative of a list pattern | `\z` | `specific_acuracy_keywords_regex_list` 60, 111; `pattern_regex_list` 77 |
+
+`(?:\n?\z)` takes the LF, so a `$` that something follows is an error. One text is allowed by hand: `user-agent`, `via` and `x-operamini-phone-ua` in `headers_re` have a `$` inside of a repeated group. After it only a LF and the `$` at the end can match, so the answer is the same.
 
 The third row is right only for these three patterns, because something before the `$` already takes the LF. The loader allows it only for a fixed list.
 
@@ -91,7 +94,7 @@ These patterns are rewritten by hand. The key is the exact text for PCRE2, so a 
 | `pattern` 58 to 67 `evasion_wildcard_regex_0` to `_9` | look-ahead becomes `(?:[^\w?<>:]\|\z)` after the named group | LF is in the class, so `\z` is enough; the next search starts at the end of the group |
 | `specific` 280, 281, 282 | `\b` | atomic around a zero-width test changes nothing |
 | 5 delimiter types `^(?>.{1,100}?C){2,}` | `\A(?:[^\n][^\nC]{0,99}C){2}` | the first byte may be C, then up to the next C; two rounds are enough for yes/no |
-| `html_input`, `html_regex` | see `testdata/patterns.tsv.gz` | the atomic groups stand before `\b` or have one byte in each round, so they change nothing |
+| `html_input`, `html_regex` | the function below | the atomic groups stand before `\b` or have one byte in each round, so they change nothing; two tags are enough for yes/no |
 | `free_text` | see `testdata/patterns.tsv.gz` | the atomic list removes words |
 | `administration_config` | the table above |  |
 | `evasion_hex_regex` | the function below |  |
@@ -110,6 +113,18 @@ A function. True if there is a position `i` for which all of this holds, with `H
 1. The bytes `i` to `i+3` are `0`, `x`, `H`, `H`.
 2. The two bytes before `i` are not both `H`; **or** they are, and the text before those two ends with `0x`, `%u` or `%`.
 3. Byte `i+4` exists and is in `C`, **or** byte `i-1` exists and is in `C`.
+
+### `html_input` and `html_regex`
+
+One function with two lists of names. It reads the value once.
+
+```text
+tag:       "<", for html_input also "/" if present, then a name of the list and no word character after it
+end:       a ">" that has a tag before it on its line
+true if:   a tag starts at most 400 bytes after an end, and has a ">" after it on its line
+```
+
+`html_regex` is also true if `<html` is anywhere. Any byte may stand between an end and the next tag, also LF. For the distance only the last end before a tag matters.
 
 ### Accept headers
 

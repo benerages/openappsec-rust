@@ -7,6 +7,8 @@ pub(super) enum Hand {
     Text(&'static str),
     /// `$` is the end of the text only.
     EndOfText,
+    /// After `$` there are only items that match nothing or a LF, and another `$`.
+    EndInside,
     /// The condition on the byte after it, [`AHEAD`], becomes [`FOLLOWS`] after the named group.
     Follows,
     Function(Function),
@@ -20,11 +22,13 @@ pub(super) fn by_hand(pcre2: &str) -> Option<Hand> {
     all.find(|(key, _)| *key == pcre2).map(|(_, hand)| *hand)
 }
 
-/// A pattern that no regex of this syntax can replace. It says only yes or no.
+/// A pattern that no regex of this syntax can replace, or only a slow one. It says only yes or no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
     Accept,
     EvasionHex,
+    HtmlInput,
+    HtmlRegex,
 }
 
 impl Function {
@@ -32,6 +36,13 @@ impl Function {
         match self {
             Self::Accept => accept(value),
             Self::EvasionHex => evasion_hex(value),
+            Self::HtmlInput => two_tags(value, |rest| {
+                starts_with_name(skip_one(rest, b'/'), INPUT_TAGS)
+            }),
+            Self::HtmlRegex => {
+                value.windows(5).any(|text| text == b"<html")
+                    || two_tags(value, |rest| starts_with_name(rest, &[b"body", b"head"]))
+            }
         }
     }
 }
@@ -126,6 +137,49 @@ fn evasion_hex(value: &[u8]) -> bool {
     })
 }
 
+const INPUT_TAGS: &[&[u8]] = &[
+    b"div", b"li", b"ul", b"tr", b"th", b"p", b"table", b"body", b"html", b"title", b"h1", b"h2",
+    b"h3", b"h4", b"h5", b"h6", b"input", b"img", b"head", b"label", b"button", b"br", b"hr", b"a",
+];
+
+/// The most bytes between two tags.
+const TAG_GAP: usize = 400;
+
+/// Two tags with a `>` on their line. The second one starts at most [`TAG_GAP`] bytes after a `>`
+/// of the first one. `is_tag` gets what follows a `<`.
+fn two_tags(value: &[u8], is_tag: impl Fn(&[u8]) -> bool) -> bool {
+    // Both are about the line so far: whether it has a tag, and one that can be the second.
+    let (mut has_tag, mut has_second) = (false, false);
+    // The number of bytes since the last ">" of a tag.
+    let mut gap = None;
+    let mut rest = value;
+    while let [byte, after @ ..] = rest {
+        match byte {
+            b'<' if is_tag(after) => {
+                has_tag = true;
+                has_second |= gap.is_some_and(|gap| gap <= TAG_GAP);
+            }
+            b'>' if has_second => return true,
+            b'\n' => (has_tag, has_second) = (false, false),
+            _ => {}
+        }
+        gap = if *byte == b'>' && has_tag {
+            Some(0)
+        } else {
+            gap.map(|gap: usize| gap.saturating_add(1))
+        };
+        rest = after;
+    }
+    false
+}
+
+/// Whether one of the names is there as a whole word.
+fn starts_with_name(value: &[u8], names: &[&[u8]]) -> bool {
+    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let mut rests = names.iter().filter_map(|name| value.strip_prefix(*name));
+    rests.any(|rest| !rest.first().is_some_and(is_word))
+}
+
 fn is_hex(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
 }
@@ -192,6 +246,11 @@ const PATTERNS: &[(&str, Hand)] = &[
         r"(?P<regex_sqli_15>^\s*(and|\||\&|\|\||\&\&|or|having)(\s*not\s*)?\s*\d+\s*([^\w\s]+|$))",
         Hand::EndOfText,
     ),
+    // headers_re user-agent, via and x-operamini-phone-ua. After the "$" inside only a LF can follow.
+    (
+        r#"^(([\w\/\@\-\,\s\/;\+]|(\.[^\.])|(\.$)|(:[\/\\]{2})|(:[^\/\\]));?|\s|\((\*\s*\d+|[\w@;:~"\{\}#\=\+\s\(\)\/\.\,\-?])+\)|\[[\(\)\w\/;\.,\&\-\.\#\s{=}:]+\])*$"#,
+        Hand::EndInside,
+    ),
     // Two rounds are enough for yes or no.
     (
         r"^(?>.{1,100}?&){2,}",
@@ -222,13 +281,11 @@ const PATTERNS: &[(&str, Hand)] = &[
     ),
     (
         r"(<\/?(?>div|li|ul|tr|th|p|table|body|html|title|h[1-6]|input|img|head|label|button|br|hr|a)\b.*?>(?>.|[\r\n]){0,400}?){2}",
-        Hand::Text(
-            r"(?-u)(?:<\/?(?:div|li|ul|tr|th|p|table|body|html|title|h[1-6]|input|img|head|label|button|br|hr|a)\b[^\n]*?>(?s:.){0,400}?){2}",
-        ),
+        Hand::Function(Function::HtmlInput),
     ),
     (
         r"(<(?>body|head)\b.*>(?>.|[\r\n]){0,400}){2}|<html",
-        Hand::Text(r"(?-u)(?:<(?:body|head)\b[^\n]*>(?s:.){0,400}){2}|<html"),
+        Hand::Function(Function::HtmlRegex),
     ),
     // A confluence macro. "." includes LF.
     (

@@ -42,6 +42,24 @@ fn pattern_error(list: &str, pattern: &str) -> (String, String) {
     }
 }
 
+/// The same for a pattern after the last one of the response words.
+fn appended_error(pattern: &str) -> (String, String) {
+    let list = "resp_body_words_regex_list";
+    let error = error_after(|signatures| {
+        let patterns = signatures[list].as_array_mut().unwrap();
+        patterns.push(json!(pattern));
+    });
+    match error {
+        LoadError::Pattern {
+            list: place,
+            index: 328,
+            name,
+            reason,
+        } if place == list => (name, reason),
+        error => panic!("{error}"),
+    }
+}
+
 #[test]
 fn an_unknown_construct_is_an_error_with_its_name() {
     let (name, reason) = pattern_error("words_regex_list", "(?P<new_one>a(?=b))");
@@ -64,6 +82,88 @@ fn a_pattern_that_matches_nothing_is_an_error() {
         assert_eq!(name, "x");
         assert!(reason.contains("empty"), "{pattern}: {reason}");
     }
+}
+
+#[test]
+fn an_empty_match_inside_of_a_value_is_an_error() {
+    for pattern in [
+        r"(?P<x>\b)",
+        r"(?P<x>\B)",
+        r"(?P<x>\b(?!\w))",
+        r"(?P<x>a|\b)",
+        r"(?P<x>\ba*)",
+        r"(?P<x>\b$)",
+    ] {
+        let (name, reason) = appended_error(pattern);
+        assert_eq!(name, "x");
+        assert!(reason.contains("empty"), "{pattern}: {reason}");
+    }
+}
+
+#[test]
+fn a_text_written_by_hand_is_no_list_pattern_without_a_name() {
+    for pattern in [
+        r"^(?>.{1,100}?&){2,}",
+        r"(<(?>body|head)\b.*>(?>.|[\r\n]){0,400}){2}|<html",
+    ] {
+        let (name, reason) = appended_error(pattern);
+        assert_eq!(name, "");
+        assert!(reason.contains("named group"), "{pattern}: {reason}");
+    }
+}
+
+#[test]
+fn an_empty_list_is_an_error_with_its_name() {
+    for name in [
+        "specific_acuracy_keywords_regex_list",
+        "words_regex_list",
+        "pattern_regex_list",
+        "resp_body_words_regex_list",
+        "resp_body_pattern_regex_list",
+        "precondition_keys",
+    ] {
+        let error = error_after(|signatures| signatures[name] = json!([]));
+        assert!(
+            matches!(&error, LoadError::Json(text) if text.contains(name) && text.contains("empty")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_word_that_nothing_makes_active_is_an_error() {
+    let changes: [fn(&mut Value); 4] = [
+        // Only the empty word stays active.
+        |signatures| signatures["precondition_keys"] = json!([""]),
+        |signatures| {
+            let keys = signatures["precondition_keys"].as_array_mut().unwrap();
+            keys.drain(..100);
+        },
+        // A set of a word that is never active.
+        |signatures| move_first_pattern(signatures, "target", &json!(["set", "target"])),
+        // A group with too few words.
+        |signatures| move_first_pattern(signatures, "2_a", &json!(["and_condition", "2_a"])),
+    ];
+    for (number, change) in changes.into_iter().enumerate() {
+        let error = error_after(change);
+        let LoadError::Precondition { reason, .. } = &error else {
+            panic!("{number}: {error}");
+        };
+        assert!(reason.contains("active"), "{number}: {error}");
+    }
+}
+
+/// Puts the first request pattern under `word`. Only the action of a new word leads there, and
+/// nothing finds that word.
+fn move_first_pattern(signatures: &mut Value, word: &str, action: &Value) {
+    let pattern = signatures["words_regex_list"][0].clone();
+    let words = signatures["preconditions"].as_object_mut().unwrap();
+    for actions in words.values_mut() {
+        let actions = actions.as_array_mut().unwrap();
+        actions.retain(|action| action[1] != pattern);
+    }
+    words.insert(word.to_owned(), json!([["regex", pattern, ""]]));
+    words.insert("no key".to_owned(), json!([action]));
 }
 
 #[test]
