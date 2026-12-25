@@ -5,7 +5,6 @@ use oas_decode::{Budget, ContentType, ContentTypeHeader, Endian, Limits, Stats, 
 
 fuzz_target!(|data: &[u8]| {
     let mut budget = Budget::new(Limits::default());
-    let _ = Stats::of(data);
     let _ = ContentType::detect(data);
     let _ = ContentTypeHeader::parse(data, &mut budget);
 
@@ -27,8 +26,11 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = detect::file_type(data);
     let _ = detect::json_param(data);
-    for start in [detect::prefixed_json, detect::query_offset] {
-        assert!(start(data).is_none_or(|at| at <= data.len()));
+    for start in [
+        detect::prefixed_json(data),
+        detect::query_offset(data, &Stats::of(data)),
+    ] {
+        assert!(start.is_none_or(|at| at <= data.len()));
     }
 
     let mut out = Vec::new();
