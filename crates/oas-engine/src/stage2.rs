@@ -103,10 +103,91 @@ pub struct Standing {
 }
 
 /// The only place with this arithmetic: `evaluate` uses it on a copy, `commit` on the state.
-pub fn step(_view: &mut ReputationView, _event: &StateEvent) -> Standing {
-    // Stub: task 19
-    Standing {
-        relative: 10.0,
-        absolute: 100.0,
+///
+/// `view` is the state after a cleanup that is due. Events that are not about a client change
+/// nothing here.
+pub fn step(view: &mut ReputationView, event: &StateEvent) -> Standing {
+    match event {
+        StateEvent::Clean { .. } => {
+            for entry in entries(view) {
+                entry.legit = entry.legit.saturating_add(1);
+            }
+            update(view)
+        }
+        StateEvent::Attack {
+            strength, punish, ..
+        } => {
+            if *punish {
+                let more = round(*strength, 5) * 8.0;
+                for entry in entries(view) {
+                    entry.missed = entry.missed.saturating_add(1);
+                    entry.attacks += more;
+                }
+            }
+            // Both change the mean, and only the second result counts.
+            update(view);
+            update(view)
+        }
+        StateEvent::Observed { .. } => update(view),
+        StateEvent::Classified { .. } | StateEvent::LearnScore { .. } => {
+            let absolute = absolute(view);
+            standing(view, absolute)
+        }
     }
+}
+
+fn entries(view: &mut ReputationView) -> [&mut Entry; 3] {
+    [&mut view.source, &mut view.user_agent, &mut view.both]
+}
+
+/// Adds the client to the mean and compares it with the others.
+fn update(view: &mut ReputationView) -> Standing {
+    let absolute = absolute(view);
+    if absolute > 1.0 {
+        let count = view.count as f64;
+        let before = view.mean;
+        view.mean = (before * count + absolute) / (count + 1.0);
+        let (distance, moved) = (absolute - before, view.mean - before);
+        view.variance =
+            (view.variance * count + distance * distance) / (count + 1.0) - moved * moved;
+        view.count = view.count.saturating_add(1);
+    }
+    standing(view, absolute)
+}
+
+fn standing(view: &ReputationView, absolute: f64) -> Standing {
+    let middle = (view.mean + 100.0) / 2.0;
+    let width = (libm::sqrt(view.variance) / 0.15 + 5.0) / 2.0;
+    let share = 0.5 + 0.5 * libm::erf((absolute - middle) / width / 2.0);
+    Standing {
+        relative: 10.0 * round(share, 3),
+        absolute,
+    }
+}
+
+/// The mean of the three entries.
+fn absolute(view: &ReputationView) -> f64 {
+    let of = |entry: &Entry| reputation(entry, view.avg_count);
+    (of(&view.source) + of(&view.user_agent) + of(&view.both)) / 3.0
+}
+
+fn reputation(entry: &Entry, avg_count: f64) -> f64 {
+    let missed = 100.0 - share(5.0, f64::from(entry.missed));
+    let missing = (40.0 - avg_count.trunc()).max(1.0);
+    let suspicious = share(f64::from(entry.legit) + missing + 20.0, entry.attacks * 4.0);
+    let legit = (100.0 - suspicious) * 4.0 / 5.0 + 20.0;
+    // 67 stands for a part of the C++ agent that always has this value.
+    let constant = ((67.0 + missed) / 2.0).trunc();
+    constant * legit * missed / 100.0 / 100.0
+}
+
+/// How much of both is `positive`, in whole percent. It is `cd` in `verdict.md`.
+fn share(count: f64, positive: f64) -> f64 {
+    ((positive + 1.0) * 100.0 / (positive + count + 1.0)).trunc()
+}
+
+/// Half away from zero.
+fn round(value: f64, digits: i32) -> f64 {
+    let factor = 10_f64.powi(digits);
+    (value * factor).round() / factor
 }

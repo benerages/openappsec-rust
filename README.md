@@ -101,7 +101,7 @@ The files in [docs/differences](docs/differences/README.md) list the differences
 
 `request_oracle`, a tool in the agent's repository, writes what the C++ code finds in whole requests. [request.md](docs/behaviour/request.md) describes both files and what must be equal.
 
-**The engine cannot load the model yet.** Until it can, `compare-requests` and `judge` check their input and end with exit code 1.
+**The engine loads the model, but it does not examine requests yet.** It reports for every request that a limit was hit. So `compare-requests` counts all requests as over a limit, and the numbers of `judge` say nothing about detection.
 
 ```sh
 oas-eval request-cases --held-out held-out.jsonl cases.jsonl requests.jsonl
@@ -142,7 +142,7 @@ The targets of the decoders cut an input into pieces and check that nothing cras
 cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
 ```
 
-`cargo +nightly fuzz list` names all targets; those for the engine do nothing until the engine can load the model. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
+`cargo +nightly fuzz list` names all targets; those for the engine load the model, but `scan` and `inspect` find nothing until the engine examines requests. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
 
 ## Measure the decoders
 
