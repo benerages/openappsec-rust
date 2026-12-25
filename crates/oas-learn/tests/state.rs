@@ -66,6 +66,7 @@ fn judge(state: &AssetState, request: &Request) -> (Verdict, Effects) {
         uri: &request.uri,
         best: request.best.as_ref(),
         complete: true,
+        any_score: false,
     };
     let rules = Rules {
         enabled: true,

@@ -6,10 +6,11 @@
 use std::collections::BTreeSet;
 
 use crate::compare::Allowed;
-use crate::compare_requests::RequestDifference;
+use crate::compare_requests::{RequestDifference, Setup};
 
 pub(crate) mod clean_headers;
 pub(crate) mod deep;
+mod examine;
 pub(crate) mod request;
 pub(crate) mod score;
 pub(crate) mod signatures;
@@ -34,8 +35,7 @@ pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
 pub(crate) fn explain(
     difference: &RequestDifference<'_>,
     allowed: &Allowed,
+    setup: &Setup<'_>,
 ) -> BTreeSet<&'static str> {
-    let mut ids = deep::explain(difference, allowed);
-    ids.extend(request::explain(difference, allowed));
-    ids
+    request::explain(difference, allowed, setup)
 }

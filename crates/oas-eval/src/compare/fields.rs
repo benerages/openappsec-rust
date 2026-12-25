@@ -94,8 +94,7 @@ fn find_json(input: &[u8]) -> Found {
 }
 
 /// Adds the fields up to the first byte that does not fit. `None` if there is such a byte, if
-/// something is missing at the end, if there is more than one value, or if a string has a control
-/// character in it.
+/// something is missing at the end, or if a string has a control character in it.
 fn json(mut rest: &[u8], fields: &mut Vec<Field>) -> Option<()> {
     // The open arrays and objects, an object with the last name in it.
     let mut levels = Vec::<Option<Vec<u8>>>::new();
@@ -129,32 +128,29 @@ fn json(mut rest: &[u8], fields: &mut Vec<Field>) -> Option<()> {
                 }
                 _ => return None,
             },
-            (Next::Value | Next::ValueOrEnd | Next::After, _) => {
-                is_valid &= next != Next::After;
-                match token {
-                    b"{" => {
-                        levels.push(Some(Vec::new()));
-                        Next::NameOrEnd
-                    }
-                    b"[" => {
-                        levels.push(None);
-                        Next::ValueOrEnd
-                    }
-                    _ => {
-                        let value = if token.starts_with(b"\"") {
-                            json::text(json::string_text(token)?)?
-                        } else {
-                            let (value, after) = json_word(from_token)?;
-                            rest = after;
-                            value.to_vec()
-                        };
-                        let names = levels.iter().flatten().filter(|name| !name.is_empty());
-                        let names: Vec<_> = names.map(Vec::as_slice).collect();
-                        fields.push((names.join(&b'.'), value));
-                        Next::After
-                    }
+            (Next::Value | Next::ValueOrEnd | Next::After, _) => match token {
+                b"{" => {
+                    levels.push(Some(Vec::new()));
+                    Next::NameOrEnd
                 }
-            }
+                b"[" => {
+                    levels.push(None);
+                    Next::ValueOrEnd
+                }
+                _ => {
+                    let value = if token.starts_with(b"\"") {
+                        json::text(json::string_text(token)?)?
+                    } else {
+                        let (value, after) = json_word(from_token)?;
+                        rest = after;
+                        value.to_vec()
+                    };
+                    let names = levels.iter().flatten().filter(|name| !name.is_empty());
+                    let names: Vec<_> = names.map(Vec::as_slice).collect();
+                    fields.push((names.join(&b'.'), value));
+                    Next::After
+                }
+            },
             _ => return None,
         };
     }
@@ -223,7 +219,8 @@ mod tests {
             ),
             (r#"{"":{"":1,"a":{"":2}}}"#, &[("", "1"), ("a", "2")], true),
             (r#"[1,/*2*/"/*3*/" //4"#, &[("", "1"), ("", "/*3*/")], false),
-            (r#"{"a":1} {"b":2}"#, &[("a", "1"), ("b", "2")], false),
+            (r#"{"a":1} {"b":2}"#, &[("a", "1"), ("b", "2")], true),
+            (r#"{"a":1} {"b":2"#, &[("a", "1"), ("b", "2")], false),
             ("[true,x,1]", &[("", "true")], false),
             ("[1,2", &[("", "1"), ("", "2")], false),
             ("[1,2.", &[("", "1")], false),

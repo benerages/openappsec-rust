@@ -11,13 +11,16 @@ use base64::engine::general_purpose::STANDARD;
 use common::{oas_eval, scratch};
 use oas_decode::LimitKind;
 use oas_decode::{Location, Window};
-use oas_engine::{Cause, FieldScore, Finding, Findings, ScanOf, Standing, Threat, Verdict};
+use oas_engine::{
+    Cause, FieldScore, Finding, Findings, RequestHead, ScanOf, Standing, Threat, Verdict,
+};
 use oas_eval::compare_requests::{
     Explain, Level, Numbers, PerConfidence, Recorded, RecordedScan, RecordedValue, Replayed,
     RequestDifference, RequestResult, Summary, apply_user_limits, compare_all, compare_recorded,
     compare_replayed, has_doubtful_parts, has_joined_parts, open_consents, verdicts,
 };
 use oas_eval::oracle::{OracleRequest, Verdicts};
+use oas_eval::policy::TestPolicy;
 use oas_eval::requests::RequestCase;
 use serde_json::{Value, json};
 
@@ -791,7 +794,7 @@ fn doubtful_joins_are_counted_with_the_first_ids() {
     summary.add(9, "a", &explained(&["x"]), &PASS, None, &BTreeSet::new());
     summary.add_doubtful_parts(9);
     assert_eq!((summary.equal, summary.equal_but_doubtful), (0, 1));
-    assert_eq!((summary.doubtful_parts, summary.exit_code()), (2, 0));
+    assert_eq!((summary.doubtful_parts, summary.exit_code()), (2, 5));
     let text = summary.to_string();
     assert!(text.contains("equal: 0\n"), "{text}");
     assert!(text.contains("equal but for doubtful joins: 1\n"), "{text}");
@@ -986,7 +989,12 @@ fn the_exit_code_names_what_is_worst() {
     let limit = RequestResult::OverALimit(LimitKind::Work);
     summary.add(2, "a", &limit, &PASS, None, &open);
     summary.add(3, "a", &explained(&["other"]), &PASS, None, &open);
-    assert_eq!(summary.exit_code(), 0);
+    // Everything was compared but 1 and 2.
+    assert_eq!(summary.exit_code(), 5);
+    let text = summary.to_string();
+    let expected = "not compared: 2 (over a limit 1, near a threshold 1, \
+                    equal but for doubtful joins 0)\n";
+    assert!(text.contains(expected), "{text}");
     summary.add(4, "a", &explained(&["listed", "other"]), &PASS, None, &open);
     assert_eq!((summary.consent_open, summary.explained["other"]), (1, 2));
     assert_eq!(summary.exit_code(), 4);
@@ -995,6 +1003,74 @@ fn the_exit_code_names_what_is_worst() {
     assert!(summary.to_string().contains("id 5: Best at 1"), "{summary}");
     summary.stopped = Some("a reason".to_owned());
     assert_eq!(summary.exit_code(), 2);
+}
+
+#[test]
+fn a_request_exception_can_name_a_parameter_of_the_body() {
+    let head = RequestHead {
+        method: b"POST",
+        uri: b"/a?q=1",
+        headers: &[],
+    };
+    for action in ["reject", "accept"] {
+        let condition = |key: &str, value: &str| json!({"type": "condition", "op": "equals", "key": key, "value": [value]});
+        let policy = json!({"exceptions": [{
+            "match": {"type": "operator", "op": "and",
+                "items": [condition("paramName", "token"), condition("paramValue", "a b")]},
+            "behavior": {"id": "one", "key": "action", "value": action},
+        }]});
+        let policy = TestPolicy::from_json(policy.to_string().as_bytes()).unwrap();
+        let policy = policy.for_case(&request_case());
+        let matches = |body: &[(&str, &str)]| {
+            let body = body
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into()));
+            let found = policy.with_body(&head, &body.collect::<Vec<_>>());
+            assert_eq!(found.accept || found.reject, !found.ids.is_empty());
+            assert!(!found.ids.contains("one") || found.accept == (action == "accept"));
+            !found.ids.is_empty()
+        };
+        // The body is not known after the headers.
+        assert!(policy.for_request(&head).ids.is_empty());
+        assert!(!matches(&[]));
+        assert!(matches(&[("b", "1"), ("token", "a b")]));
+        assert!(matches(&[("token", "a%20b")]));
+        // Both have to be of the same parameter.
+        assert!(!matches(&[("b", "a b"), ("token", "1")]));
+    }
+}
+
+#[test]
+fn a_run_without_a_compared_request_is_incomplete() {
+    let not_compared = [
+        RequestResult::NearThreshold,
+        RequestResult::OverALimit(LimitKind::Work),
+        RequestResult::DoubtfulParts,
+    ];
+    for result in &not_compared {
+        let mut summary = Summary::default();
+        for _ in 0..3 {
+            add(&mut summary, "a", result, PASS, PASS);
+        }
+        assert_eq!(summary.exit_code(), 2, "{result:?}");
+        assert!(summary.to_string().contains("The run is incomplete."));
+        assert!(summary.to_string().contains("not compared: 3 ("));
+        // One request is enough.
+        for (compared, code) in [
+            (RequestResult::Equal, 5),
+            (explained(&["x"]), 5),
+            (differs(Level::Best, 0), 3),
+        ] {
+            let mut summary = summary.clone();
+            add(&mut summary, "a", &compared, PASS, PASS);
+            assert_eq!(summary.exit_code(), code, "{result:?} {compared:?}");
+        }
+    }
+    let mut summary = Summary::default();
+    add(&mut summary, "a", &RequestResult::Equal, PASS, PASS);
+    assert_eq!(summary.exit_code(), 0);
+    assert!(summary.to_string().contains("not compared: 0 ("));
+    assert_eq!(Summary::default().exit_code(), 2);
 }
 
 #[test]

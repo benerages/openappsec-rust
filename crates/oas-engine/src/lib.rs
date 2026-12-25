@@ -36,6 +36,7 @@ pub use types::{
     Engine, FieldExceptions, FieldRule, Finding, Gap, NoExceptions, Reason, Report, RequestHead,
     ScanEvent,
 };
+pub use uri::uri_parts;
 pub use verdict::{
     Cause, Confidence, Effects, Evidence, Phase, RequestExceptions, Rules, Threat, Verdict,
     WhenIncomplete, evaluate,

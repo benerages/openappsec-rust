@@ -14,8 +14,7 @@ use crate::{Budget, Decoder, LimitKind, Outcome, Sink, ValueKind};
 ///   bytes are passed on, also control characters and invalid UTF-8. The input counts as malformed
 ///   from the first control character on.
 /// - Comments (`/* */` and `//` up to the end of the line) are skipped like whitespace.
-/// - If more values follow the first one they are reported too, but the input counts as malformed
-///   from the second value on.
+/// - The input can have several values, for example one on each line. All of them are reported.
 /// - Input of one byte is always malformed.
 ///
 /// Nothing is decoded after the first byte that does not fit. After a limit was hit, `finish`
@@ -33,8 +32,6 @@ pub struct Json {
     open: Vec<u8>,
     /// Number of input bytes before the ones that are decoded next.
     offset: u64,
-    /// Where a further value starts after the first one.
-    second_value: Option<u64>,
     /// The first control character in a string.
     control_byte: Option<u64>,
     /// Where decoding stopped at a byte that does not fit.
@@ -148,7 +145,6 @@ impl Json {
             token: Token::None,
             open: Vec::new(),
             offset: 0,
-            second_value: None,
             control_byte: None,
             malformed: None,
             hit: None,
@@ -156,7 +152,7 @@ impl Json {
     }
 
     /// Whether a byte in the input so far does not fit, also if decoding went on after it. Input
-    /// that only stops early and further values are no error here.
+    /// that only stops early is no error here.
     pub fn is_malformed(&self) -> bool {
         self.malformed.or(self.control_byte).is_some()
     }
@@ -269,16 +265,12 @@ impl Json {
             (Expect::FirstKey, b'}') | (Expect::FirstItem, b']') => self.close(budget),
             (Expect::Colon, b':') => self.expect = Expect::Value,
             (Expect::Value | Expect::FirstItem, _) => return self.value(data, budget),
+            (Expect::Next, _) if self.levels.is_empty() => return self.value(data, budget),
             (Expect::Next, _) => match (self.levels.last().map(|l| l.container), byte) {
                 (Some(Container::Object), b',') => self.expect = Expect::Key,
                 (Some(Container::Array), b',') => self.expect = Expect::Value,
                 (Some(Container::Object), b'}') | (Some(Container::Array), b']') => {
                     self.close(budget);
-                }
-                (None, _) => {
-                    let rest = self.value(data, budget)?;
-                    self.second_value.get_or_insert(self.offset);
-                    return Ok(rest);
                 }
                 _ => return Err(Stop::Malformed(data)),
             },
@@ -588,7 +580,7 @@ impl Decoder for Json {
             && matches!(self.token, Token::None | Token::LineComment);
         let end = (!ended || self.offset == 1).then_some(self.offset);
         let stop = self.malformed.or(end);
-        let first = [self.second_value, self.control_byte, stop];
+        let first = [self.control_byte, stop];
         match first.into_iter().flatten().min() {
             Some(offset) => Outcome::Malformed { offset },
             None => Outcome::Complete,

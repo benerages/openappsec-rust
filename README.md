@@ -93,15 +93,15 @@ The first line is a case. The second one is the answer, with path and value of e
 oas-eval decoder-cases --limit 100000 sqli.jsonl cases.jsonl
 ```
 
-It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; repeated inputs are left out. `--limit N` ends after N inputs.
+It takes the query strings, form bodies and JSON bodies. A body counts as JSON because of its content type, or because it starts with `{` or `[`. Every input is there once as a whole and once in three pieces; empty and repeated inputs are left out. `--limit N` ends after N inputs.
 
-The files in [docs/differences](docs/differences/README.md) list the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. If the only thing left is that somebody has to agree to a listed difference, the exit code is 4. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`; [testdata](testdata/README.md) says how they and the answers are made. The whole requests in the files `request*` come from [tools/golden/requests.py](tools/golden/requests.py), which also describes how to get the answers.
+The files in [docs/differences](docs/differences/README.md) list the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. If the only thing left is that somebody has to agree to a listed difference, the exit code is 4. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`; [testdata](testdata/README.md) says how they and the answers are made. The whole requests in the files `request*` come from [tools/golden/requests.py](tools/golden/requests.py) and [tools/golden/pieces.py](tools/golden/pieces.py). The first one also describes how to get the answers.
 
 ## Compare whole requests
 
 `request_oracle`, a tool in the agent's repository, writes what the C++ code finds in whole requests. [request.md](docs/behaviour/request.md) describes both files and what must be equal.
 
-**The engine loads the model, but it does not examine requests yet.** It reports for every request that a limit was hit. So `compare-requests` counts all requests as over a limit, and the numbers of `judge` say nothing about detection.
+The engine examines the URI, the headers and the body of a request. The tests compare it with the C++ agent for 6,692 requests in `crates/oas-eval/tests/golden`: 6,392 are equal, 272 differ only as [docs/differences](docs/differences/README.md) lists it, and 28 cannot be compared to the end.
 
 ```sh
 oas-eval request-cases --held-out held-out.jsonl cases.jsonl requests.jsonl
@@ -120,7 +120,17 @@ oas-eval compare-requests --oracle answers.jsonl --cases requests.jsonl --allow 
 | `--stage values`, `scans`, `scores`, `stage2` or `all` | compares up to this level. The default is `all` |
 | `--replay scans` or `scores` | gives the inputs that C++ recorded to this step alone |
 
-The exit codes are those of `compare`. A run in which more than 1 in 10,000 requests has no usable answer is incomplete. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are counted on their own. They are not equal, and they do not change the exit code.
+A run in which more than 1 in 10,000 requests has no usable answer is incomplete, and so is one that has compared no request at all. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are not equal. The line `not compared` has their number.
+
+The first exit code that fits counts:
+
+| Code | Meaning |
+|---|---|
+| 2 | the run is incomplete |
+| 3 | there is a difference that is not listed |
+| 4 | somebody has to agree to a listed difference |
+| 5 | the run is complete, but some requests were not compared |
+| 0 | all requests were compared, and every difference is listed |
 
 C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one. A join is doubtful if the value needs fewer records: one for each 65,536 bytes that have begun. Then the last record can also be a value that Rust did not report. `with doubtful joins` counts these requests, whatever their result is, and names the first 20 ids. If nothing else differs, they are under `equal but for doubtful joins` and not under `equal`.
 
@@ -142,7 +152,7 @@ The targets of the decoders cut an input into pieces and check that nothing cras
 cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
 ```
 
-`cargo +nightly fuzz list` names all targets; those for the engine load the model, but `scan` and `inspect` find nothing until the engine examines requests. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
+`cargo +nightly fuzz list` names all targets; those for the engine load the model. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
 
 ## Measure the decoders
 

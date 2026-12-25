@@ -397,25 +397,46 @@ impl TestPolicy {
     /// Names of parameters are those in the query of the URI and in the cookies. Those in the body
     /// are not known here.
     pub fn for_request(&self, head: &RequestHead<'_>) -> RequestExceptions {
+        self.with_body(head, &[])
+    }
+
+    /// Like [`TestPolicy::for_request`], after the body was examined. `body` has the names and
+    /// values of its fields.
+    pub fn with_body(
+        &self,
+        head: &RequestHead<'_>,
+        body: &[(Vec<u8>, Vec<u8>)],
+    ) -> RequestExceptions {
         let facts = self.facts(head);
-        let parameters = names_in_head(head);
+        let mut parameters: Vec<_> = names_in_head(head).into_iter().map(of_name).collect();
+        let body: Vec<_> = body
+            .iter()
+            .map(|(name, value)| {
+                let key = self.key(Location::Body, name);
+                (name, key, plain(value))
+            })
+            .collect();
+        parameters.extend(body.iter().map(|(name, key, value)| {
+            let mut names = vec![&***name];
+            names.extend(key.as_deref().and_then(name_in_key));
+            Facts {
+                names,
+                value: Some(value),
+                location: Some(Location::Body),
+                ..Facts::default()
+            }
+        }));
         let mut found = RequestExceptions::default();
         for exception in self.exceptions.iter() {
             if exception.action == Action::Ignore {
                 continue;
             }
             let condition = exception.condition.for_request(&facts, head.headers);
-            let matches = |names: &[&[u8]]| {
-                condition.matches(&Facts {
-                    names: names.to_vec(),
-                    ..Facts::default()
-                })
-            };
-            let uses_names = condition.uses(&[Key::ParamName]);
+            let uses_names = condition.uses(&[Key::ParamName, Key::ParamValue, Key::ParamLocation]);
             let is_match = if uses_names && !parameters.is_empty() {
-                parameters.iter().any(|name| matches(&[name]))
+                parameters.iter().any(|facts| condition.matches(facts))
             } else {
-                matches(&[])
+                condition.matches(&Facts::default())
             };
             match exception.action {
                 Action::Ignore => continue,
@@ -441,6 +462,11 @@ impl TestPolicy {
         }
     }
 
+    fn key(&self, location: Location, name: &[u8]) -> Option<Vec<u8>> {
+        let request = self.request.as_deref();
+        request.map(|request| request.keys.of(location, name))
+    }
+
     /// The exceptions that can ignore something in this field, with what is left of their
     /// conditions for a word.
     fn for_field<'a>(
@@ -449,8 +475,7 @@ impl TestPolicy {
         name: &'a [u8],
         value: &'a [u8],
     ) -> impl Iterator<Item = (&'a Exception, Condition)> {
-        let request = self.request.as_deref();
-        let key = request.map(|request| request.keys.of(location, name));
+        let key = self.key(location, name);
         self.ignoring.iter().map(move |exception| {
             let mut names = vec![name];
             names.extend(key.as_deref().and_then(name_in_key));
@@ -468,14 +493,8 @@ impl TestPolicy {
 
 impl FieldExceptions for TestPolicy {
     fn skips(&self, location: Location, name: &[u8], value: &[u8]) -> bool {
-        let (mut unescaped, mut rest) = (Vec::new(), Vec::new());
-        let mut budget = Budget::new(Limits::default());
-        // After a limit, the value counts as it is.
-        let value = match unescape(value, &mut unescaped, &mut rest, &mut budget) {
-            Ok(()) => &unescaped,
-            Err(_) => value,
-        };
-        let mut exceptions = self.for_field(location, name, value);
+        let value = plain(value);
+        let mut exceptions = self.for_field(location, name, &value);
         exceptions.any(|(exception, condition)| {
             !exception.is_for_indicators && condition.matches(&Facts::default())
         })
@@ -524,6 +543,24 @@ impl Keys {
 
     pub(crate) fn of(&self, location: Location, name: &[u8]) -> Vec<u8> {
         filter_key(location, name, &self.uri, &self.referer)
+    }
+}
+
+/// The value without its escapes. After a limit, it counts as it is.
+fn plain(value: &[u8]) -> Vec<u8> {
+    let (mut unescaped, mut rest) = (Vec::new(), Vec::new());
+    let mut budget = Budget::new(Limits::default());
+    match unescape(value, &mut unescaped, &mut rest, &mut budget) {
+        Ok(()) => unescaped,
+        Err(_) => value.to_vec(),
+    }
+}
+
+/// A parameter of the head, of which only the name is known.
+fn of_name(name: &[u8]) -> Facts<'_> {
+    Facts {
+        names: vec![name],
+        ..Facts::default()
     }
 }
 

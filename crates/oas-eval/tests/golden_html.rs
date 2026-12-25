@@ -10,10 +10,11 @@ fn the_inputs_have_only_listed_differences() {
     assert!(result.inputs >= 2000, "{result}");
     assert_eq!(
         (result.inputs, result.equal, result.over_a_limit),
-        (4102, 2816, 0),
+        (4102, 2750, 0),
         "{result}"
     );
     assert_eq!(result.consent_open, 0, "{result}");
-    let explained = BTreeMap::from([("html-structure", 1286)]);
+    // For 66 of them the fields are equal, and only the decoder reports an error.
+    let explained = BTreeMap::from([("html-structure", 1352)]);
     assert_eq!(result.explained, explained, "{result}");
 }

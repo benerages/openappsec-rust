@@ -11,9 +11,10 @@ fn gzip_has_only_listed_differences() {
     // The two over a limit are 100,000 times `a`, once in pieces. Their ratio is above 32.
     assert_eq!(
         (result.inputs, result.equal, result.over_a_limit),
-        (4094, 2978, 2),
+        (4094, 2410, 2),
         "{result}"
     );
-    let explained = BTreeMap::from([("gzip-damaged", 872), ("gzip-members", 242)]);
+    // For 568 of `gzip-members` the fields are equal, and only the decoder reports an error.
+    let explained = BTreeMap::from([("gzip-damaged", 872), ("gzip-members", 810)]);
     assert_eq!(result.explained, explained, "{result}");
 }

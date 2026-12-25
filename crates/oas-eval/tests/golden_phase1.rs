@@ -10,11 +10,12 @@ fn the_inputs_of_phase_1_have_only_listed_differences() {
     // 156 of them have more than 40 levels.
     assert_eq!(
         (result.inputs, result.equal, result.over_a_limit),
-        (3691, 3225, 156),
+        (3691, 3213, 156),
         "{result}"
     );
     let explained = BTreeMap::from([
         ("json-control-byte", 44),
+        ("json-cut-end", 12),
         ("json-one-byte", 2),
         ("json-surrogate", 92),
         ("url-cut-escape", 40),

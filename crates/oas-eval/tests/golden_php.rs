@@ -16,9 +16,10 @@ fn serialised_php_has_only_listed_differences() {
             result.over_a_limit,
             result.unexplained
         ),
-        (4065, 3901, 0, 0),
+        (4065, 3810, 0, 0),
         "{result}"
     );
-    let explained = BTreeMap::from([("php-class", 10), ("php-count", 22), ("php-top-level", 132)]);
+    // For 91 of them the fields are equal, and only the decoder reports an error.
+    let explained = BTreeMap::from([("php-class", 18), ("php-count", 68), ("php-top-level", 169)]);
     assert_eq!(result.explained, explained, "{result}");
 }

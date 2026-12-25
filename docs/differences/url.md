@@ -6,6 +6,8 @@ Reason: Control characters and bytes above `~` are decoded like any other byte. 
 
 Example: `a=1&b=ü&c=3`, sent without escapes, gives `a` = `1`, `b` = `ü` and `c` = `3`.
 
+Every field is reported, also the one with this byte and also in a body of any length. C++ leaves this field out if the byte is not in the last piece of the body, or if the last piece has 16,384 bytes or more.
+
 ## url-cut-escape
 
 Reason: An escape that is cut off by the end of the input stays as it is.

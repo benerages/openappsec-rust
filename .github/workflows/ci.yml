@@ -35,6 +35,11 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustup target add "$TARGET"
+      - name: No stub is left
+        run: |
+          if grep -rn 'Stub: task' crates; then
+            exit 1
+          fi
       - run: cargo fmt --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --locked --all-targets -- -D warnings

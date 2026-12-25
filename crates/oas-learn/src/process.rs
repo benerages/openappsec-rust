@@ -32,6 +32,10 @@ pub struct Processed {
 
 /// Examines the head, judges, examines the body and judges again. A block after the head ends the
 /// request.
+///
+/// `exceptions` is called once before each of the two judgements. An exception can name a parameter
+/// of the body, and these are only known the second time. If one accepts the request because of its
+/// head, it also counts at the end.
 #[allow(clippy::too_many_arguments)] // Each has another owner and another life.
 pub fn process<T: Trace>(
     state: &mut AssetState,
@@ -40,7 +44,7 @@ pub fn process<T: Trace>(
     head: &RequestHead<'_>,
     body: &[u8],
     rules: &Rules,
-    exceptions: &RequestExceptions,
+    exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
     commit: CommitMode,
     trace: &mut T,
 ) -> Processed {
@@ -48,10 +52,11 @@ pub fn process<T: Trace>(
         client,
         uri: &normalise_uri(head.uri),
         rules,
-        exceptions,
         commit,
+        any_score: engine.any_score,
     };
-    in_order(state, &judge, Inspection::head(engine, head, trace), body)
+    let examined = Inspection::head(engine, head, trace);
+    in_order(state, &judge, examined, body, exceptions)
 }
 
 /// What gives the findings: an inspection whose head was examined.
@@ -85,10 +90,13 @@ fn in_order(
     judge: &Judge<'_>,
     mut examined: impl Examined,
     body: &[u8],
+    exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
 ) -> Processed {
     let is_limit = |gap: &Gap| matches!(gap.reason, Reason::Limit(_));
     let complete = !examined.gaps().iter().any(is_limit);
-    let after_head = judge.verdict(state, examined.best(), complete, Phase::AfterHeaders);
+    let phase = Phase::AfterHeaders;
+    let of_head = exceptions(phase);
+    let after_head = judge.verdict(state, examined.best(), complete, &of_head, phase);
     if after_head.block {
         return Processed {
             report: examined.finish(),
@@ -99,7 +107,13 @@ fn in_order(
     examined.body(body);
     let report = examined.finish();
     let best = report.best.as_ref();
-    let last = judge.verdict(state, best, report.is_complete(), Phase::Final);
+    let mut of_all = exceptions(Phase::Final);
+    if of_head.accept {
+        of_all.accept = true;
+        of_all.ids.extend(of_head.ids);
+    }
+    let complete = report.is_complete();
+    let last = judge.verdict(state, best, complete, &of_all, Phase::Final);
     Processed {
         report,
         after_head,
@@ -112,8 +126,8 @@ struct Judge<'a> {
     client: &'a Client<'a>,
     uri: &'a [u8],
     rules: &'a Rules,
-    exceptions: &'a RequestExceptions,
     commit: CommitMode,
+    any_score: bool,
 }
 
 impl Judge<'_> {
@@ -123,6 +137,7 @@ impl Judge<'_> {
         state: &mut AssetState,
         best: Option<&Finding>,
         complete: bool,
+        exceptions: &RequestExceptions,
         phase: Phase,
     ) -> Verdict {
         let evidence = Evidence {
@@ -131,8 +146,9 @@ impl Judge<'_> {
             uri: self.uri,
             best,
             complete,
+            any_score: self.any_score,
         };
-        let (verdict, effects) = evaluate(state, &evidence, self.rules, self.exceptions, phase);
+        let (verdict, effects) = evaluate(state, &evidence, self.rules, exceptions, phase);
         match self.commit {
             // Switch: task 32. `CommitMode::Once` acts like `Twice`.
             CommitMode::Twice | CommitMode::Once => commit(state, &effects),
@@ -146,7 +162,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use oas_decode::{FileType, LimitKind, Location, Skipped};
-    use oas_engine::{Confidence, FieldScore, Reputation, WhenIncomplete};
+    use oas_engine::{Cause, Confidence, FieldScore, Reputation, WhenIncomplete};
 
     use super::*;
 
@@ -215,6 +231,17 @@ mod tests {
     }
 
     fn run(state: &mut AssetState, commit: CommitMode, examined: ByHand<'_>) -> Processed {
+        run_with(state, commit, examined, &mut |_| {
+            RequestExceptions::default()
+        })
+    }
+
+    fn run_with(
+        state: &mut AssetState,
+        commit: CommitMode,
+        examined: ByHand<'_>,
+        exceptions: &mut dyn FnMut(Phase) -> RequestExceptions,
+    ) -> Processed {
         let judge = Judge {
             client: &Client {
                 source: b"1",
@@ -227,10 +254,10 @@ mod tests {
                 log_all: false,
                 incomplete: WhenIncomplete::Report,
             },
-            exceptions: &RequestExceptions::default(),
             commit,
+            any_score: false,
         };
-        in_order(state, &judge, examined, b"body")
+        in_order(state, &judge, examined, b"body", exceptions)
     }
 
     #[test]
@@ -281,6 +308,96 @@ mod tests {
         assert!(processed.last.is_some_and(|last| last.block));
         let both = state.view(b"1", b"a").both;
         assert_eq!((both.legit, both.missed), (1, 1));
+    }
+
+    /// Exceptions with this id.
+    fn exceptions(accept: bool, reject: bool, id: &str) -> RequestExceptions {
+        RequestExceptions {
+            accept,
+            reject,
+            no_log: false,
+            ids: BTreeSet::from([id.to_owned()]),
+        }
+    }
+
+    #[test]
+    fn a_request_exception_can_name_a_parameter_of_the_body() {
+        for (accept, score) in [(false, None), (true, Some(10.0))] {
+            // Without the exception the verdict is the other one.
+            let examined = |bodies| ByHand {
+                at_end: score.map(finding),
+                bodies,
+                ..ByHand::default()
+            };
+            let mut state = AssetState::new();
+            let without = run(&mut state, CommitMode::Twice, examined(None));
+            assert_eq!(without.last.map(|last| last.block), Some(accept));
+
+            let mut state = AssetState::new();
+            let mut phases = Vec::new();
+            let mut of_phase = |phase| {
+                phases.push(phase);
+                // The parameter is known only after the body was examined.
+                match phase {
+                    Phase::AfterHeaders => RequestExceptions::default(),
+                    Phase::Final => exceptions(accept, !accept, "body"),
+                }
+            };
+            let mut bodies = Vec::new();
+            let examined = examined(Some(&mut bodies));
+            let processed = run_with(&mut state, CommitMode::Twice, examined, &mut of_phase);
+            assert_eq!(phases, [Phase::AfterHeaders, Phase::Final]);
+            assert_eq!(bodies, [b"body"]);
+            assert_eq!(processed.after_head.cause, Cause::Score);
+            let last = processed.last.map(|last| (last.block, last.cause));
+            let cause = if accept {
+                Cause::Accepted
+            } else {
+                Cause::Rejected
+            };
+            assert_eq!(last, Some((!accept, cause)));
+        }
+    }
+
+    #[test]
+    fn an_exception_that_accepts_the_head_counts_at_the_end_too() {
+        let examined = || ByHand {
+            at_end: Some(finding(10.0)),
+            ..ByHand::default()
+        };
+        let mut state = AssetState::new();
+        let mut of_phase = |phase| match phase {
+            Phase::AfterHeaders => exceptions(true, false, "head"),
+            Phase::Final => RequestExceptions::default(),
+        };
+        let processed = run_with(&mut state, CommitMode::Twice, examined(), &mut of_phase);
+        assert_eq!(processed.after_head.cause, Cause::Accepted);
+        let last = processed.last.map(|last| (last.block, last.cause));
+        assert_eq!(last, Some((false, Cause::Accepted)));
+        // One that rejects at the end is stronger.
+        let mut of_phase = |phase| match phase {
+            Phase::AfterHeaders => exceptions(true, false, "head"),
+            Phase::Final => exceptions(false, true, "body"),
+        };
+        let processed = run_with(&mut state, CommitMode::Twice, examined(), &mut of_phase);
+        let last = processed.last.map(|last| (last.block, last.cause));
+        assert_eq!(last, Some((true, Cause::Rejected)));
+    }
+
+    #[test]
+    fn the_exceptions_are_asked_once_if_the_head_is_blocked() {
+        let mut state = AssetState::new();
+        let examined = ByHand {
+            after_head: Some(finding(10.0)),
+            ..ByHand::default()
+        };
+        let mut calls = 0;
+        let mut of_phase = |_| {
+            calls += 1;
+            RequestExceptions::default()
+        };
+        let processed = run_with(&mut state, CommitMode::Twice, examined, &mut of_phase);
+        assert_eq!((processed.last, calls), (None, 1));
     }
 
     #[test]

@@ -45,7 +45,9 @@ usage:
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed,
-            4 a listed difference waits for a consent
+            4 a listed difference waits for a consent,
+            5 complete, but compare-requests has not compared some requests: they are over a
+              limit, near a threshold or equal but for doubtful joins
 ";
 
 /// An empty input can be right, but is often the wrong file.

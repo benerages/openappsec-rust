@@ -110,3 +110,4 @@ Bytes are in Base64, except the words in `active` of `gate`, which are plain tex
 | `request_policy` | exceptions | `policy` |
 | `request_learned` | types and keywords that were learned for some fields | `learned` |
 | `policy`, `learned` | the exceptions and the learned data of the two sets above | |
+| `request_pieces` | made by `tools/golden/pieces.py`: long values, and errors that only Rust reports. Nothing else is different from `request` | |

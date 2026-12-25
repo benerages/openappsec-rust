@@ -118,6 +118,8 @@ Without keywords it is 0.
 6. `force_log` is set in 4 and 5 and if any exception matched, unless the exceptions suppress the log.
 7. `log` is set if the threat is above `Info`, or if all requests are logged.
 
+The exceptions for the whole request are asked twice: before the verdict after the headers and before the one at the end. An exception can name a parameter of the body, which is known only after the body was examined. So the first time only the URI and the headers count, and the second time the names and values of the body count too. An exception that accepts because of the head counts at the end as well.
+
 If one exception rejects and another accepts, step 2 is left out and the request is blocked. If step 2 is left out, all numbers of the verdict are 0.
 
 | Field | Rule |
@@ -136,7 +138,7 @@ The verdict is reached after the headers and again at the end, with the best fin
 
 This is the same for API and application configurations.
 
-`LearnScore` carries the class, the pool of the finding's location (`base_scores` without a finding), the keywords, the pairs, whether the text is HTML, and the relative reputation, or 10 with `any_score`. `evaluate` does not know this option and always gives the relative reputation, so the one who uses the event has to put in the 10. The text is HTML if it has more than 3 `</`, or if it is longer than 30 bytes and has more than 5 matches of `<html|<p|<div|<img|<ul|<li|<body|<a`. In C++ this event can change the scores of the model after 5000 learned keywords. Here it is only returned; `commit` does not apply it.
+`LearnScore` carries the class, the pool of the finding's location (`base_scores` without a finding), the keywords, the pairs, whether the text is HTML, and the relative reputation, or 10 with `any_score`. `Evidence` has this option. It changes nothing else in the verdict. The text is HTML if it has more than 3 `</`, or if it is longer than 30 bytes and has more than 5 matches of `<html|<p|<div|<img|<ul|<li|<body|<a`. In C++ this event can change the scores of the model after 5000 learned keywords. Here it is only returned; `commit` does not apply it.
 
 `evaluate` and `commit` use the same function `step`, so the standing in the verdict is the one that the state has afterwards. If other requests were committed in between, the event is applied to the newer state.
 

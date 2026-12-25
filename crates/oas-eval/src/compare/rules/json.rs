@@ -10,16 +10,17 @@ const ONE_BYTE: &str = "json-one-byte";
 const EMPTY_NAME: &str = "json-empty-name";
 const SURROGATE: &str = "json-surrogate";
 const CONTROL_BYTE: &str = "json-control-byte";
+const CUT_END: &str = "json-cut-end";
 
-pub(crate) const IDS: &[&str] = &[ONE_BYTE, EMPTY_NAME, SURROGATE, CONTROL_BYTE];
+pub(crate) const IDS: &[&str] = &[ONE_BYTE, EMPTY_NAME, SURROGATE, CONTROL_BYTE, CUT_END];
 
 pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static str> {
     let rewritten = rewrite(c.input, c.cpp_error, allowed);
     let Some(mut expected) = fields::find(c.parser, c.args, &rewritten.input) else {
         return BTreeSet::new();
     };
-    let has_reason = !c.cpp_error || !expected.is_complete;
-    if !has_reason || !are_forms_of(c.cpp, &c.ours.fields, &rewritten.used) {
+    if c.cpp_error == expected.is_complete || !are_forms_of(c.cpp, &c.ours.fields, &rewritten.used)
+    {
         return BTreeSet::new();
     }
     if allowed.contains(EMPTY_NAME) {
@@ -58,6 +59,11 @@ const MARK: u8 = b'x';
 /// Rewrites the input by the listed rules. `stopped` tells that C++ reported an error.
 fn rewrite(input: &[u8], stopped: bool, allowed: &Allowed) -> Rewritten {
     let mut out = Rewritten::with_capacity(input.len());
+    let cut = without_open_end(input).filter(|_| !stopped);
+    let input = match &cut {
+        Some(before) if out.uses(CUT_END, allowed) => before,
+        _ => input,
+    };
     if stopped && input.len() == 1 && out.uses(ONE_BYTE, allowed) {
         return out;
     }
@@ -110,6 +116,20 @@ pub(crate) fn next_token(rest: &[u8]) -> Option<(&[u8], &[u8])> {
         _ => 1,
     };
     Some(rest.split_at_checked(len).unwrap_or((rest, &[])))
+}
+
+/// The input without the comment or the string that its end cuts. A space stands for it, because
+/// input of one byte has a rule of its own. The rest is complete only if this came after a complete
+/// value.
+pub(crate) fn without_open_end(input: &[u8]) -> Option<Vec<u8>> {
+    let last = tokens(input).last()?;
+    let is_open = match last {
+        [b'"', ..] => string_text(last).is_none(),
+        [b'/', b'*', body @ ..] => !body.ends_with(b"*/"),
+        _ => false,
+    };
+    let before = input.strip_suffix(last).filter(|_| is_open)?;
+    Some([before, b" "].concat())
 }
 
 /// What is between the quotes of a string. `None` for other tokens and without its end.

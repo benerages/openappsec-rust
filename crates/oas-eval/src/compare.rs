@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::request_rules;
 
 pub(crate) use args::Args;
+pub(crate) use rules::confluence::without_trailing_byte;
+pub(crate) use rules::json::without_open_end;
 
 /// So many differences without an explanation are kept, the others are only counted.
 const KEPT: usize = 20;
@@ -276,8 +278,8 @@ struct Difference {
     extra: Vec<Field>,
     /// The limit that stopped the decoder.
     limit: Option<LimitKind>,
-    /// C++ reports an error and the decoder does not. The fields can be equal.
-    only_cpp_error: bool,
+    /// Who reports an error alone. The fields can be equal.
+    only_error_of: Option<&'static str>,
 }
 
 /// The result for all inputs.
@@ -359,16 +361,20 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
         Outcome::Complete | Outcome::Malformed { .. } => None,
     };
     // An error tells the caller to examine the source too. No listed difference excuses that it
-    // is missing.
-    let only_cpp_error = answer.error && decoded.outcome == Outcome::Complete;
+    // is missing. One that only the decoder reports needs an entry.
+    let only_error_of = match decoded.outcome {
+        Outcome::Complete if answer.error => Some("C++"),
+        Outcome::Malformed { .. } if !answer.error => Some("the decoder"),
+        _ => None,
+    };
     if limit.is_some() {
         // Never equal, and no listed difference applies: nobody compared the rest.
         if decoded.is_beginning_of(cpp) {
             result.over_a_limit = result.over_a_limit.saturating_add(1);
             return;
         }
-    } else if !only_cpp_error {
-        if found == cpp {
+    } else if only_error_of != Some("C++") {
+        if found == cpp && only_error_of.is_none() {
             result.equal = result.equal.saturating_add(1);
             return;
         }
@@ -401,7 +407,7 @@ fn compare_one(case: &Case, answer: &Answer, allowed: &Allowed, result: &mut Com
             missing: without(cpp, found),
             extra: without(found, cpp),
             limit,
-            only_cpp_error,
+            only_error_of,
         });
     }
 }
@@ -611,10 +617,9 @@ impl fmt::Display for Difference {
         if let Some(kind) = self.limit {
             writeln!(f, "{start} the decoder stopped at a limit: {kind:?}")?;
         }
-        if self.only_cpp_error {
-            return writeln!(f, "{start} only C++ reports an error");
-        }
-        if self.missing.is_empty() && self.extra.is_empty() {
+        if let Some(side) = self.only_error_of {
+            writeln!(f, "{start} only {side} reports an error")?;
+        } else if self.missing.is_empty() && self.extra.is_empty() {
             return writeln!(f, "{start} same fields in another order");
         }
         for (name, fields) in [("missing", &self.missing), ("extra", &self.extra)] {
@@ -706,6 +711,14 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // The fields are equal, and only the decoder reports an error.
+        (Parser::Json, &[b"[1]/* x"], &[(b"", b"1")], false),
+        (
+            Parser::Json,
+            &[b"[1] 2 \"x"],
+            &[(b"", b"1"), (b"", b"2")],
+            false,
+        ),
         // Percent, pairs and screened.
         (Parser::Percent, &[b"a%41", b"%4"], &[(b"", b"a")], false),
         (Parser::Percent, &[b"a\nb"], &[(b"", b"")], true),
@@ -892,23 +905,26 @@ mod tests {
             let input = chunks.concat();
             let chunks: Vec<_> = chunks.iter().map(|chunk| chunk.to_vec()).collect();
             let cpp = owned(fields);
-            let explain = |ours: &Decoded| {
+            let explain = |ours: &Decoded, cpp_error| {
                 let compared = Compared {
                     parser: *parser,
                     input: &input,
                     chunks: &chunks,
                     args: &args,
                     cpp: &cpp,
-                    cpp_error: *error,
+                    cpp_error,
                     ours,
                 };
                 rules::explain(&compared, &allowed)
             };
             let pieces: Vec<_> = chunks.iter().map(Vec::as_slice).collect();
             let decoded = || decode(*parser, &args, &pieces);
-            let rules = explain(&decoded());
+            let rules = explain(&decoded(), *error);
             assert!(!rules.is_empty(), "{fields:?}");
             explained.extend(rules);
+            // `html-structure` stands for errors of either side.
+            let is_explained = !explain(&decoded(), !*error).is_empty();
+            assert_eq!(is_explained, *parser == Parser::Html, "{fields:?}: error");
             let count = decoded().fields.len();
             for at in 0..count {
                 let faults: [fn(&mut Vec<Field>, usize); 4] = [
@@ -920,7 +936,7 @@ mod tests {
                 for (fault, change) in faults.iter().enumerate() {
                     let mut decoded = decoded();
                     change(&mut decoded.fields, at);
-                    let rules = explain(&decoded);
+                    let rules = explain(&decoded, *error);
                     assert!(rules.is_empty(), "{fields:?}: fault {fault} at {at}");
                 }
             }
@@ -931,7 +947,10 @@ mod tests {
             };
             for outcome in [wrong, Outcome::Incomplete(LimitKind::Work)] {
                 decoded.outcome = outcome;
-                assert!(explain(&decoded).is_empty(), "{fields:?}: {outcome:?}");
+                assert!(
+                    explain(&decoded, *error).is_empty(),
+                    "{fields:?}: {outcome:?}"
+                );
             }
         }
         let without_input: Vec<_> = rules::ids().filter(|id| !explained.contains(id)).collect();

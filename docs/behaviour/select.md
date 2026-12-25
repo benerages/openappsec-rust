@@ -63,7 +63,7 @@ In the column "Decoder", `UrlEncoded` has the separator, then what it decodes: `
 
 If row 23 fits, rows 24 to 27 are not looked at. A value of group A never gets to rows 26 and 27.
 
-Row 7 runs the JSON decoder over the value without its end, so JSON that stops early is no error there.
+Row 7 runs the JSON decoder over the value without its end, so JSON that stops early is no error there. Several JSON values one after the other are no error either.
 
 Before row 4, the deep decoder also notes whether a body is WBXML: depth 1, location `body`, not UTF-16, and `is_wbxml(v)`. This does not change the choice.
 

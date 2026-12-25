@@ -64,18 +64,17 @@ pub(crate) fn explain(c: &Compared<'_>, allowed: &Allowed) -> BTreeSet<&'static 
 /// Leaves out the byte that C++ does not notice.
 fn rewrite(input: &[u8], allowed: &Allowed) -> Rewritten {
     let mut rewritten = Rewritten::with_capacity(input.len());
-    let whole = match input.split_last() {
-        Some((_, before)) if ends_without_value(before) => {
-            if rewritten.uses(TRAILING_BYTE, allowed) {
-                before
-            } else {
-                input
-            }
-        }
-        _ => input,
-    };
+    let whole = without_trailing_byte(input)
+        .filter(|_| rewritten.uses(TRAILING_BYTE, allowed))
+        .unwrap_or(input);
     rewritten.input.extend_from_slice(whole);
     rewritten
+}
+
+/// The macro before the byte that C++ does not notice.
+pub(crate) fn without_trailing_byte(input: &[u8]) -> Option<&[u8]> {
+    let (_, before) = input.split_last()?;
+    ends_without_value(before).then_some(before)
 }
 
 /// Whether this is a whole macro, and its last attribute has no `=`.

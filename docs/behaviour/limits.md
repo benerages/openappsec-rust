@@ -4,7 +4,7 @@ One `Budget` counts what decoding and scanning a request uses. It is in `crates/
 
 | Limit | Default | Counts |
 |---|---|---|
-| `body_bytes` | 1 MiB | bytes that the decoders of the first layer get |
+| `body_bytes` | 1 MiB | bytes that the decoders of the first layer get, for the head (URI and headers) and for the body each |
 | `depth` | 40 | objects, arrays and elements that are open at the same time, over all layers |
 | `fields` | 10,000 | fields that decoders report |
 | `layers` | 7 | encodings inside each other, also the pieces of a split and Base64 pairs. A value that only repeats the one around it does not count, see step 1 in `deep.md` |
@@ -15,8 +15,9 @@ One `Budget` counts what decoding and scanning a request uses. It is in `crates/
 ## Rules
 
 - A count that is equal to its limit is still allowed.
+- `begin_body` starts a new count for `body_bytes`. So the head and the body can each have up to `body_bytes`. All other limits count both together, and the base of `ratio` is the input of both.
 - If an input goes over `body_bytes`, the part up to the limit is still accepted and decoded.
-- A limit that was hit stays hit. The others go on counting.
+- A limit that was hit stays hit, `body_bytes` until the body begins. The others go on counting.
 - What was found before the limit stays, and the value that was not taken apart completely is examined as it is.
 - The result of a decoder is then `Incomplete` with the name of the limit. This never means "nothing found". Of `Complete`, `Malformed` and `Incomplete`, only `Complete` says that everything was read without an error.
 - `Malformed` goes with reading on where the text of the decoder says so. If a limit is hit too, the result is `Incomplete`.

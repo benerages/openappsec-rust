@@ -90,6 +90,7 @@ fn evidence(best: Option<&Finding>) -> Evidence<'_> {
         uri: b"/a",
         best,
         complete: true,
+        any_score: false,
     }
 }
 
@@ -492,5 +493,33 @@ fn learn_score_says_what_the_text_lists() {
             panic!("no LearnScore");
         };
         assert_eq!((html, headers_pool), (expected, false), "{text}");
+    }
+}
+
+#[test]
+fn any_score_teaches_with_reputation_10() {
+    let best = finding(2.0, Location::UrlParam, &["a"]);
+    for best in [Some(&best), None] {
+        let judge = |any_score| {
+            let evidence = Evidence {
+                any_score,
+                ..evidence(best)
+            };
+            let none = RequestExceptions::default();
+            evaluate(&NEW, &evidence, &RULES, &none, Phase::Final)
+        };
+        let learned = |effects: &Effects| match effects.events.last() {
+            Some(StateEvent::LearnScore { reputation, .. }) => *reputation,
+            _ => panic!("no LearnScore"),
+        };
+        let (relative, any) = (judge(false), judge(true));
+        // Without it, the relative reputation.
+        near(learned(&relative.1), relative.0.standing.relative);
+        assert_ne!(learned(&relative.1), 10.0);
+        assert_eq!(learned(&any.1), 10.0);
+        // Nothing else changes.
+        assert_eq!(any.0, relative.0);
+        let before = |effects: &Effects| effects.events.split_last().unwrap().1.to_vec();
+        assert_eq!(before(&any.1), before(&relative.1));
     }
 }

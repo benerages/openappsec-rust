@@ -1,6 +1,6 @@
 # Differences in serialised PHP
 
-One id stands for the place where the difference begins. After a class with data, it also says whether C++ finds a field that the decoder does not report. If the fields are the same, the input counts as equal, also if only the decoder reports `Malformed`.
+One id stands for the place where the difference begins. After a class with data, it also says whether C++ finds a field that the decoder does not report. If the fields are the same and only the decoder reports `Malformed`, the entry stands for this error.
 
 ## php-count
 
