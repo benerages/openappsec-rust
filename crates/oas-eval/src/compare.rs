@@ -706,6 +706,14 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // GraphQL.
+        (
+            Parser::Graphql,
+            &[br#"{a(x:"\u0041\u0127\n")}"#],
+            &[(b"a", b""), (b"x", b"A'\n")],
+            false,
+        ),
+        (Parser::Graphql, &[b"{a}\0junk"], &[(b"a", b"")], false),
     ];
 
     fn owned(fields: &[(&[u8], &[u8])]) -> Vec<Field> {
