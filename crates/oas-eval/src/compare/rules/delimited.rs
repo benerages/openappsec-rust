@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use crate::compare::fields::Found;
 use crate::compare::{Allowed, Args, Compared};
 
-// Stub: task 05. No difference is known.
 pub(crate) const IDS: &[&str] = &[];
 
 /// What the decoder must find, found without it.

@@ -14,15 +14,17 @@ The deep decoder chooses this format only for parameters whose type was learned 
 - At the end of the input, all open elements are closed, the innermost first.
 - Text outside of all elements: if there was no tag before it, it belongs to an element `p` that is added. Otherwise all text of this kind is one value, reported at the end.
 - Open elements count for the limit `depth`.
+- If a limit cuts the input, the part before it is decoded. The last field is then the beginning of the attribute value or of the text where the input was cut. A reference, a character or the beginning of a tag that is cut is left out. So are the texts of the elements around it, since other fields can come before them. If another limit is hit, nothing is reported after it.
 
 Not reported are comments, processing instructions and `DOCTYPE`.
 
 ## Tags
 
-- A name begins with a letter, `_` or `:` and goes on with letters, digits, `:`, `-`, `_` and `.`. It has no case.
-- `<` that is not followed by a name, `/`, `!` or `?` is a piece of text; as the first byte of the input it is left out. `</` without a name is left out as well. All of this is an error.
+- A name begins with a letter, `_` or `:` and goes on with letters, digits, `:`, `-`, `_` and `.`. It has no case. In a start tag, the name of the element has to begin with a letter.
+- `<` that is not followed by a letter, `/`, `!` or `?` is a piece of text; as the first byte of the input it is left out. `</` without a name is left out as well. All of this is an error.
 - These elements are empty, so they are closed at once: `area` `base` `basefont` `br` `col` `frame` `hr` `img` `input` `isindex` `link` `meta` `param`. So is any element that ends with `/>`.
 - The content of `script` and `style` is text up to the next `</` with the same name, in any case. Nothing in it is decoded. If it has `</` and a letter before that, it is an error.
+- A NUL ends a tag, also inside a value. The tag counts as if it ended there, a start tag with `/>`, and the text goes on with the NUL. It is an error.
 - A second `html` or `body` inside the first one opens no element and does not report its attributes. It is an error.
 
 A start tag first closes the innermost open element, again and again, as long as the table has the pair:
@@ -74,6 +76,8 @@ An end tag closes the innermost element with its name and all elements in it. Th
 | `&#0;` and other numbers that are no character | left out, and it is an error |
 | `&` or `&#` before anything else | stays as text, and is an error. In text, it is a piece of its own like every reference, so the space around it is trimmed |
 
+The name of a reference is like the name of an attribute. It can also have letters above U+00BF, and digits above it after the first character. A byte that is not valid in UTF-8 counts as the character with this number here, but stays as it is, also in an attribute value.
+
 ## Errors
 
 An error makes the input `Malformed`, and reading goes on. Besides those above, these are errors:
@@ -81,11 +85,12 @@ An error makes the input `Malformed`, and reading goes on. Besides those above, 
 - an element that is not in HTML 4: all names but `a` `abbr` `acronym` `address` `applet` `area` `b` `base` `basefont` `bdo` `big` `blockquote` `body` `br` `button` `caption` `center` `cite` `code` `col` `colgroup` `dd` `del` `dfn` `dir` `div` `dl` `dt` `em` `embed` `fieldset` `font` `form` `frame` `frameset` `h1` `h2` `h3` `h4` `h5` `h6` `head` `hr` `html` `i` `iframe` `img` `input` `ins` `isindex` `kbd` `label` `legend` `li` `link` `map` `menu` `meta` `noframes` `noscript` `object` `ol` `optgroup` `option` `p` `param` `pre` `q` `s` `samp` `script` `select` `small` `span` `strike` `strong` `style` `sub` `sup` `table` `tbody` `td` `textarea` `tfoot` `th` `thead` `title` `tr` `tt` `u` `ul` `var`,
 - an end tag that closes one of these elements early, because it belongs to an element around it: `b` `big` `center` `em` `font` `i` `s` `small` `strike` `strong` `sub` `sup` `tt` `u`,
 - an attribute for the second time in a tag, which is not reported,
-- bytes in a tag that begin no attribute, which are skipped up to the next space or `>`,
+- bytes in a tag that begin no attribute, which are skipped up to the next space, `>` or `/>`,
+- anything but space between the name in an end tag and the `>`, which is skipped,
 - `<!` that begins neither a comment nor a `DOCTYPE`, which is skipped up to the next `>`,
 - a tag, comment or attribute value that the end of the input cuts off,
 - a NUL in text, which becomes a space, and other control characters except tab, LF and CR, which are left out,
-- a byte that is not valid in UTF-8. In text it stays as it is. In an attribute value it becomes the character with this number.
+- a byte that is not valid in UTF-8. In text it stays as it is. In an attribute value it becomes the character with this number, except in the name of a reference.
 
 ## Examples
 

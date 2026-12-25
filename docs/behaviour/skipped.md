@@ -60,10 +60,10 @@ The offset is the length of the input if no byte after `%%EOF` was wrong. For `%
 
 ## Sensor data
 
-For a value that starts with `{"sensor_data":"`. The decoder looks for `"}` in the last 5 bytes of the value. It compares bytes, and a NUL has no meaning. Entry `sensor-data-nul`.
+For a value that starts with `{"sensor_data":"`. The decoder looks for `"}` in the last 5 bytes of the value, but only up to the first NUL among them.
 
 | Input | Result |
 |---|---|
 | `{"sensor_data":"abc"}`; the same and CR LF; and 3 spaces; and NUL | skipped |
 | the same and 4 spaces; without `}` | `Malformed` |
-| `{"sensor_data":"abc`, NUL and `"}` | skipped [`sensor-data-nul`] |
+| `{"sensor_data":"abc`, NUL and `"}` | `Malformed` |

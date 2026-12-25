@@ -79,7 +79,7 @@ C++ stops at the first end. For whole input it reports no error and only the dat
 - Data of length 0 without an error is `Complete` with an empty value.
 - The output counts for the limits `output_bytes` and `ratio` before it is kept. If one of them is hit, the result is `Incomplete`, and the field has the data up to there. The path counts for `output_bytes` before the data. If there is no room for it, there is no field.
 - The input counts for `ratio` in blocks of 1024 bytes from its start, each before its output. So the result does not depend on the pieces.
-- Each Deflate block after the first of its member, and each gzip member after the first, counts 2048 bytes for `work_bytes`, also if it is empty. Its data counts as usual.
+- Each Deflate block after the first of its member, and each gzip member after the first, counts 4096 bytes for `work_bytes`, also if it is empty. Its data counts as usual.
 
 ## Examples
 

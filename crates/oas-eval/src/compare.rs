@@ -706,6 +706,127 @@ mod tests {
             true,
         ),
         (Parser::Json, &[b"3"], &[], true),
+        // Percent, pairs and screened.
+        (Parser::Percent, &[b"a%41", b"%4"], &[(b"", b"a")], false),
+        (Parser::Percent, &[b"a\nb"], &[(b"", b"")], true),
+        (Parser::Pairs, &[b"a b=1"], &[(b"b", b"1")], false),
+        (Parser::Pairs, &[b"a=x\x01y", b"&b=2"], &[(b"a", b"")], true),
+        (
+            Parser::ScreenedJson,
+            &[b"\"", &[b'a'; 4095], b"\""],
+            &[(b"json_unscreenedjson_unscreened", &[b'a'; 4095])],
+            false,
+        ),
+        // Header value and content type.
+        (
+            Parser::HeaderValue,
+            &[b"form-data; name=\"a\"; filename=\"b.txt\""],
+            &[
+                (b"form-data", b""),
+                (b"name", b"a"),
+                (b"filename", b"b.txt"),
+                (b"", b""),
+            ],
+            false,
+        ),
+        (
+            Parser::HeaderValue,
+            &[b"a=\"b;c\""],
+            &[(b"a", b"b"), (b"c\"", b"")],
+            false,
+        ),
+        (
+            Parser::HeaderValue,
+            &[b"ab%zcd=1"],
+            &[(b"ab%zab%zcd", b"1")],
+            false,
+        ),
+        (
+            Parser::ContentType,
+            &[b"multipart/form-data; boundary=+%41b"],
+            &[(b"type", b"Multipart"), (b"boundary", b" Ab")],
+            false,
+        ),
+        // XML.
+        (
+            Parser::Xml,
+            &[b"<a k=\"x&amp;y&lt;\">t</a>"],
+            &[(b"a.k", b"x&#38;y<"), (b"a", b"t")],
+            false,
+        ),
+        (Parser::Xml, &[b"<a>]]></a>"], &[(b"a", b"]>")], true),
+        (
+            Parser::Xml,
+            &[b"<?xml version=\"1.0\" encoding=\"utf-16\"?><a>x</a>"],
+            &[],
+            true,
+        ),
+        (
+            Parser::Xml,
+            &[b"<n:a k=\"1\" k=\"1\">&foo;</n:a>"],
+            &[(b"a.k", b"1"), (b"a.k", b"1"), (b"a", b"")],
+            false,
+        ),
+        (
+            Parser::Xml,
+            &[b"<a>x &foo; &lt;b&gt; y</a>"],
+            &[(b"a", b"xby")],
+            false,
+        ),
+        (Parser::Xml, &[b"<a>x<b</a>"], &[(b"a.b", b"")], true),
+        (
+            Parser::Xml,
+            &[b"<a>\xc3\xa4", &[b'x'; 298], b" y</a>"],
+            {
+                const TEXT: [u8; 301] = {
+                    let mut text = [b'x'; 301];
+                    text[0] = 0xc3;
+                    text[1] = 0xa4;
+                    text[300] = b'y';
+                    text
+                };
+                &[(b"a", &TEXT)]
+            },
+            false,
+        ),
+        (
+            Parser::Xml,
+            &[
+                b"<r><p.q><",
+                &[b'A'; 500],
+                b"><",
+                &[b'B'; 600],
+                b"><m>1</m></",
+                &[b'B'; 600],
+                b"><n>2</n></",
+                &[b'A'; 500],
+                b"><o>3</o></p.q><s>4</s></r>",
+            ],
+            {
+                /// `r.p.q.`, the letters A, a dot, all letters B that fit, a dot and `last`.
+                const fn path<const LEN: usize>(last: u8) -> [u8; LEN] {
+                    let mut path = [b'B'; LEN];
+                    let mut at = 0;
+                    while at < 506 {
+                        path[at] = if at < 6 { b"r.p.q."[at] } else { b'A' };
+                        at += 1;
+                    }
+                    path[506] = b'.';
+                    path[LEN - 2] = b'.';
+                    path[LEN - 1] = last;
+                    path
+                }
+                &[
+                    (&path::<1109>(b'm'), b"1"),
+                    (&path::<508>(b'n'), b"2"),
+                    (b"r.p.q.o", b"3"),
+                    (b"r.p.s", b"4"),
+                ]
+            },
+            false,
+        ),
+        // Confluence.
+        (Parser::Confluence, &[b"{a:b}x"], &[(b"a.b", b"")], false),
         (Parser::Gzip, &[HELLO, HELLO], &[(b"gzip", b"hello")], false),
         // The checksum has a wrong last byte, because one is missing.
         (
@@ -714,6 +835,41 @@ mod tests {
             &[(b"gzip", b"")],
             true,
         ),
+        // GraphQL.
+        (
+            Parser::Graphql,
+            &[br#"{a(x:"\u0041\u0127\n")}"#],
+            &[(b"a", b""), (b"x", b"A'\n")],
+            false,
+        ),
+        (Parser::Graphql, &[b"{a}\0junk"], &[(b"a", b"")], false),
+        // PHP.
+        (
+            Parser::Php,
+            &[b"a:1:{i:0;s:1:\"x\";i:1;i:2;}"],
+            &[(b"0", b"x")],
+            true,
+        ),
+        (
+            Parser::Php,
+            &[b"a:1:{i:0;i:1;}a:1:{i:2;i:3;}"],
+            &[(b"0", b"1")],
+            true,
+        ),
+        (
+            Parser::Php,
+            &[b"C:3:\"Foo\":5:{i:1;}}"],
+            &[(b"Foo", b""), (b"Integer", b"1")],
+            true,
+        ),
+        (
+            Parser::Php,
+            &[b"C:3:\"Foo\":0:{}xi:1;"],
+            &[(b"Foo", b""), (b"Integer", b"1")],
+            false,
+        ),
+        // HTML.
+        (Parser::Html, &[b"<p>x</p></p>"], &[(b"html", b"x")], true),
     ];
 
     /// `hello` as a gzip member.

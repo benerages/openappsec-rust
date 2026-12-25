@@ -1,0 +1,10 @@
+# The words around Base64 text, and chunks with known results.
+"base64,"
+"data:"
+"data:a/b;base64,"
+";c=d"
+"key="
+"=="
+"aGVsbG8gd29ybGQ="
+"abcdefgh"
+"iVBORw0KGgoAAAANSUhEUg"

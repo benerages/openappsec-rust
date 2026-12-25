@@ -35,8 +35,10 @@ fuzz_target!(|data: &[u8]| {
 
     let mut out = Vec::new();
     detect::decode_entities(data, &mut out);
+    assert!(out.len() <= data.len());
     for plus in [false, true] {
         detect::unquote(data, plus, &mut out);
+        assert!(out.len() <= data.len());
     }
     for endian in [Endian::Big, Endian::Little] {
         let _ = detect::utf16_to_utf8(data, endian, &mut budget);

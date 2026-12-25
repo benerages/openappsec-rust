@@ -60,6 +60,7 @@ The data has exactly the number of bytes that the length names, and a `}` has to
 | A container has more elements than its count, from the first byte after the last counted element on, or fewer elements at its `}`. Entry `php-count` | yes |
 | A `}` at the top level. Entry `php-top-level` | yes |
 | A second array, object or class at the top level. Entry `php-top-level` | yes |
+| A Boolean at the top level after a container has ended there. Entry `php-top-level` | yes |
 | A string that is not as long as it says, and every byte that does not fit | no |
 | The input ends inside a container, before a key or directly after one. Entry `php-count` | |
 | The input ends at another place inside a value or a container | |
@@ -145,6 +146,7 @@ Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, 
 "a:1:{i:0;s:1:\"x\";}}" => "0" "x"; Malformed  [php-top-level]
 "a:-1:{i:0;i:1;}" => "0" "1"; Malformed
 "a:1:{i:0;i:1;}a:1:{i:2;i:3;}" => "0" "1", "2" "3"; Malformed  [php-top-level]
+"a:0:{}b:1;" => "Boolean" "1"; Malformed  [php-top-level]
 "a:1:{i:0;}" => "0" ""; Malformed
 "a:0:{i:0;i:1;}" => "0" "1"; Malformed  [php-count]
 "s:3:\"\x00*\x00\";" => "String" "\x00*\x00"

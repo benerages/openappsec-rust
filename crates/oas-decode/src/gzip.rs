@@ -18,7 +18,7 @@ const BLOCK: usize = 1024;
 const PIECE: usize = 4096;
 /// Each further block or member counts this much work, also if it is empty: the inflater prepares
 /// its tables again.
-const SETUP: usize = 2048;
+const SETUP: usize = 4096;
 
 /// There can be more input, and the output holds all data of the member so far. With this the
 /// inflater refuses distances that go back beyond the start of the member. `flate2` does not offer
@@ -434,13 +434,8 @@ impl Decoder for Gzip {
             let room = BLOCK.saturating_sub(self.block.len());
             let (part, rest) = data.split_at_checked(room).unwrap_or((data, &[]));
             data = rest;
-            // Byte by byte, so that the ratio counts the same input for all pieces if a limit is
-            // hit: `accept` counts also the bytes that it cuts off.
-            let accepted = part.chunks(1).try_for_each(|byte| {
-                let (byte, accepted) = budget.accept(byte);
-                self.block.extend_from_slice(byte);
-                accepted
-            });
+            let (part, accepted) = budget.accept(part);
+            self.block.extend_from_slice(part);
             if self.block.len() >= BLOCK || accepted.is_err() {
                 self.hit = self.end_block(budget).and(accepted).err();
             }
