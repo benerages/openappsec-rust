@@ -75,11 +75,12 @@ rel = 10 * round(0.5 + 0.5 * erf((abs - mu) / sd / 2), 3)
 
 **Cleanup.** Before an event, if `n` is a multiple of 200,000: `avg_count` becomes the mean of `legit` over the entries by both, 0 without entries. Then entries with the mark are deleted, and the others get the mark. `Reputation::view` already shows the state after this.
 
-- An event does not take the mark away. So an entry goes at the second cleanup after it was made, also if it was used in between.
+- An event does not take the mark away, whatever the texts of the client are. So an entry goes at the second cleanup after it was made, also if it was used in between. Entry `mark-without-text`.
 - Each of the events `Clean`, `Attack` and `Observed` makes the three entries if they are missing, also if it has no effect on them.
 - The cleanup is looked at once before an event. The first of the two updates for `Attack` can pass a multiple of 200,000 without one.
+- An event with `abs <= 1.0` does not change `n`. While `n` stays at the same multiple, the cleanup is not repeated. Entry `one-cleanup-per-count`.
 
-**Bounds.** Each map with texts from requests holds at most 100,000 entries, and the one that was made first makes room. Keys are pairs, not joined texts. Entry `bounded-state`. All of this state is in memory, except the counters of URIs and names.
+**Bounds.** Each map with texts from requests holds at most 100,000 entries, and the one that was made first makes room. The maps do not keep the texts. A key is a digest of 128 bits with a secret random key, so an entry has a fixed size, and all maps together take less than 200 MiB. The digest of a pair includes the length of each text, so pairs are not joined texts. Entry `bounded-state`. All of this state is in memory, except the counters of URIs and names.
 
 ## Final score
 

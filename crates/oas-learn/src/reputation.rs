@@ -2,23 +2,26 @@
 
 use oas_engine::{Entry, ReputationView, StateEvent, step};
 
-use crate::state::{Age, Bounded, Pair, pair};
+use crate::state::{Age, Bounded};
 
-/// The cleanup is looked at once before each event.
+/// The cleanup is looked at once before each event. The entry `one-cleanup-per-count`: it is not
+/// repeated while the count stays the same.
 const CLEANUP_EVERY: u64 = 200_000;
 
 #[derive(Debug)]
 pub(crate) struct Clients {
-    sources: Bounded<Vec<u8>, Entry>,
-    user_agents: Bounded<Vec<u8>, Entry>,
+    sources: Bounded<Entry>,
+    user_agents: Bounded<Entry>,
     /// Source and user agent.
-    both: Bounded<Pair, Entry>,
+    both: Bounded<Entry>,
     /// The clean requests in `both`, for entries without and with a mark.
     new: Total,
     marked: Total,
     mean: f64,
     variance: f64,
     count: u64,
+    /// `count` at the last cleanup.
+    cleaned_at: Option<u64>,
     avg_count: f64,
 }
 
@@ -41,6 +44,7 @@ impl Default for Clients {
             mean: new.mean,
             variance: new.variance,
             count: new.count,
+            cleaned_at: None,
             avg_count: new.avg_count,
         }
     }
@@ -62,9 +66,9 @@ impl Clients {
             _ => Entry::default(),
         };
         ReputationView {
-            source: entry(self.sources.get(source.to_vec())),
-            user_agent: entry(self.user_agents.get(user_agent.to_vec())),
-            both: entry(self.both.get(pair(source, user_agent))),
+            source: entry(self.sources.get(source)),
+            user_agent: entry(self.user_agents.get(user_agent)),
+            both: entry(self.both.get((source, user_agent))),
             mean: self.mean,
             variance: self.variance,
             count: self.count,
@@ -87,15 +91,15 @@ impl Clients {
         self.variance = view.variance;
         self.count = view.count;
         self.avg_count = view.avg_count;
-        self.sources.put(source.to_vec(), view.source);
-        self.user_agents.put(user_agent.to_vec(), view.user_agent);
+        self.sources.put(source, view.source);
+        self.user_agents.put(user_agent, view.user_agent);
 
         let before = self
             .both
-            .get(pair(source, user_agent))
+            .get((source, user_agent))
             .map(|(entry, age)| (*entry, age));
         let age = before.map_or(Age::New, |(_, age)| age);
-        let gone = self.both.put(pair(source, user_agent), view.both);
+        let gone = self.both.put((source, user_agent), view.both);
         for (entry, age) in [before, gone].into_iter().flatten() {
             self.total(age).remove(&entry);
         }
@@ -103,10 +107,11 @@ impl Clients {
     }
 
     fn is_cleanup_due(&self) -> bool {
-        self.count.is_multiple_of(CLEANUP_EVERY)
+        self.count.is_multiple_of(CLEANUP_EVERY) && self.cleaned_at != Some(self.count)
     }
 
     fn clean_up(&mut self) {
+        self.cleaned_at = Some(self.count);
         self.sources.clean_up();
         self.user_agents.clean_up();
         self.both.clean_up();

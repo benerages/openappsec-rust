@@ -2,19 +2,19 @@
 
 use oas_engine::{Class, HistoryKey};
 
-use crate::state::{Bounded, Pair, pair};
+use crate::state::Bounded;
 
 /// All stored scores are computed again when so many events were counted.
 const COMPUTE_EVERY: u64 = 20;
 
 #[derive(Debug, Default)]
 pub(crate) struct FalsePositives {
-    uris: Bounded<Vec<u8>, Counter>,
-    names: Bounded<Vec<u8>, Counter>,
+    uris: Bounded<Counter>,
+    names: Bounded<Counter>,
     /// URI and name of true positives.
-    pages: Bounded<Pair, ()>,
+    pages: Bounded<()>,
     /// Source and user agent of false positives.
-    clients: Bounded<Pair, ()>,
+    clients: Bounded<()>,
     /// Events that were counted.
     counted: u64,
 }
@@ -55,8 +55,8 @@ impl Counter {
 impl FalsePositives {
     /// For the URI and for the name.
     pub(crate) fn scores(&self, uri: &[u8], name: &[u8]) -> (f64, f64) {
-        let score = |map: &Bounded<Vec<u8>, Counter>, key: &[u8]| {
-            let counter = map.get(key.to_vec()).map(|(counter, _)| *counter);
+        let score = |map: &Bounded<Counter>, key: &[u8]| {
+            let counter = map.get(key).map(|(counter, _)| *counter);
             // Without counts it is 10.
             let counter = counter.unwrap_or_default();
             counter.stored(self.computations()).score()
@@ -69,7 +69,7 @@ impl FalsePositives {
             HistoryKey::UriParam(uri, name) => (&self.pages, uri, name),
             HistoryKey::Client(source, user_agent) => (&self.clients, source, user_agent),
         };
-        map.get(pair(one, other)).is_some()
+        map.get((one, other)).is_some()
     }
 
     /// Marks the pair that belongs to the class as seen.
@@ -79,7 +79,7 @@ impl FalsePositives {
             Class::FalsePositive => (&mut self.clients, client),
             Class::Unknown => return,
         };
-        map.put(pair(one, other), ());
+        map.put((one, other), ());
     }
 
     pub(crate) fn count(&mut self, class: Class, uri: &[u8], name: &[u8]) {
@@ -90,7 +90,7 @@ impl FalsePositives {
         };
         let computations = self.computations();
         for (map, key) in [(&mut self.uris, uri), (&mut self.names, name)] {
-            let before = map.get(key.to_vec()).map(|(counter, _)| *counter);
+            let before = map.get(key).map(|(counter, _)| *counter);
             let before = before.unwrap_or_default();
             let Counts {
                 true_positives,
@@ -104,7 +104,7 @@ impl FalsePositives {
                 computations,
                 stored: before.stored(computations),
             };
-            map.put(key.to_vec(), counter);
+            map.put(key, counter);
         }
         self.counted = self.counted.saturating_add(1);
     }

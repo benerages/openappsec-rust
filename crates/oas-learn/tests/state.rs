@@ -390,6 +390,67 @@ fn an_attack_can_pass_a_multiple_without_a_cleanup() {
     assert!(!after.both.to_remove);
 }
 
+/// The entry `one-cleanup-per-count`. An event with an absolute reputation of at most 1 does not
+/// raise the counter.
+#[test]
+fn a_cleanup_is_not_repeated_at_the_same_count() {
+    let attack = one(StateEvent::Attack {
+        source: b"2".to_vec(),
+        user_agent: b"b".to_vec(),
+        strength: 10.0,
+        punish: true,
+    });
+    let mut state = AssetState::new();
+    for _ in 0..500 {
+        commit(&mut state, &clean(b"1", b"a"));
+    }
+    for _ in 0..100 {
+        commit(&mut state, &attack);
+    }
+    let raise = |state: &mut AssetState, end| {
+        while state.view(b"", b"").count < end {
+            commit(state, &clean(b"3", b"c"));
+        }
+    };
+    raise(&mut state, 200_000);
+    let due = state.view(b"1", b"a");
+    let marked = Entry {
+        legit: 500,
+        to_remove: true,
+        ..Entry::default()
+    };
+    assert_eq!(due.both, marked);
+    for _ in 0..3 {
+        commit(&mut state, &attack);
+        let after = state.view(b"1", b"a");
+        assert_eq!((after.count, after.avg_count), (200_000, due.avg_count));
+        assert_eq!([after.source, after.user_agent, after.both], [marked; 3]);
+    }
+    // The next multiple has its own cleanup.
+    raise(&mut state, 400_000);
+    assert_eq!(state.view(b"1", b"a").both, Entry::default());
+}
+
+/// The entry `mark-without-text`.
+#[test]
+fn the_mark_does_not_depend_on_the_text() {
+    let agent = b"to_remove";
+    let mut state = AssetState::new();
+    commit(&mut state, &clean(b"1", agent));
+    for _ in 0..198_999 {
+        commit(&mut state, &clean(b"2", b"b"));
+    }
+    // This one runs the cleanup and uses the entry after it.
+    commit(&mut state, &clean(b"1", agent));
+    let after = state.view(b"1", agent);
+    assert!(after.source.to_remove && after.user_agent.to_remove && after.both.to_remove);
+    while state.view(b"", b"").count < 400_000 {
+        commit(&mut state, &clean(b"2", b"b"));
+    }
+    let after = state.view(b"1", agent);
+    assert_eq!([after.user_agent, after.both], [Entry::default(); 2]);
+}
+
 /// The text says nothing else about such events: they have no effect, but there is an entry.
 #[test]
 fn every_event_of_a_client_makes_its_entries() {

@@ -3,8 +3,7 @@
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
-use std::sync::Arc;
+use std::hash::{BuildHasher, Hash, RandomState};
 
 use oas_engine::{Effects, HistoryKey, Reputation, ReputationView, StateEvent};
 
@@ -88,48 +87,28 @@ pub(crate) enum Age {
     Marked,
 }
 
-/// The key of two texts. They are not joined.
-pub(crate) type Pair = (Vec<u8>, Vec<u8>);
+/// Stands for a text or a pair of texts. Texts from requests can be long, so none is kept.
+///
+/// These are two hashes with secret random keys. No sender knows the keys, and with 128 bits
+/// two texts do not get the same digest by chance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Digest([u64; 2]);
 
-pub(crate) fn pair(one: &[u8], other: &[u8]) -> Pair {
-    (one.to_vec(), other.to_vec())
-}
-
-/// A key and its hash. When a map grows, it needs the hashes of all keys, and it must not read all
-/// texts for them.
-#[derive(Debug, PartialEq, Eq)]
-struct Key<K> {
-    hash: u64,
-    text: Arc<K>,
-}
-
-/// Takes no memory for the text.
-impl<K> Clone for Key<K> {
-    fn clone(&self) -> Self {
-        Self {
-            hash: self.hash,
-            text: Arc::clone(&self.text),
-        }
-    }
-}
-
-impl<K> Hash for Key<K> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash);
-    }
-}
-
-/// A map with a fixed number of entries. The one that was made first makes room for a new one.
+/// A map with a fixed number of entries. The one that was made first makes room for a new one. An
+/// entry has a fixed size too, because the map does not keep the text.
+///
+/// The key of two texts is a tuple. `Hash` adds the length of each, so they are not joined.
 ///
 /// A cleanup only counts a number up. Entries that it removes are not found any more. Their memory
 /// is given back bit by bit, so that no step visits all entries.
 #[derive(Debug)]
-pub(crate) struct Bounded<K, V> {
-    entries: HashMap<Key<K>, Slot<V>>,
-    hasher: RandomState,
+pub(crate) struct Bounded<V> {
+    entries: HashMap<Digest, Slot<V>>,
+    /// One for each half of a digest.
+    hashers: [RandomState; 2],
     /// Every entry, in the order in which they were made. If a removed one was made again, its old
     /// place is still here.
-    order: VecDeque<Place<K>>,
+    order: VecDeque<Place>,
     cleanups: u64,
     made: u64,
     #[cfg(test)]
@@ -146,17 +125,17 @@ struct Slot<V> {
 }
 
 #[derive(Debug)]
-struct Place<K> {
-    key: Key<K>,
+struct Place {
+    key: Digest,
     made: u64,
     cleanups: u64,
 }
 
-impl<K, V> Default for Bounded<K, V> {
+impl<V> Default for Bounded<V> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            hasher: RandomState::new(),
+            hashers: [RandomState::new(), RandomState::new()],
             order: VecDeque::new(),
             cleanups: 0,
             made: 0,
@@ -166,22 +145,19 @@ impl<K, V> Default for Bounded<K, V> {
     }
 }
 
-impl<K: Hash + Eq, V> Bounded<K, V> {
-    fn key(&self, text: K) -> Key<K> {
-        Key {
-            hash: self.hasher.hash_one(&text),
-            text: Arc::new(text),
-        }
+impl<V> Bounded<V> {
+    fn key(&self, text: impl Hash) -> Digest {
+        Digest(self.hashers.each_ref().map(|hasher| hasher.hash_one(&text)))
     }
 
-    pub(crate) fn get(&self, text: K) -> Option<(&V, Age)> {
+    pub(crate) fn get(&self, text: impl Hash) -> Option<(&V, Age)> {
         self.visit();
         let slot = self.entries.get(&self.key(text))?;
         Some((&slot.value, self.age(slot.cleanups)?))
     }
 
     /// Changes the entry or makes a new one. Returns the entry that made room for it.
-    pub(crate) fn put(&mut self, text: K, value: V) -> Option<(V, Age)> {
+    pub(crate) fn put(&mut self, text: impl Hash, value: V) -> Option<(V, Age)> {
         self.visit();
         let key = self.key(text);
         let now = self.cleanups;
@@ -197,7 +173,7 @@ impl<K: Hash + Eq, V> Bounded<K, V> {
         self.made = self.made.saturating_add(1);
         let (made, cleanups) = (self.made, self.cleanups);
         self.order.push_back(Place {
-            key: key.clone(),
+            key,
             made,
             cleanups,
         });
@@ -262,6 +238,9 @@ impl<K: Hash + Eq, V> Bounded<K, V> {
 mod tests {
     #![allow(clippy::arithmetic_side_effects)]
 
+    use std::hash::Hasher;
+    use std::rc::Rc;
+
     use oas_engine::Class;
 
     use super::*;
@@ -317,10 +296,9 @@ mod tests {
         assert!(most <= 40, "{most}");
     }
 
-    /// Growing needs the hash of every key, and texts can be long.
+    /// Growing needs a hash of every key, and texts can be long.
     #[test]
     fn a_map_that_grows_reads_no_text_again() {
-        #[derive(PartialEq, Eq)]
         struct Counted<'a>(usize, &'a Cell<usize>);
         impl Hash for Counted<'_> {
             fn hash<H: Hasher>(&self, state: &mut H) {
@@ -334,7 +312,17 @@ mod tests {
         for number in 0..3 * MAX_ENTRIES {
             map.put(Counted(number, &hashed), ());
         }
-        assert_eq!(hashed.get(), 3 * MAX_ENTRIES);
+        // Once for each half of the digest.
+        assert_eq!(hashed.get(), 2 * 3 * MAX_ENTRIES);
+    }
+
+    #[test]
+    fn a_map_keeps_no_text() {
+        let text: Rc<[u8]> = vec![b'a'; 1000].into();
+        let mut map = Bounded::default();
+        assert_eq!(map.put(Rc::clone(&text), 1), None);
+        assert_eq!(Rc::strong_count(&text), 1);
+        assert_eq!(map.get(Rc::clone(&text)), Some((&1, Age::New)));
     }
 
     #[test]
@@ -366,7 +354,7 @@ mod tests {
         map.clean_up();
         assert_eq!(map.put(MAX_ENTRIES, ()), Some(((), Age::Marked)));
         assert_eq!(map.sizes(), (MAX_ENTRIES, MAX_ENTRIES));
-        assert_eq!(map.get(0), None);
-        assert_eq!(map.get(1), Some((&(), Age::Marked)));
+        assert_eq!(map.get(0_usize), None);
+        assert_eq!(map.get(1_usize), Some((&(), Age::Marked)));
     }
 }
