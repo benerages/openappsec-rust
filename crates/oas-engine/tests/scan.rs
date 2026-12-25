@@ -662,6 +662,51 @@ fn the_caret_step_discards_its_copy() {
 }
 
 #[test]
+fn a_discarded_copy_leaves_nothing_in_a_list() {
+    let texts = |list: &[&str]| -> Vec<Vec<u8>> {
+        let texts = list.iter().map(|text| text.as_bytes().to_vec());
+        texts.collect()
+    };
+    let find = |value: &str| {
+        let (findings, steps) = complete(&sample(value.as_bytes(), Stage::Other, None));
+        (findings.unwrap(), steps)
+    };
+    // What the caret step would add: a keyword, a regex, a pattern, and a text for a pattern that
+    // is there.
+    let (plain, _) = find("union select a\tfrom bcd all x");
+    assert!(plain.keywords.contains(&b"from".to_vec()));
+    assert!(plain.regexes.contains(&b"select a\tfrom".to_vec()));
+    assert!(plain.patterns.contains_key("sqli_generic_37"));
+    assert!(plain.patterns["sqli_generic"].contains(&b"all".to_vec()));
+
+    let (findings, steps) = find("union select a\tfr^om bcd al^l x");
+    assert_eq!(steps, ["15 tab", "20 caret", "21 b shell"]);
+    let words = texts(&["union", "select", "sqli_fast_reg_1"]);
+    assert_eq!(findings.keywords, words);
+    assert_eq!(findings.regexes, texts(&["union select"]));
+    let patterns = [
+        ("regex_sqli_24", texts(&["union select"])),
+        ("sqli_fast_reg_1", texts(&["union select"])),
+        ("sqli_generic", texts(&["union", "select"])),
+    ];
+    let patterns = patterns.map(|(name, texts)| (name.to_owned(), texts));
+    assert_eq!(findings.patterns, patterns.into());
+}
+
+#[test]
+fn a_value_without_escapes_is_searched_once_for_hexadecimal_numbers() {
+    let both = ["19 a hex", "19 b hex raw"];
+    // The same value and text for both steps: `unescape`, the first pass and one of `insert/`.
+    let same = sample(b"insert0x2f", Stage::Other, None);
+    assert_eq!(complete(&same).1, both);
+    assert_eq!(full_work(&same), 10 + 10 + 7);
+    // Here the steps have different texts, `insert/` and `%69nsert/`.
+    let other = sample(b"%69nsert0x2f", Stage::Other, None);
+    assert_eq!(complete(&other).1, both);
+    assert_eq!(full_work(&other), 12 + 10 + 7 + 9);
+}
+
+#[test]
 fn the_flags_stay_when_their_keywords_are_removed() {
     for split in [Split::Semicolon, Split::Pipe] {
         // In a cookie the step does not run, and nothing sets the flag.

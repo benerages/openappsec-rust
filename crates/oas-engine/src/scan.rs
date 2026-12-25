@@ -452,15 +452,20 @@ impl Run<'_> {
         let Texts {
             plain, made, half, ..
         } = texts;
-        for (name, text) in [
-            ("19 a hex", plain.as_slice()),
-            ("19 b hex raw", self.sample.value),
+        let value = self.sample.value;
+        for (name, text, is_repeat) in [
+            ("19 a hex", plain.as_slice(), false),
+            ("19 b hex raw", value, value == plain.as_slice()),
         ] {
             // The pattern needs a `0x`, so there is no other test for it.
             if !self.sigs.singles.hex_near_path.is_match(text) {
                 continue;
             }
             self.steps.push(name);
+            if is_repeat {
+                // Step 19 a did the same, so there is nothing new.
+                continue;
+            }
             replace_all(text, b"0x", br"\x", half);
             unescape_unicode(half, made);
             self.step_with(made, text, false, None, Then::DropHexNoise)?;
@@ -523,19 +528,34 @@ impl Run<'_> {
         let made = &mut texts.made;
         made.clear();
         made.extend(value.iter().filter(|byte| **byte != b'^'));
-        let before = self.found.clone();
+        // A pass only appends, so the lengths are enough to undo it.
+        let Findings {
+            keywords,
+            regexes,
+            patterns,
+            ..
+        } = &self.found;
+        let (words, matches) = (keywords.len(), regexes.len());
+        let texts = patterns.iter().map(|(name, texts)| (name, texts.len()));
+        let texts: BTreeMap<_, _> = texts.map(|(name, len)| (name.clone(), len)).collect();
         self.pass(made, self.long)?;
         let is_command = |word: &Vec<u8>| {
             let parts = ["cmd", "command", "os_", "exec"];
             word.len() < 2 || parts.iter().any(|part| contains(word, part.as_bytes()))
         };
-        if self.found.keywords.len() != before.keywords.len()
+        if self.found.keywords.len() != words
             && (self.has_pattern("os_commands") || self.found.keywords.iter().any(is_command))
         {
             // Also for binary data.
             self.recount(made);
         } else {
-            self.found = before;
+            self.found.keywords.truncate(words);
+            self.found.regexes.truncate(matches);
+            self.found.patterns.retain(|name, found| {
+                let before = texts.get(name);
+                found.truncate(before.copied().unwrap_or_default());
+                before.is_some()
+            });
         }
         Ok(())
     }

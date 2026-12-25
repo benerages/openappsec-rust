@@ -171,7 +171,7 @@ After the pass, whether it found something or not, and also if `binary`: `decode
 
 ### Step 20, caret
 
-1. Copy keywords, regexes and patterns, and make the pass over `T` into the copy.
+1. Copy keywords, regexes and patterns, and make the pass over `T` into the copy. The code makes no copy: it remembers the lengths of the lists and cuts them back to discard.
 2. If the copy has as many keywords as before: discard it.
 3. The copy counts if it has a pattern `os_commands`, or if **any** of its keywords, also an old one, has less than 2 bytes or contains `cmd`, `command`, `os_` or `exec`. Otherwise discard it.
 4. If it counts, it takes the place of the three lists, and `recount(T)` follows, **also if `binary`**. `decoded` stays as it is.
@@ -216,6 +216,7 @@ Each pass counts the length of its text as work once, whatever the number of its
 
 - `unescape` counts the length of the value that it gets, also in a step. The other transformations and the tests of the conditions count nothing. Their number is fixed and each one is linear.
 - A step whose text is equal has no pass and counts none.
+- If the value is equal to `U`, step 19 b would search the text of step 19 a again and find nothing new. It is in the list of steps, but it has no pass and counts none.
 - If the limit is hit in the pass of a step, this pass finds nothing. The step then drops nothing and does not count words.
 - After a limit, step 5 of the decision adds no regexes, because `find` returns at once. The decision uses what was found before.
 - An early exit counts no work and is `Complete`.
