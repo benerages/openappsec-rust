@@ -97,6 +97,43 @@ It takes the query strings, form bodies and JSON bodies. A body counts as JSON b
 
 The files in [docs/differences](docs/differences/README.md) list the differences that are intended. An input that hits a limit of the decoder is counted as `over a limit`; its fields up to there must be the same, or all of them if the input was malformed before the limit. Any other difference ends with exit code 3. If the only thing left is that somebody has to agree to a listed difference, the exit code is 4. An incomplete run, for example because an answer is missing, ends with exit code 2. The tests compare the inputs in `crates/oas-eval/tests/golden`; [testdata](testdata/README.md) says how they and the answers are made. The whole requests in the files `request*` come from [tools/golden/requests.py](tools/golden/requests.py), which also describes how to get the answers.
 
+## Compare whole requests
+
+`request_oracle`, a tool in the agent's repository, writes what the C++ code finds in whole requests. [request.md](docs/behaviour/request.md) describes both files and what must be equal.
+
+**The engine cannot load the model yet.** Until it can, `compare-requests` and `judge` check their input and end with exit code 1.
+
+```sh
+oas-eval request-cases --held-out held-out.jsonl cases.jsonl requests.jsonl
+request_oracle --data DIR < requests.jsonl > answers.jsonl
+oas-eval compare-requests --oracle answers.jsonl --cases requests.jsonl --allow docs/differences --model waap.data --classes cases.jsonl
+```
+
+`request-cases` makes requests from the cases that `import` writes. The ids stay. Repeated requests are removed. A URI over 32,768 bytes or headers over 102,400 bytes are set aside. Both are counted. `--held-out FILE` writes a tenth of the requests to another file. It depends only on site and id, so it is the same on every run.
+
+`compare-requests` needs the first line of the answers, which names the SHA-256 of `waap.data`. The model can be compressed with gzip. More options:
+
+| Option | Meaning |
+|---|---|
+| `--policy FILE`, `--learned FILE` | exceptions and learned data, in the form of `policy.json` and `learned.json` in `crates/oas-eval/tests/golden` |
+| `--classes CASES` | the cases that the requests were made from. The result then counts for each class what only Rust blocks |
+| `--stage values`, `scans`, `scores`, `stage2` or `all` | compares up to this level. The default is `all` |
+| `--replay scans` or `scores` | gives the inputs that C++ recorded to this step alone |
+
+The exit codes are those of `compare`. A run in which more than 1 in 10,000 requests has no usable answer is incomplete. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are counted on their own. They are not equal, and they do not change the exit code.
+
+C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one. A join is doubtful if the value needs fewer records: one for each 65,536 bytes that have begun. Then the last record can also be a value that Rust did not report. `with doubtful joins` counts these requests, whatever their result is, and names the first 20 ids. If nothing else differs, they are under `equal but for doubtful joins` and not under `equal`.
+
+`apply-cases answers.jsonl inputs.jsonl` writes the distinct inputs of all scans, in the form of the golden file `apply`.
+
+`judge` runs Rust alone, once without and once with a switch:
+
+```sh
+oas-eval judge --cases cases.jsonl --model waap.data --switch long-values=overlapping:64 --confidence high --state fresh
+```
+
+It prints the blocked requests of each class, the ids whose verdict the switch changes, and the CPU time. With `--state sequence` the state goes on from request to request, and each site is a client of its own. A wrong name or value of a switch lists the known ones.
+
 ## Fuzz the decoders
 
 The targets of the decoders cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
