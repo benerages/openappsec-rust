@@ -5,10 +5,17 @@ use std::collections::BTreeSet;
 use crate::compare::Allowed;
 use crate::compare_requests::RequestDifference;
 
-// Stub: task 22. No difference is known.
-pub(crate) const IDS: &[&str] = &[];
+pub(crate) const IDS: &[&str] = &[
+    "depth-lost",
+    "empty-part",
+    "long-name",
+    "long-value-parts",
+    "name-restored",
+    "nosql-prefix",
+    "value-not-lost",
+];
 
-// Stub: task 22
+// Stub: task 23
 pub(crate) fn explain(
     _difference: &RequestDifference<'_>,
     _allowed: &Allowed,
