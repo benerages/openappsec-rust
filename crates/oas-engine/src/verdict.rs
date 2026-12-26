@@ -37,10 +37,12 @@ pub enum Confidence {
     Medium,
 }
 
-/// What happens to a request that was not examined completely.
+/// What happens to a request that was not examined completely because of a limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhenIncomplete {
+    /// The verdict says that it is not complete.
     Report,
+    /// It is also blocked, unless `Rules::prevent` is `None` or an exception accepts it.
     Block,
 }
 
@@ -92,6 +94,7 @@ pub struct Verdict {
     pub fp_factor: f64,
     pub mean: f64,
     pub variance: f64,
+    /// Always set if `complete` is false, unless the protection is off.
     pub log: bool,
     pub force_log: bool,
     pub complete: bool,
@@ -135,7 +138,6 @@ pub fn evaluate(
     if exceptions.accept {
         verdict.cause = Cause::Accepted;
     } else {
-        // Switch: task 27. `WhenIncomplete::Block` acts like `Report`.
         verdict.cause = Cause::Score;
         let class = score(state, evidence, &mut verdict, &mut effects);
         verdict.block = rules
@@ -151,6 +153,13 @@ pub fn evaluate(
                 .events
                 .push(learn_score(evidence.best, class, reputation));
         }
+        // After the events: the limit itself teaches nothing.
+        let blocks_incomplete =
+            rules.prevent.is_some() && rules.incomplete == WhenIncomplete::Block;
+        if !verdict.block && !verdict.complete && blocks_incomplete {
+            verdict.block = true;
+            verdict.cause = Cause::Incomplete;
+        }
     }
     if exceptions.reject {
         verdict.block = true;
@@ -159,7 +168,7 @@ pub fn evaluate(
     }
     let has_matched = exceptions.accept || exceptions.reject || !exceptions.ids.is_empty();
     verdict.force_log = has_matched && !exceptions.no_log;
-    verdict.log = rules.log_all || verdict.threat > Threat::Info;
+    verdict.log = rules.log_all || verdict.threat > Threat::Info || !verdict.complete;
     (verdict, effects)
 }
 

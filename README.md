@@ -118,6 +118,7 @@ oas-eval compare-requests --oracle answers.jsonl --cases requests.jsonl --allow 
 | `--policy FILE`, `--learned FILE` | exceptions and learned data, in the form of `policy.json` and `learned.json` in `crates/oas-eval/tests/golden` |
 | `--classes CASES` | the cases that the requests were made from. The result then counts for each class what only Rust blocks |
 | `--stage values`, `scans`, `scores`, `stage2` or `all` | compares up to this level. The default is `all` |
+| `--sequence` | the state goes on from one request to the next, on both sides. The answers have to be made with `--sequence` too. Only the confidence `critical` is compared |
 | `--replay scans` or `scores` | gives the inputs that C++ recorded to this step alone |
 
 A run in which more than 1 in 10,000 requests has no usable answer is incomplete, and so is one that has compared no request at all. Requests over a limit of the engine, requests next to a threshold and requests that are equal but for doubtful joins are not equal. The line `not compared` has their number.
@@ -127,10 +128,12 @@ The first exit code that fits counts:
 | Code | Meaning |
 |---|---|
 | 2 | the run is incomplete |
-| 3 | there is a difference that is not listed |
+| 3 | there is a difference that is not listed, or a request that Rust lets pass because of an earlier difference |
 | 4 | somebody has to agree to a listed difference |
 | 5 | the run is complete, but some requests were not compared |
 | 0 | all requests were compared, and every difference is listed |
+
+With `--sequence`, a listed difference or a limit can change the state, and later requests then have other numbers. `other only because of the state` counts the ones that are the same with the state of C++. Their verdicts are still those with our own state. The state of C++ is computed again from what C++ found in each request, and its numbers are compared after each verdict, also the mean and the variance.
 
 C++ records a long value in parts, and nothing marks the last one. The parts are joined up to the length of the value of Rust. `with joined parts of C++` counts these requests, because two values with the same name can look like the parts of one. A join is doubtful if the value needs fewer records: one for each 65,536 bytes that have begun. Then the last record can also be a value that Rust did not report. `with doubtful joins` counts these requests, whatever their result is, and names the first 20 ids. If nothing else differs, they are under `equal but for doubtful joins` and not under `equal`.
 
@@ -142,7 +145,9 @@ C++ records a long value in parts, and nothing marks the last one. The parts are
 oas-eval judge --cases cases.jsonl --model waap.data --switch long-values=overlapping:64 --confidence high --state fresh
 ```
 
-It prints the blocked requests of each class, the ids whose verdict the switch changes, and the CPU time. With `--state sequence` the state goes on from request to request, and each site is a client of its own. A wrong name or value of a switch lists the known ones.
+It prints the blocked requests of each class, the ids whose verdict the switch changes, and the CPU time. With `--state sequence` the state goes on from request to request, and each site is a client of its own. Several switches stand in one option, with commas between them. A wrong name or value of a switch lists the known ones.
+
+`--incomplete block` also blocks a request over a limit in the run with the switch. The run without it always has `report`. The option stands in place of `--switch` or beside it, and the output begins with the chosen values.
 
 ## Fuzz the decoders
 
@@ -152,7 +157,7 @@ The targets of the decoders cut an input into pieces and check that nothing cras
 cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
 ```
 
-`cargo +nightly fuzz list` names all targets; those for the engine load the model. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
+`cargo +nightly fuzz list` names all targets; those for the engine load the model. `inspect` and `scan` need the option `-len_control=0`, or a short run sees almost empty requests. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
 
 ## Measure the decoders
 

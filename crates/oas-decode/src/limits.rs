@@ -18,7 +18,8 @@ pub struct Limits {
     pub layers: u8,
     /// Bytes the decoders produce.
     pub output_bytes: u64,
-    /// Output bytes per input byte, once there are more than 64 KiB of output.
+    /// Output bytes for each byte of its base, see `Budget::give`, once there are more than 64 KiB
+    /// of output.
     pub ratio: u32,
     /// Bytes looked at, counted again each time.
     pub work_bytes: u64,
@@ -29,8 +30,8 @@ impl Default for Limits {
         Self {
             body_bytes: 1024 * 1024,
             depth: 40,
-            fields: 10_000,
-            layers: 7,
+            fields: 16_384,
+            layers: 8,
             output_bytes: 8 * 1024 * 1024,
             ratio: 32,
             work_bytes: 64 * 1024 * 1024,
@@ -57,6 +58,8 @@ pub struct Budget {
     input: u64,
     /// Counted before `begin_body`.
     input_of_head: u64,
+    /// Bytes counted by `give`.
+    given: u64,
     output: u64,
     /// Bytes counted by `repeat`.
     repeated: u64,
@@ -68,6 +71,16 @@ pub struct Budget {
     layers_hit: bool,
     /// `Output` or `Ratio`, whichever was hit first.
     output_hit: Option<LimitKind>,
+    share: Option<Share>,
+}
+
+/// A part of the work that one task may use.
+#[derive(Debug)]
+struct Share {
+    left: u64,
+    used: u64,
+    /// Something did not fit.
+    is_hit: bool,
 }
 
 impl Budget {
@@ -83,6 +96,7 @@ impl Budget {
             },
             input: 0,
             input_of_head: 0,
+            given: 0,
             output: 0,
             repeated: 0,
             work: 0,
@@ -92,6 +106,7 @@ impl Budget {
             layers: 0,
             layers_hit: false,
             output_hit: None,
+            share: None,
         }
     }
 
@@ -112,10 +127,17 @@ impl Budget {
     }
 
     /// From here on the body is read. `body_bytes` holds for the head and for the body, each alone.
-    /// All other counters go on, and `ratio` depends on the input of both.
+    /// All other counters go on, and the base of `ratio` is taken from both.
     pub fn begin_body(&mut self) {
         self.input_of_head = self.input_of_head.saturating_add(self.input);
         self.input = 0;
+    }
+
+    /// Counts the bytes of a value that `Deep` gets. A decoder counts them as input only if it gets
+    /// them too, so they are the base of `ratio` where they are more. They are no input for
+    /// `body_bytes`. Call it before `output` for the same bytes.
+    pub(crate) fn give(&mut self, n: usize) {
+        self.given = self.given.saturating_add(bytes(n));
     }
 
     /// Counts `data` as input and as work, in an inner layer only as work. Returns the part that
@@ -125,6 +147,8 @@ impl Budget {
     /// the input into pieces.
     pub(crate) fn accept<'a>(&mut self, data: &'a [u8]) -> (&'a [u8], Result<(), LimitKind>) {
         let work_left = self.limits.work_bytes.saturating_sub(self.work);
+        let share_left = self.share.as_ref().map_or(u64::MAX, |share| share.left);
+        let work_left = work_left.min(share_left);
         let body_left = if self.is_inner() {
             u64::MAX
         } else {
@@ -148,8 +172,10 @@ impl Budget {
         }
         let limit = self.limits.output_bytes.saturating_sub(self.repeated);
         let result = add(&mut self.output, bytes(n), limit, LimitKind::Output).and_then(|()| {
+            // Not the sum, because most bytes are in both.
             let input = self.input.saturating_add(self.input_of_head);
-            let allowed = input.saturating_mul(u64::from(self.limits.ratio));
+            let base = input.max(self.given);
+            let allowed = base.saturating_mul(u64::from(self.limits.ratio));
             if self.output > RATIO_FREE_BYTES && self.output > allowed {
                 Err(LimitKind::Ratio)
             } else {
@@ -173,13 +199,44 @@ impl Budget {
     }
 
     /// Counts bytes that are looked at.
+    ///
+    /// What does not fit an open share must not be done, so it counts nothing.
     pub fn work(&mut self, n: usize) -> Result<(), LimitKind> {
+        if let Some(share) = &mut self.share {
+            let left = share.left.checked_sub(bytes(n));
+            let Some(left) = left.filter(|_| !share.is_hit) else {
+                share.is_hit = true;
+                return Err(LimitKind::Work);
+            };
+            share.left = left;
+            share.used = share.used.saturating_add(bytes(n));
+        }
         add(
             &mut self.work,
             bytes(n),
             self.limits.work_bytes,
             LimitKind::Work,
         )
+    }
+
+    /// Bytes of work that were counted so far.
+    pub fn work_used(&self) -> u64 {
+        self.work
+    }
+
+    /// Until `end_share`, only so many more bytes of work fit. `work_bytes` still holds. If
+    /// something did not fit, nothing more fits. A share that is still open ends.
+    pub fn begin_share(&mut self, bytes: u64) {
+        self.share = Some(Share {
+            left: bytes,
+            used: 0,
+            is_hit: false,
+        });
+    }
+
+    /// From here on only `work_bytes` holds. Returns the work that was counted in the share.
+    pub fn end_share(&mut self) -> u64 {
+        self.share.take().map_or(0, |share| share.used)
     }
 
     /// Counts one field.

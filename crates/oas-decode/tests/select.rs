@@ -9,8 +9,8 @@ use std::cell::Cell;
 
 use oas_decode::{
     Budget, Choice, Context, Decoder, FileType, Format, Json, LearnedTypes, LimitKind, Limits,
-    Location, LongValues, Place, SampleType, Samples, Sink, Skipped, Stats, TypeSet, ValueKind,
-    detect, select,
+    Location, LongValues, PartHeaders, Place, SampleType, Samples, Sink, Skipped, Stats, TypeSet,
+    ValueKind, detect, select,
 };
 use oas_decode::{ContentType, Location::*};
 use regex::bytes::Regex;
@@ -121,6 +121,7 @@ impl Given<'_> {
             samples: &calls,
             learned: &calls,
             long_values: LongValues::Parts,
+            part_headers: PartHeaders::Ignored,
         };
         let result = select(self.value, &self.stats(), &place, &context, budget);
         let counts = [&calls.types, &calls.binary, &calls.learned].map(Cell::get);
@@ -1040,6 +1041,7 @@ fn the_statistics_decide_not_the_value() {
         samples: &calls,
         learned: &calls,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
     };
     let stats = Stats::of(b"a=1&b=2");
     let mut budget = Budget::new(Limits::default());

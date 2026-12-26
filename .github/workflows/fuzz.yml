@@ -82,6 +82,9 @@ jobs:
           for target in $TARGETS; do
             options=(-max_total_time="$SECONDS_PER_TARGET" -print_final_stats=1)
             if [ -f "fuzz/$target.dict" ]; then options+=(-dict="fuzz/$target.dict"); fi
+            # libFuzzer raises the length of its inputs slowly. In a short run these two would see
+            # little more than the settings, which take the first bytes of each input.
+            case "$target" in inspect | scan) options+=(-len_control=0) ;; esac
             echo "::group::$target"
             # Without --target, this cargo-fuzz builds for musl, where the sanitizer does not work.
             cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- "${options[@]}" || failed="$failed $target"

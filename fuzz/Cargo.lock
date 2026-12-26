@@ -173,6 +173,15 @@ dependencies = [
  "libfuzzer-sys",
  "oas-decode",
  "oas-engine",
+ "oas-learn",
+]
+
+[[package]]
+name = "oas-learn"
+version = "0.1.0"
+dependencies = [
+ "oas-decode",
+ "oas-engine",
 ]
 
 [[package]]

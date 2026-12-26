@@ -13,8 +13,8 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use oas_decode::{
     Budget, ContentType, Context, Deep, FileType, Format, Leaf, LeafSink, LearnedTypes, LimitKind,
-    Limits, Location, LongValues, Note, Outcome, SampleType, Samples, Skipped, Split, TypeSet,
-    Window,
+    Limits, Location, LongValues, Note, Outcome, PartHeaders, SampleType, Samples, Skipped, Split,
+    TypeSet, Window,
 };
 use oas_decode::{Location::*, Outcome::*};
 
@@ -114,6 +114,7 @@ struct At {
     content_type: ContentType,
     boundary: bool,
     learned: Option<SampleType>,
+    long_values: LongValues,
 }
 
 fn at(location: Location, name: &'static str) -> At {
@@ -123,6 +124,7 @@ fn at(location: Location, name: &'static str) -> At {
         content_type: ContentType::Unknown,
         boundary: false,
         learned: None,
+        long_values: LongValues::Parts,
     }
 }
 
@@ -132,6 +134,7 @@ const BODY: At = At {
     content_type: ContentType::Unknown,
     boundary: false,
     learned: None,
+    long_values: LongValues::Parts,
 };
 
 const FORM: At = At {
@@ -173,7 +176,8 @@ impl At {
             boundary: self.boundary.then_some(b"B"),
             samples: types,
             learned: types,
-            long_values: LongValues::Parts,
+            long_values: self.long_values,
+            part_headers: PartHeaders::Ignored,
         };
         let mut items = Items::default();
         let mut deep = Deep::new(self.name.as_bytes());
@@ -838,7 +842,7 @@ fn layers(text: &str, count: usize) -> String {
 }
 
 #[test]
-fn the_eighth_layer_is_a_leaf_and_incomplete() {
+fn the_ninth_layer_is_a_leaf_and_incomplete() {
     let mut budget = Budget::new(Limits::default());
     let mut run = |value: &str| {
         let (items, outcome) = param().pieces([value.as_bytes()], &mut budget);
@@ -847,18 +851,18 @@ fn the_eighth_layer_is_a_leaf_and_incomplete() {
         (texts(&found), depths, outcome)
     };
     let pair = "a=x y&b=2";
-    // The pair is in the sixth layer, its fields are in the seventh.
-    let name = "q.k.k.k.k.k";
+    // The pair is in the seventh layer, its fields are in the eighth.
+    let name = "q.k.k.k.k.k.k";
     let (a, b) = (format!("{name}.a"), format!("{name}.b"));
     assert_eq!(
-        run(&layers("a=x%20y&b=2", 5)),
-        (pairs(&[(&a, "x y"), (&b, "2")]), vec![6, 6], Complete)
+        run(&layers("a=x%20y&b=2", 6)),
+        (pairs(&[(&a, "x y"), (&b, "2")]), vec![7, 7], Complete)
     );
     let limit = Incomplete(LimitKind::Layers);
     let name = format!("{name}.k.k");
     assert_eq!(
-        run(&layers(pair, 7)),
-        (pairs(&[(&name, pair)]), vec![7], limit)
+        run(&layers(pair, 8)),
+        (pairs(&[(&name, pair)]), vec![8], limit)
     );
     // The limit stays hit.
     assert_eq!(run("a=1&b=2"), (pairs(&[("q", "a=1&b=2")]), vec![0], limit));
@@ -876,7 +880,7 @@ fn a_value_that_stays_the_same_is_complete() {
     let last = |at: At, value: &str| {
         let found = at.found(value);
         assert_eq!(found.len(), 1, "{value}");
-        assert_eq!(found[0].depth, 7, "{value}");
+        assert_eq!(found[0].depth, 8, "{value}");
         texts(&found).remove(0)
     };
     let leaf = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -885,7 +889,7 @@ fn a_value_that_stays_the_same_is_complete() {
         assert_eq!(last(param(), value), leaf("q", value));
     }
     // The statistics see a `|` that the split does not find. Here the name gets longer.
-    let name = format!("q{}", ".pipe".repeat(7));
+    let name = format!("q{}", ".pipe".repeat(8));
     assert_eq!(last(param(), "a&#124;b"), leaf(&name, "a&#124;b"));
     // The values after it are taken apart as usual.
     let found = BODY.found(r#"{"k":"100%","l":"x=1&y=2"}"#);
@@ -893,23 +897,23 @@ fn a_value_that_stays_the_same_is_complete() {
     assert_eq!(texts(&found), expected);
     // An own name with an operator that repeats.
     let found = at(UrlParam, "x[$ne]").found("{bcdef:12}");
-    assert_eq!(found.last().unwrap().depth, 7);
+    assert_eq!(found.last().unwrap().depth, 8);
 }
 
 #[test]
-fn a_value_that_still_changes_in_the_eighth_layer_is_incomplete() {
+fn a_value_that_still_changes_in_the_ninth_layer_is_incomplete() {
     let limit = Incomplete(LimitKind::Layers);
     let run = |value: &str| param().limited(value, Limits::default());
     let expected = (pairs(&[("q", "aA")]), Complete);
-    assert_eq!(run(&percent_layers("a%41", 5)), expected);
-    let expected = (pairs(&[("q", "aA")]), limit);
     assert_eq!(run(&percent_layers("a%41", 6)), expected);
-    let expected = (pairs(&[("q", "a%41")]), limit);
+    let expected = (pairs(&[("q", "aA")]), limit);
     assert_eq!(run(&percent_layers("a%41", 7)), expected);
+    let expected = (pairs(&[("q", "a%41")]), limit);
+    assert_eq!(run(&percent_layers("a%41", 8)), expected);
     // The value around it was Base64. Its text did not go through the Base64 test itself.
     let text = base64(b"hello-world-100%");
-    assert_eq!(run(&layers(&text, 5)).1, Complete);
-    let (found, outcome) = run(&layers(&text, 6));
+    assert_eq!(run(&layers(&text, 6)).1, Complete);
+    let (found, outcome) = run(&layers(&text, 7));
     assert_eq!((&*found[0].1, outcome), ("hello-world-100%", limit));
 }
 
@@ -918,11 +922,11 @@ fn only_the_same_value_in_the_same_place_is_a_repetition() {
     let limit = Incomplete(LimitKind::Layers);
     let run = |at: At, value: &str| at.limited(value, Limits::default()).1;
     // The own name changes from `k` to `pipe`.
-    assert_eq!(run(param(), &layers("a&#124;b", 5)), Complete);
-    assert_eq!(run(param(), &layers("a&#124;b", 6)), limit);
+    assert_eq!(run(param(), &layers("a&#124;b", 6)), Complete);
+    assert_eq!(run(param(), &layers("a&#124;b", 7)), limit);
     // The value around it has more than one part.
     let long = format!("a&#124;b{}", "a".repeat(PART));
-    let nested = (0..6).fold(long, |value, _| {
+    let nested = (0..7).fold(long, |value, _| {
         format!(r#"{{"pipe":{}}}"#, json_text(&value))
     });
     assert_eq!(run(BODY, &nested), limit);
@@ -935,7 +939,7 @@ fn only_the_same_value_in_the_same_place_is_a_repetition() {
             break digits;
         }
     };
-    let nested = (0..7).fold(digits, |value, _| gzip(&value));
+    let nested = (0..8).fold(digits, |value, _| gzip(&value));
     assert_eq!(BODY.limited(nested, Limits::default()).1, limit);
     // At depth 2 a cookie can have a text before JSON, at depth 1 it can not.
     let limits = |layers| Limits {
@@ -980,9 +984,9 @@ fn a_name_with_other_learned_types_is_no_repetition() {
         let mut budget = Budget::new(Limits::default());
         param().run(&types, [&b"a&#124;b"[..]], &mut budget).1
     };
-    // In the eighth layer the name is the one that was learned.
-    assert_eq!(run(7), Incomplete(LimitKind::Layers));
-    assert_eq!(run(8), Complete);
+    // In the ninth layer the name is the one that was learned.
+    assert_eq!(run(8), Incomplete(LimitKind::Layers));
+    assert_eq!(run(9), Complete);
 }
 
 #[test]
@@ -1058,6 +1062,7 @@ fn a_long_value_is_cut_into_windows_of_65536_bytes() {
         samples: &types,
         learned: &types,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
     };
     let (mut budget, mut items) = (Budget::new(Limits::default()), Items::default());
     let mut deep = Deep::new(b"");
@@ -1444,6 +1449,88 @@ fn every_cut_gives_the_same_leaves() {
     );
 }
 
+/// A text that `base64` makes `length` bytes long.
+fn words(length: usize) -> Vec<u8> {
+    let bytes = b"word ".iter().copied().cycle();
+    bytes.take(length / 4 * 3).collect()
+}
+
+#[test]
+fn a_value_that_gets_shorter_does_not_hit_the_ratio() {
+    let header = at(Header, "x-a");
+    for length in [66_668, 120_000, 800_000] {
+        let decoded = words(length);
+        let value = base64(&decoded);
+        assert_eq!(value.len(), length);
+        for at in [BODY, header] {
+            // `found` expects that the value is complete.
+            let found = at.found(&value);
+            // The middle parts of a body are not decoded, see step 4.
+            if length < 2 * PART || at.location == Header {
+                let joined: Vec<u8> = found.into_iter().flat_map(|leaf| leaf.value).collect();
+                assert!(joined == decoded, "{:?}, {length} bytes", at.location);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_value_that_grows_in_layers_hits_the_ratio() {
+    let of_length = |mib: usize| gzip(&vec![b'a'; mib * 1024 * 1024]);
+    let twice = gzip(&of_length(8));
+    assert!(twice.len() < 200, "{}", twice.len());
+    for value in [of_length(1), of_length(8), twice] {
+        let (_, outcome) = BODY.limited(&value, Limits::default());
+        assert_eq!(outcome, Incomplete(LimitKind::Ratio), "{}", value.len());
+    }
+}
+
+#[test]
+fn the_ratio_does_not_depend_on_cuts_around_65536_bytes() {
+    let mut random = Random(26);
+    let (mut complete, mut hit) = (0, 0);
+    for round in 0..400 {
+        // One to three parts, and lengths at which a part is just full.
+        let length = PART * (1 + round % 3) + random.pick(&[0, 4, 8, 20_000]);
+        // Base64 gets shorter. Pairs inside pairs grow while they are read.
+        let value = if random.below(2) == 0 {
+            base64(&words(length)).into_bytes()
+        } else {
+            let pairs = format!("a=x%3D{}%26y%3D2&", "word".repeat(200)).into_bytes();
+            pairs.into_iter().cycle().take(length).collect()
+        };
+        let limits = Limits {
+            ratio: random.below(3) as u32,
+            ..Limits::default()
+        };
+        let at = random.pick(&[BODY, param()]);
+        let mut budget = Budget::new(limits);
+        let whole = at.pieces([&*value], &mut budget);
+        let near = |random: &mut Random| {
+            let end = PART * (1 + random.below(3));
+            (end + random.below(9) - 4).min(value.len())
+        };
+        let mut cuts = [0; 6].map(|_| near(&mut random));
+        cuts.sort_unstable();
+        let (mut pieces, mut from) = (Vec::new(), 0);
+        for to in cuts.into_iter().chain([value.len()]) {
+            pieces.push(&value[from..to]);
+            from = to;
+        }
+        let mut other = Budget::new(limits);
+        assert!(whole == at.pieces(pieces, &mut other), "{length}: {cuts:?}");
+        assert_eq!(format!("{budget:?}"), format!("{other:?}"));
+        match whole.1 {
+            Incomplete(kind) => {
+                assert_eq!(kind, LimitKind::Ratio);
+                hit += 1;
+            }
+            _ => complete += 1,
+        }
+    }
+    assert!(complete > 100 && hit > 50, "{complete} {hit}");
+}
+
 #[test]
 fn each_open_layer_and_level_is_closed() {
     let mut random = Random(23);
@@ -1635,4 +1722,299 @@ fn a_limit_anywhere_in_a_long_value_loses_nothing() {
     let (first, last) = form.split_at(PART);
     let (last, end) = last.split_at(PART);
     assert_eq!(found, self::pairs(&[("", first), ("", last), ("", end)]));
+}
+
+/// `at` with parts that overlap.
+fn overlapping(at: At, bytes: usize) -> At {
+    At {
+        long_values: LongValues::Overlapping { bytes },
+        ..at
+    }
+}
+
+/// A text without a repetition, which no decoder takes.
+fn numbers(length: usize) -> String {
+    let mut text: String = (0..=length / 8).map(|at| format!("{at:07} ")).collect();
+    text.truncate(length);
+    text
+}
+
+/// The leaves without the bytes that they have from the part before.
+fn without_overlap(mut found: Vec<Found>, bytes: usize) -> Vec<Found> {
+    for leaf in &mut found {
+        if matches!(leaf.window, Window::Middle | Window::Last) {
+            leaf.value.drain(..bytes);
+        }
+    }
+    found
+}
+
+/// The leaves without an overlap of 1,024 bytes, and without the ones that are there only for a
+/// border. Also gives the number of these.
+fn without_borders(found: Vec<Found>, parts: &[Found]) -> (Vec<Found>, usize) {
+    let all = found.len();
+    let mut rest = Vec::new();
+    for (leaf, plain) in found.iter().zip(without_overlap(found.clone(), 1024)) {
+        let is_part = parts.get(rest.len()) == Some(&plain);
+        let is_border = leaf.window != Window::Only && leaf.value.len() <= 2 * 1024;
+        if is_part || !is_border {
+            rest.push(plain);
+        }
+    }
+    let borders = all - rest.len();
+    (rest, borders)
+}
+
+#[test]
+fn windows_overlap_by_1024_bytes() {
+    use Window::{First, Last, Middle, Only};
+    type Place = (Window, usize, usize);
+    let cases: [(usize, &[Place]); 5] = [
+        (PART, &[(Only, 0, PART)]),
+        (PART + 1, &[(First, 0, PART), (Last, 64_512, PART + 1)]),
+        (70_000, &[(First, 0, PART), (Last, 64_512, 70_000)]),
+        (2 * PART, &[(First, 0, PART), (Last, 64_512, 2 * PART)]),
+        (
+            200_000,
+            &[
+                (First, 0, PART),
+                (Middle, 64_512, 2 * PART),
+                (Middle, 130_048, 3 * PART),
+                (Last, 195_584, 200_000),
+            ],
+        ),
+    ];
+    let body = overlapping(BODY, 1024);
+    for (length, windows) in cases {
+        let value = numbers(length);
+        let expected: Vec<_> = windows
+            .iter()
+            .map(|(window, start, end)| (*window, value[*start..*end].to_owned()))
+            .collect();
+        let windows = |found: Vec<Found>| -> Vec<_> {
+            let found = found.into_iter();
+            found
+                .map(|leaf| (leaf.window, String::from_utf8(leaf.value).unwrap()))
+                .collect()
+        };
+        assert!(windows(body.found(&value)) == expected, "{length}");
+        let inner = format!(r#"{{"a":"{value}"}}"#);
+        assert!(windows(body.found(&inner)) == expected, "{length}");
+    }
+    // A decoder had the parts before they were leaves.
+    let value = format!(r#"{{"a":"{}"]"#, numbers(PART));
+    let found = body.found(&value);
+    let last = found.last().unwrap();
+    assert_eq!((last.depth, last.window), (0, Last));
+    assert_eq!(last.value, value.as_bytes()[PART - 1024..]);
+}
+
+#[test]
+fn an_overlap_is_shorter_than_a_part() {
+    let value = numbers(150_000);
+    assert!(overlapping(BODY, 0).items(&value) == BODY.items(&value));
+    let half = overlapping(BODY, PART / 2).items(&value);
+    for bytes in [PART, PART + 1, usize::MAX] {
+        assert!(overlapping(BODY, bytes).items(&value) == half, "{bytes}");
+    }
+    let most = overlapping(BODY, PART - 1).found(&value);
+    assert_eq!(most[1].value, value.as_bytes()[1..2 * PART]);
+}
+
+#[test]
+fn the_overlap_of_a_decoded_part_is_the_raw_text() {
+    let encoded = base64(numbers(PART / 4 * 3).as_bytes());
+    assert_eq!(encoded.len(), PART);
+    let decoded = numbers(PART / 4 * 3);
+    let raw = &encoded[PART - 1024..];
+    let url = overlapping(param(), 1024);
+    // After a decoded part.
+    let found = url.found(format!("{encoded}<a b>"));
+    let expected = pairs(&[("q.#base64", &decoded), ("q", &format!("{raw}<a b>"))]);
+    assert!(texts(&found) == expected);
+    // Before a decoded part. The raw text on the border is a leaf too.
+    let plain = numbers(PART);
+    let found = url.found(format!("{plain}aGVsbG8gd29ybGQ="));
+    let end = &plain[PART - 1024..];
+    let border = format!("{end}aGVsbG8gd29ybGQ=");
+    let joined = format!("{end}hello world");
+    assert!(texts(&found) == pairs(&[("q", &plain), ("q", &border), ("q.#base64", &joined)]));
+    assert_eq!(found[1].window, Window::Last);
+}
+
+#[test]
+fn a_border_before_a_part_that_is_taken_apart_is_a_leaf() {
+    let plain = numbers(PART);
+    let long = "x".repeat(2_000);
+    for end in [
+        "a;b;c",
+        "k=aGVsbG8gd29ybGQ=",
+        r#"a={"bcdef":"gh"}"#,
+        &format!("{long};b"),
+        &format!("{long}|b"),
+    ] {
+        let value = format!("{plain}{end}");
+        let mut found = overlapping(param(), 1024).items(&value);
+        let is_border =
+            |item: &Item| matches!(item, Item::Leaf(leaf) if leaf.window == Window::Last);
+        let at = found.iter().position(is_border).unwrap();
+        // It has at most 1,024 bytes of each part.
+        let border = &value[PART - 1024..value.len().min(PART + 1024)];
+        let expected = Found {
+            location: UrlParam,
+            name: b"q".to_vec(),
+            key: b"q".to_vec(),
+            value: border.into(),
+            depth: 0,
+            key_depth: 2,
+            split: None,
+            binary: false,
+            root: None,
+            window: Window::Last,
+        };
+        assert_eq!(found.remove(at), Item::Leaf(expected), "{end}");
+        // All else is as with `Parts`.
+        assert!(found == param().items(&value), "{end}");
+        assert!(leaves(found).len() > 1, "{end}");
+    }
+}
+
+#[test]
+fn a_border_has_a_leaf_also_beside_a_decoder() {
+    // The decoder does not get the second part, which is a name and a decoded value.
+    let first = format!(r#"{{"a":"{}"#, numbers(PART - 6));
+    let value = format!("{first}k=aGVsbG8gd29ybGQ=");
+    let border = format!("{}k=aGVsbG8gd29ybGQ=", &first[PART - 1024..]);
+    let found = overlapping(BODY, 1024).texts(&value);
+    assert!(found.contains(&(String::new(), text(border.as_bytes()))));
+    // After an error the parts are leaves, also the raw start of a decoded one.
+    let value = format!(r#"{first}{}"#, "aGVsbG8gd29ybGQ=");
+    let border = format!("{}aGVsbG8gd29ybGQ=", &first[PART - 1024..]);
+    let found = overlapping(BODY, 1024).texts(&value);
+    assert!(found.contains(&(String::new(), text(border.as_bytes()))));
+}
+
+#[test]
+fn a_border_leaf_counts_as_work_and_output() {
+    let value = format!("{}{};b", numbers(PART), "x".repeat(2_000));
+    let counts = |at: At, limits| {
+        let mut budget = Budget::new(limits);
+        let (items, outcome) = at.pieces([value.as_bytes()], &mut budget);
+        let output = counted("output", &budget) + counted("repeated", &budget);
+        (items, outcome, counted("work", &budget), output)
+    };
+    let all = Limits::default();
+    let (_, _, work, output) = counts(param(), all);
+    let (_, outcome, more_work, more_output) = counts(overlapping(param(), 1024), all);
+    assert_eq!(outcome, Complete);
+    assert_eq!(more_work, work + 2 * 1024);
+    assert_eq!(more_output, output + 2 * 1024);
+    let limits = Limits {
+        work_bytes: more_work as u64 - 1,
+        ..all
+    };
+    let (_, outcome, ..) = counts(overlapping(param(), 1024), limits);
+    assert_eq!(outcome, Incomplete(LimitKind::Work));
+}
+
+#[test]
+fn the_parts_without_their_overlap_are_the_value() {
+    let mut random = Random(30);
+    let lengths = [PART, PART + 1, 2 * PART, 2 * PART + 1];
+    let more: Vec<_> = (0..40).map(|_| random.below(5 * PART)).collect();
+    for length in lengths.into_iter().chain(more) {
+        let any = random.below(PART);
+        let bytes = random.pick(&[1, 64, 1024, any]);
+        let value = numbers(length);
+        let found = without_overlap(overlapping(BODY, bytes).found(&value), bytes);
+        let joined: Vec<u8> = found.into_iter().flat_map(|leaf| leaf.value).collect();
+        assert!(joined == value.as_bytes(), "{length} {bytes}");
+    }
+    // Also inside other values and after an error: all else is as with `Parts`.
+    let (mut long, mut borders) = (0, 0);
+    for _ in 0..5_000 {
+        let (at, value) = (random_place(&mut random), random_value(&mut random));
+        let budget = || Budget::new(Limits::default());
+        let (parts, outcome) = at.pieces([&*value], &mut budget());
+        let (items, other) = overlapping(at, 1024).pieces([&*value], &mut budget());
+        assert_eq!(outcome, other);
+        assert_eq!(other_notes(items.clone()), other_notes(parts.clone()));
+        let (found, parts) = (leaves(items), leaves(parts));
+        long += usize::from(found != parts);
+        let (found, extra) = without_borders(found, &parts);
+        borders += extra;
+        assert!(found == parts, "{}", value.escape_ascii());
+    }
+    assert!(long > 300, "{long}");
+    assert!(borders > 10, "{borders}");
+}
+
+#[test]
+fn the_windows_do_not_depend_on_the_pieces() {
+    let mut random = Random(31);
+    let (mut complete, mut incomplete) = (0, 0);
+    for _ in 0..4_000 {
+        let bytes = random.pick(&[0, 1, 64, 1024, PART / 2, PART]);
+        let at = overlapping(random_place(&mut random), bytes);
+        let mut value = random_value(&mut random);
+        if value.len() < PART {
+            // Up to four parts.
+            let start = numbers(random.below(3 * PART));
+            value = [start.as_bytes(), &value].concat();
+        }
+        let limits = random_limits(&mut random);
+        let mut budget = Budget::new(limits);
+        let whole = at.pieces([&*value], &mut budget);
+        let (mut pieces, mut rest) = (Vec::new(), &*value);
+        while !rest.is_empty() {
+            let most = random.pick(&[0, 7, 1024, PART + 1, 2 * PART]);
+            let (piece, after) = rest.split_at(random.below(most + 1).min(rest.len()));
+            pieces.push(piece);
+            rest = after;
+        }
+        let mut other = Budget::new(limits);
+        let cut = at.pieces(pieces, &mut other);
+        assert!(whole == cut, "{bytes} {limits:?}");
+        assert_eq!(format!("{budget:?}"), format!("{other:?}"));
+        match whole.1 {
+            Incomplete(_) => incomplete += 1,
+            _ => complete += 1,
+        }
+    }
+    assert!(
+        complete > 500 && incomplete > 500,
+        "{complete} {incomplete}"
+    );
+}
+
+#[test]
+fn the_overlap_counts_as_work_and_output() {
+    let value = numbers(4 * PART);
+    let counts = |at: At, limits| {
+        let mut budget = Budget::new(limits);
+        let (items, outcome) = at.pieces([value.as_bytes()], &mut budget);
+        let output = counted("output", &budget) + counted("repeated", &budget);
+        (items, outcome, counted("work", &budget), output)
+    };
+    let all = Limits::default();
+    let (_, _, work, output) = counts(BODY, all);
+    let (whole, outcome, more_work, more_output) = counts(overlapping(BODY, 1024), all);
+    assert_eq!(outcome, Complete);
+    assert_eq!(more_work, work + 3 * 1024);
+    assert_eq!(more_output, output + 3 * 1024);
+    // One byte less is a limit. No leaf is missing or shorter then.
+    let less = |n: usize| n as u64 - 1;
+    let of_work = Limits {
+        work_bytes: less(more_work),
+        ..all
+    };
+    let of_output = Limits {
+        output_bytes: less(more_output),
+        ..all
+    };
+    for (limits, kind) in [(of_work, LimitKind::Work), (of_output, LimitKind::Output)] {
+        let (items, outcome, ..) = counts(overlapping(BODY, 1024), limits);
+        assert_eq!(outcome, Incomplete(kind));
+        assert!(items == whole, "{kind:?}");
+    }
 }

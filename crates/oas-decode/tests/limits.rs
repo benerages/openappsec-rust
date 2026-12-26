@@ -12,8 +12,8 @@ fn defaults_are_the_documented_values() {
         Limits {
             body_bytes: 1_048_576,
             depth: 40,
-            fields: 10_000,
-            layers: 7,
+            fields: 16_384,
+            layers: 8,
             output_bytes: 8_388_608,
             ratio: 32,
             work_bytes: 67_108_864,
@@ -60,6 +60,69 @@ fn a_hit_limit_stays_hit() {
     });
     assert_eq!(b.work(5), Err(LimitKind::Work));
     assert_eq!(b.work(1), Err(LimitKind::Work));
+}
+
+fn with_work(work_bytes: u64) -> Budget {
+    Budget::new(Limits {
+        work_bytes,
+        ..Limits::default()
+    })
+}
+
+#[test]
+fn a_share_limits_the_work_until_it_ends() {
+    let mut b = with_work(100);
+    assert_eq!(b.work(10), Ok(()));
+    b.begin_share(5);
+    assert_eq!(b.work(5), Ok(()));
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+    // It stays hit, also for less.
+    assert_eq!(b.work(0), Err(LimitKind::Work));
+    assert_eq!(b.end_share(), 5);
+    // What did not fit was not done and does not count.
+    assert_eq!(b.work_used(), 15);
+    assert_eq!(b.work(85), Ok(()));
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+}
+
+#[test]
+fn nothing_fits_a_share_after_something_did_not() {
+    let mut b = with_work(100);
+    b.begin_share(5);
+    assert_eq!(b.work(6), Err(LimitKind::Work));
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+    assert_eq!((b.end_share(), b.work_used()), (0, 0));
+    // The next share is a new one.
+    b.begin_share(5);
+    assert_eq!(b.work(5), Ok(()));
+    assert_eq!(b.end_share(), 5);
+}
+
+#[test]
+fn the_limit_for_all_work_holds_inside_a_share() {
+    let mut b = with_work(10);
+    b.begin_share(1000);
+    assert_eq!(b.work(10), Ok(()));
+    assert_eq!(b.work(1), Err(LimitKind::Work));
+    b.end_share();
+    // This one stays hit.
+    assert_eq!(b.work(0), Err(LimitKind::Work));
+}
+
+#[test]
+fn a_decoder_reads_no_more_than_the_share() {
+    // Every cut gives the same count and the same outcome.
+    for cut in 0..=8 {
+        let (mut b, mut found) = (with_work(100), Collect::default());
+        b.begin_share(5);
+        let mut decoder = UrlEncoded::new(b'&');
+        let (first, second) = b"a=1&b=23".split_at(cut);
+        let _ = decoder.push(first, &mut b, &mut found);
+        let _ = decoder.push(second, &mut b, &mut found);
+        let outcome = decoder.finish(&mut b, &mut found);
+        assert_eq!(outcome, Outcome::Incomplete(LimitKind::Work), "{cut}");
+        assert!(b.end_share() <= 5, "{cut}");
+    }
 }
 
 #[test]
@@ -299,9 +362,9 @@ fn the_largest_depth_is_still_a_limit() {
 }
 
 #[test]
-fn the_eighth_layer_is_too_much() {
+fn the_ninth_layer_is_too_much() {
     let mut b = Budget::new(Limits::default());
-    for _ in 0..7 {
+    for _ in 0..8 {
         assert_eq!(b.enter_layer(), Ok(()));
     }
     assert_eq!(b.enter_layer(), Err(LimitKind::Layers));

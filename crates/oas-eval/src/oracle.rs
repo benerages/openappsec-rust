@@ -25,13 +25,23 @@ pub struct OracleHeader {
     /// The SHA-256 of the model.
     pub waap_data: String,
     pub state: String,
+    /// The SHA-256 of the exceptions, if there are any.
+    #[serde(default)]
+    pub policy: Option<String>,
+    /// `sequence`: the state goes on from one request to the next.
     pub isolate: String,
     pub char_signed: bool,
 }
 
 impl OracleHeader {
-    /// Whether the answers can be compared with a run that uses the model with this SHA-256.
-    pub fn check(&self, waap_data: &str) -> Result<(), String> {
+    /// Whether the answers can be compared with a run that uses the model and the exceptions with
+    /// these SHA-256, and whose state goes on or not.
+    pub fn check(
+        &self,
+        waap_data: &str,
+        policy: Option<&str>,
+        is_sequence: bool,
+    ) -> Result<(), String> {
         if self.tool != "request_oracle" || self.format != 1 {
             return Err(format!(
                 "the answers come from {} with the format {}, not from request_oracle with the format 1",
@@ -49,6 +59,20 @@ impl OracleHeader {
                 "the answers belong to the waap.data with the SHA-256 {}, the model has {waap_data}",
                 self.waap_data
             ));
+        }
+        if self.policy.as_deref() != policy {
+            let name = |hash: Option<&str>| hash.unwrap_or("none").to_owned();
+            return Err(format!(
+                "the answers have the exceptions {}, --policy has {}",
+                name(self.policy.as_deref()),
+                name(policy)
+            ));
+        }
+        if (self.isolate == "sequence") != is_sequence {
+            return Err(
+                "--sequence has to be given for both sides or for none: the state goes on or not"
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -275,14 +299,16 @@ pub struct UserLimits {
 }
 
 /// Whether a request is blocked, for each confidence.
+///
+/// The answers of a sequence have only `critical`. Then the others are `false`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verdicts {
     #[serde(deserialize_with = "is_block")]
     pub critical: bool,
-    #[serde(deserialize_with = "is_block")]
+    #[serde(default, deserialize_with = "is_block")]
     pub high: bool,
-    #[serde(deserialize_with = "is_block")]
+    #[serde(default, deserialize_with = "is_block")]
     pub medium: bool,
 }
 
@@ -306,9 +332,9 @@ impl Verdicts {
 pub struct BlockedAt {
     #[serde(deserialize_with = "nullable")]
     pub critical: Option<BlockPlace>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(default, deserialize_with = "nullable")]
     pub high: Option<BlockPlace>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(default, deserialize_with = "nullable")]
     pub medium: Option<BlockPlace>,
 }
 

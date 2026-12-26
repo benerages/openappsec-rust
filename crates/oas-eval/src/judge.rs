@@ -6,7 +6,7 @@ use std::fs;
 use std::io::BufRead;
 use std::time::Duration;
 
-use oas_decode::{Limits, LongValues};
+use oas_decode::{Limits, LongValues, PartHeaders};
 use oas_engine::{
     CleanHeaders, Confidence, Engine, HeaderValues, Model, NoExceptions, NoTrace, NothingLearned,
     RequestExceptions, RequestHead, Rules, Switches, ValueWork, WhenIncomplete,
@@ -69,11 +69,37 @@ pub fn count<'a>(judged: impl IntoIterator<Item = Judged<'a>>) -> Counts {
     counts
 }
 
-/// Changes one field of `switches`: `NAME=VALUE`, with `-` between the words. The error names
-/// what is known.
-pub fn parse_switch(text: &str, switches: Switches) -> Result<Switches, String> {
+/// Everything in which the two runs can differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub switches: Switches,
+    /// The engine does not know it, so it is not in `Switches`.
+    pub commit: CommitMode,
+    /// `Rules::incomplete`. `parse_switch` does not change it.
+    pub incomplete: WhenIncomplete,
+}
+
+impl Settings {
+    /// The behaviour of the C++ agent.
+    pub const CPP: Self = Self {
+        switches: Switches::CPP,
+        commit: CommitMode::Twice,
+        incomplete: WhenIncomplete::Report,
+    };
+
+    /// `CPP` and every improvement that was accepted so far.
+    pub const ACCEPTED: Self = Self {
+        switches: Switches::ACCEPTED,
+        ..Self::CPP
+    };
+}
+
+/// Changes one of the `settings`: `NAME=VALUE`, with `-` between the words. The error names what
+/// is known.
+pub fn parse_switch(text: &str, settings: Settings) -> Result<Settings, String> {
     let (name, value) = text.split_once('=').unwrap_or((text, ""));
-    let mut changed = switches;
+    let mut settings = settings;
+    let changed = &mut settings.switches;
     let known = match name {
         "header-values" => {
             let known = [("last", HeaderValues::Last), ("every", HeaderValues::Every)];
@@ -108,15 +134,26 @@ pub fn parse_switch(text: &str, switches: Switches) -> Result<Switches, String> 
             ];
             set(&mut changed.value_work, value, &known)
         }
+        "part-headers" => {
+            let known = [
+                ("ignored", PartHeaders::Ignored),
+                ("examined", PartHeaders::Examined),
+            ];
+            set(&mut changed.part_headers, value, &known)
+        }
+        "commit" => {
+            let known = [("twice", CommitMode::Twice), ("once", CommitMode::Once)];
+            set(&mut settings.commit, value, &known)
+        }
         _ => {
             return Err(format!(
                 "no switch has the name {name:?}. Known: header-values, clean-headers, \
-                 long-values, value-work"
+                 long-values, value-work, part-headers, commit"
             ));
         }
     };
     known.map_err(|known| format!("{name} has no value {value:?}. Known: {known}"))?;
-    Ok(changed)
+    Ok(settings)
 }
 
 /// The error has the known names.
@@ -145,7 +182,7 @@ pub enum StateMode {
 pub struct Options<'a> {
     pub model: &'a Model,
     /// Without and with the switch.
-    pub switches: [Switches; 2],
+    pub settings: [Settings; 2],
     pub confidence: Confidence,
     pub state: StateMode,
 }
@@ -177,15 +214,15 @@ pub fn judge(cases: impl BufRead, options: &Options<'_>) -> Result<Judgement, St
             return Ok(judgement);
         }
         let mut blocks = [Vec::new(), Vec::new()];
-        let runs = options.switches.iter().zip(&mut states).zip(&mut blocks);
+        let runs = options.settings.iter().zip(&mut states).zip(&mut blocks);
         let totals = judgement
             .cpu_time
             .iter_mut()
             .zip(&mut judgement.over_a_limit);
-        for (((switches, state), blocks), (total, over_a_limit)) in runs.zip(totals) {
+        for (((settings, state), blocks), (total, over_a_limit)) in runs.zip(totals) {
             let start = cpu_time();
             for case in &batch {
-                let (block, is_complete) = judge_one(case, options, *switches, state);
+                let (block, is_complete) = judge_one(case, options, *settings, state);
                 blocks.push(block);
                 if !is_complete {
                     increase(over_a_limit);
@@ -214,7 +251,7 @@ pub fn judge(cases: impl BufRead, options: &Options<'_>) -> Result<Judgement, St
 fn judge_one(
     case: &Case,
     options: &Options<'_>,
-    switches: Switches,
+    settings: Settings,
     state: &mut AssetState,
 ) -> (bool, bool) {
     let engine = Engine {
@@ -222,7 +259,7 @@ fn judge_one(
         learned: &NothingLearned,
         exceptions: &NoExceptions,
         limits: Limits::default(),
-        switches,
+        switches: settings.switches,
         any_score: false,
     };
     let headers: Vec<_> = case
@@ -249,9 +286,12 @@ fn judge_one(
         &client,
         &head,
         &case.body,
-        &rules(options.confidence),
+        &Rules {
+            incomplete: settings.incomplete,
+            ..rules(options.confidence)
+        },
         &mut |_| RequestExceptions::default(),
-        CommitMode::Twice,
+        settings.commit,
         &mut NoTrace,
     );
     let last = processed.last.as_ref();
@@ -259,7 +299,7 @@ fn judge_one(
     (block, processed.report.is_complete())
 }
 
-/// Blocks from this confidence on.
+/// Blocks from this confidence on. A limit is only reported.
 pub(crate) fn rules(confidence: Confidence) -> Rules {
     Rules {
         enabled: true,

@@ -118,6 +118,19 @@ pub(crate) fn next_token(rest: &[u8]) -> Option<(&[u8], &[u8])> {
     Some(rest.split_at_checked(len).unwrap_or((rest, &[])))
 }
 
+/// The input before the first control character in a string.
+pub(crate) fn without_control_byte(input: &[u8]) -> Option<&[u8]> {
+    let mut start = 0_usize;
+    for token in tokens(input) {
+        let control = token.iter().position(|byte| *byte < b' ');
+        if let Some(at) = control.filter(|_| token.starts_with(b"\"")) {
+            return input.get(..start.saturating_add(at));
+        }
+        start = start.saturating_add(token.len());
+    }
+    None
+}
+
 /// The input without the comment or the string that its end cuts. A space stands for it, because
 /// input of one byte has a rule of its own. The rest is complete only if this came after a complete
 /// value.

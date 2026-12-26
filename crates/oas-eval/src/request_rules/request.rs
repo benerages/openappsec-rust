@@ -13,7 +13,8 @@ use oas_decode::{
 use oas_engine::CleanHeaders;
 
 use super::deep::{
-    About, CPP_PART_BYTES, Found, Kind, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES, Rules, Value, Walk,
+    About, CPP_PART_BYTES, EIGHTH_LAYER, Found, Kind, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES,
+    Rules, Value, Walk,
 };
 use super::examine::{is_examined, unsigned_head};
 use crate::compare::Allowed;
@@ -76,6 +77,10 @@ fn explain_with(
     if !is_ours(&expected, &ours.values) || !is_examined(request, &expected, ours, !is_blocked) {
         return None;
     }
+    let has_eighth_layer = expected.iter().any(|found| found.eighth_layer);
+    if has_eighth_layer && !allowed.contains(EIGHTH_LAYER) {
+        return None;
+    }
 
     let is_blocked = cpp.blocked_at.critical == Some(BlockPlace::Head);
     let solve = |allowed: &BTreeSet<&'static str>| {
@@ -90,6 +95,9 @@ fn explain_with(
         if solve(&rules).is_none() {
             rules.insert(id);
         }
+    }
+    if has_eighth_layer {
+        rules.insert(EIGHTH_LAYER);
     }
     Some(rules)
 }
@@ -400,6 +408,7 @@ mod tests {
 
     use flate2::read::GzDecoder;
     use oas_engine::{FieldScore, Finding, Findings, Model, ScanOf, SkipReason};
+    use oas_learn::AssetState;
 
     use super::*;
     use crate::compare_requests::{Level, Recorded, RecordedScan, record};
@@ -454,8 +463,9 @@ mod tests {
     }
 
     /// A request of the golden file `request` for each rule. Some need more than one.
-    const KNOWN: [(&str, u64); 18] = [
+    const KNOWN: [(&str, u64); 19] = [
         ("depth-lost", 4491),
+        ("eighth-layer", 3129),
         ("empty-part", 3675),
         ("long-name", 3079),
         ("long-value-parts", 3655),
@@ -476,7 +486,7 @@ mod tests {
     ];
 
     /// The same for the golden file `request_pieces`.
-    const KNOWN_IN_PIECES: [(&str, u64); 8] = [
+    const KNOWN_IN_PIECES: [(&str, u64); 9] = [
         ("confluence-trailing-byte", 1),
         ("json-cut-end", 2),
         ("empty-part", 5),
@@ -485,6 +495,7 @@ mod tests {
         ("long-value-parts", 13),
         ("long-value-parts", 14),
         ("long-value-parts", 15),
+        ("json-control-byte", 16),
     ];
 
     #[test]
@@ -502,7 +513,7 @@ mod tests {
             let at = usize::try_from(number).unwrap() - 1;
             let (case, cpp) = (&cases[at], &answers[at]);
             assert_eq!((case.id, cpp.id), (number, number));
-            let ours = record(case, cpp, &Setup::new(&MODEL));
+            let ours = record(case, cpp, &Setup::new(&MODEL), &mut AssetState::new());
             let found = explained(case, cpp, &ours, all_ids()).unwrap();
             assert!(found.contains(id), "{number}: {found:?}");
             // Each entry is needed, and no other one.
@@ -660,7 +671,7 @@ mod tests {
             let cases: Vec<RequestCase> = read_lines(&format!("{name}.cases"));
             let answers: Vec<OracleRequest> = read_lines(&format!("{name}.oracle"));
             for (case, cpp) in cases.iter().zip(&answers) {
-                let ours = record(case, cpp, &setup);
+                let ours = record(case, cpp, &setup, &mut AssetState::new());
                 if ours.limit.is_some() || cpp.limits.which.is_some() {
                     continue;
                 }

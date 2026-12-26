@@ -54,6 +54,7 @@ fn the_cpp_switches_change_nothing() {
     assert_eq!(cpp.header_values, HeaderValues::Last);
     assert_eq!(cpp.clean_headers, CleanHeaders::Model);
     assert_eq!(cpp.long_values, oas_decode::LongValues::Parts);
+    assert_eq!(cpp.part_headers, oas_decode::PartHeaders::Ignored);
     assert_eq!(cpp.value_work, ValueWork::Unbounded);
 }
 

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use oas_decode::{Budget, LimitKind, base64};
 use regex::bytes::Regex;
 
-use crate::{HeaderValues, Signatures, Switches};
+use crate::{CleanHeaders, HeaderValues, Signatures, Switches};
 
 const BEARER: &[u8] = b"bearer ";
 const NEGOTIATE: &[u8] = b"negotiate ";
@@ -15,38 +15,81 @@ static UNSIGNED: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?-u)"alg"\s*:\s*"none""#).ok());
 
 /// The headers by their names in lower case, sorted by them.
-pub(crate) struct Headers<'a>(Vec<(Vec<u8>, &'a [u8])>);
+pub(crate) struct Headers<'a>(Vec<Header<'a>>);
+
+struct Header<'a> {
+    /// In lower case.
+    name: Vec<u8>,
+    value: &'a [u8],
+}
 
 impl<'a> Headers<'a> {
     pub(crate) fn new(headers: &[(&'a [u8], &'a [u8])], which: HeaderValues) -> Self {
         let headers = headers.iter();
         let mut sorted: Vec<_> = headers
-            .map(|(name, value)| (name.to_ascii_lowercase(), *value))
+            .map(|(name, value)| Header {
+                name: name.to_ascii_lowercase(),
+                value,
+            })
             .collect();
         // Equal names stay in their order.
-        sorted.sort_by(|(one, _), (other, _)| one.cmp(other));
-        if which == HeaderValues::Last {
-            sorted.dedup_by(|(name, value), (kept_name, kept_value)| {
-                let is_same = name == kept_name;
+        sorted.sort_by(|one, other| one.name.cmp(&other.name));
+        match which {
+            HeaderValues::Last => sorted.dedup_by(|header, kept| {
+                let is_same = are_equal(&header.name, &kept.name);
                 if is_same {
-                    *kept_value = *value;
+                    kept.value = header.value;
                 }
                 is_same
-            });
+            }),
+            // The last value stays the last one.
+            HeaderValues::Every => {
+                sorted.dedup_by(|header, kept| {
+                    are_equal(&header.name, &kept.name) && are_equal(header.value, kept.value)
+                });
+            }
         }
         Self(sorted)
     }
 
-    /// The last value of a header.
+    /// The last value of a header. The names are sorted, so few of them are compared.
     pub(crate) fn last(&self, name: &[u8]) -> Option<&'a [u8]> {
-        let mut headers = self.0.iter().rev();
-        headers
-            .find(|(other, _)| other == name)
-            .map(|(_, value)| *value)
+        let end = self.0.partition_point(|header| &*header.name <= name);
+        let header = self.0.get(end.checked_sub(1)?)?;
+        (header.name == name).then_some(header.value)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &'a [u8])> {
-        self.0.iter().map(|(name, value)| (&**name, *value))
+    /// The headers of each name, in the order of the names.
+    pub(crate) fn by_name(&self) -> impl Iterator<Item = Values<'_, 'a>> {
+        let groups = self
+            .0
+            .chunk_by(|one, other| are_equal(&one.name, &other.name));
+        groups.map(Values)
+    }
+}
+
+/// The comparison of two empty slices can take much longer than that of two short ones, so they are
+/// not compared. There can be a million of them.
+fn are_equal(one: &[u8], other: &[u8]) -> bool {
+    one.len() == other.len() && (one.is_empty() || one == other)
+}
+
+/// The headers of one name, in the order of the request. No value repeats the one before it.
+pub(crate) struct Values<'h, 'a>(&'h [Header<'a>]);
+
+impl<'h, 'a> Values<'h, 'a> {
+    /// In lower case.
+    pub(crate) fn name(&self) -> &'h [u8] {
+        self.0.first().map_or(b"", |header| &header.name)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.0.iter().map(|header| header.value)
+    }
+
+    /// Whether there are two different values.
+    pub(crate) fn are_several(&self) -> bool {
+        self.0.len() > 1
     }
 }
 
@@ -58,6 +101,9 @@ pub(crate) fn is_clean(
     switches: Switches,
     budget: &mut Budget,
 ) -> Result<bool, LimitKind> {
+    if switches.clean_headers == CleanHeaders::None {
+        return Ok(false);
+    }
     if matches!(name, b"x-newrelic-id" | b"x-newrelic-transaction") {
         return is_one_chunk_without_text(value, budget);
     }

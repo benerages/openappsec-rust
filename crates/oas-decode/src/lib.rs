@@ -32,7 +32,7 @@ pub use binary::BinaryText;
 pub use confluence::Confluence;
 pub use content_type::{ContentType, ContentTypeHeader};
 pub use context::{
-    Context, LearnedTypes, Location, LongValues, SampleType, Samples, Split, TypeSet,
+    Context, LearnedTypes, Location, LongValues, PartHeaders, SampleType, Samples, Split, TypeSet,
 };
 pub use decoder::Decoder;
 pub use deep::{Deep, Leaf, LeafSink, Note};

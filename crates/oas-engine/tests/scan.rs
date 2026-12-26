@@ -1,7 +1,12 @@
 //! Which steps a scan runs, what they add and what stays after a limit.
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -844,6 +849,409 @@ fn both_values_of_the_switch_act_the_same() {
             complete(&sample)
         );
     }
+}
+
+// `ValueWork::Bounded`.
+
+/// The most work and the most texts of one scan of so many bytes.
+fn shares(bytes: usize) -> (u64, u64) {
+    let limits = ValueWork::Bounded.limits().unwrap();
+    (limits.scan_work(bytes), limits.scan_texts(bytes))
+}
+
+/// A scan with its steps and the work that it counted.
+struct Counted {
+    scan: Scan,
+    steps: Vec<&'static str>,
+    work: u64,
+}
+
+fn counted(sample: &Sample<'_>, work: ValueWork) -> Counted {
+    let mut scratch = Scratch::default();
+    // No other limit is hit first.
+    let mut budget = budget(u64::MAX);
+    let scan = scan(sample, &SIGNATURES, work, &mut scratch, &mut budget);
+    Counted {
+        scan,
+        steps: scratch.steps().to_vec(),
+        work: budget.work_used(),
+    }
+}
+
+/// The bytes that the findings keep of what the patterns matched.
+fn kept(scan: &Scan) -> u64 {
+    let texts = scan.findings.iter().flat_map(|findings| {
+        let patterns = findings.patterns.values().flatten();
+        let lists = findings.keywords.iter().chain(&findings.regexes);
+        lists.chain(patterns).map(Vec::len)
+    });
+    u64::try_from(texts.sum::<usize>()).unwrap()
+}
+
+/// The bytes of a Base64 text.
+fn base64(text: &str) -> Vec<u8> {
+    let (mut out, mut bits, mut count) = (Vec::new(), 0_u32, 0);
+    for byte in text.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => break,
+        };
+        bits = (bits << 6 | u32::from(digit)) & 0xFFFF;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from(bits >> count & 0xFF).unwrap());
+        }
+    }
+    out
+}
+
+/// A value with what a sample needs.
+#[derive(Clone, Debug)]
+struct Owned {
+    value: Vec<u8>,
+    stage: Stage,
+    binary: bool,
+    split: Option<Split>,
+}
+
+impl Owned {
+    fn sample(&self) -> Sample<'_> {
+        Sample {
+            value: &self.value,
+            stage: self.stage,
+            binary: self.binary,
+            split: self.split,
+        }
+    }
+}
+
+/// All values of the golden file `apply`.
+fn golden_values() -> Vec<Owned> {
+    let path = "../oas-eval/tests/golden/apply.cases.jsonl.gz";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    let lines = BufReader::new(GzDecoder::new(File::open(path).unwrap())).lines();
+    let values = lines.filter_map(|line| {
+        let case: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let stage = match case.get("stage").unwrap().as_str().unwrap() {
+            "url" => Stage::Url,
+            "referer" => Stage::Referer,
+            "header" => Stage::Header,
+            "cookie" => Stage::Cookie,
+            "url_param" | "body" => Stage::Other,
+            // Responses have no switch.
+            _ => return None,
+        };
+        Some(Owned {
+            value: base64(case.get("value").unwrap().as_str().unwrap()),
+            stage,
+            binary: case.get("binary").unwrap().as_bool().unwrap(),
+            split: match case.get("split").unwrap().as_str() {
+                Some("sem") => Some(Split::Semicolon),
+                Some("pipe") => Some(Split::Pipe),
+                _ => None,
+            },
+        })
+    });
+    let values: Vec<_> = values.collect();
+    assert_eq!(values.len(), 18_100);
+    values
+}
+
+const STAGES: [Stage; 5] = [
+    Stage::Url,
+    Stage::Referer,
+    Stage::Header,
+    Stage::Cookie,
+    Stage::Other,
+];
+
+/// Values that are joined from the ones of `CASES` and from small pieces, some of them repeated.
+fn random_values(count: usize, most_repeats: usize) -> Vec<Owned> {
+    const PIECES: [&[u8]; 28] = [
+        b"/%c0%ae",
+        b"/%c1%9c",
+        b"%2f",
+        b"%g1",
+        b"0x41/",
+        b"0x2f",
+        b"%0a",
+        b"[aa]",
+        b"\",\"",
+        b"\" \"",
+        b"//c\n",
+        b"\t",
+        b"^",
+        b"a^",
+        b"sele^ct",
+        b"=",
+        b"--",
+        b";",
+        b" ",
+        b"abcdefghijklmnopq",
+        b"file.jpg",
+        b"../",
+        b"..2f",
+        b"/*",
+        b"'*",
+        b"\\",
+        b"%2525",
+        b"{a b}",
+    ];
+    let mut random = Random(31);
+    let values = (0..count).map(|_| {
+        let mut value = Vec::new();
+        for _ in 0..=random.below(6) {
+            let piece = if random.below(3) == 0 {
+                CASES[random.below(CASES.len())].value
+            } else {
+                PIECES[random.below(PIECES.len())]
+            };
+            value.extend(piece.repeat(1 + random.below(most_repeats)));
+        }
+        Owned {
+            value,
+            stage: STAGES[random.below(STAGES.len())],
+            binary: random.below(8) == 0,
+            split: [None, Some(Split::Semicolon), Some(Split::Pipe)][random.below(3)],
+        }
+    });
+    values.collect()
+}
+
+/// Values with one repeated unit behind a start that makes many steps run.
+fn expensive_values(bytes: usize) -> Vec<Owned> {
+    let start =
+        b"[aa]'* id //c\n ../..2f \" \" %g1 %c0%ae \"a\",\"b\" 0x41/ /%c1%9c ^sele^ct \t/*%2525";
+    let units: [&[u8]; 14] = [
+        b"a",
+        b"/*",
+        b"\\/",
+        b"[aa]'/**/",
+        b"0x41/",
+        b"0x41/%c0%ae%c1%1c^'\"",
+        b"%c0%ae",
+        b"%25",
+        b" .",
+        b"{a",
+        b"=a ",
+        b"\t\"",
+        b"^/",
+        b"",
+    ];
+    let mut values = Vec::new();
+    for unit in units {
+        for start in [&start[..], b""] {
+            for split in [None, Some(Split::Semicolon)] {
+                let mut value = start.to_vec();
+                while !unit.is_empty() && value.len() < bytes {
+                    value.extend(unit);
+                }
+                values.push(Owned {
+                    value,
+                    stage: Stage::Other,
+                    binary: false,
+                    split,
+                });
+            }
+        }
+    }
+    values
+}
+
+#[test]
+fn the_limits_for_values_are_the_documented_ones() {
+    assert_eq!(ValueWork::Unbounded.limits(), None);
+    let limits = ValueWork::Bounded.limits().unwrap();
+    assert_eq!(limits.request_work, 16_777_216);
+    assert_eq!(limits.names_work, 1_048_576);
+    assert_eq!(limits.request_texts, 8_388_608);
+    assert_eq!(shares(0), (4096, 65_536));
+    assert_eq!(shares(10), (4096 + 120, 65_536 + 40));
+}
+
+#[test]
+fn skipping_a_repeated_text_changes_nothing() {
+    let (mut skipped, mut stopped) = (0, 0);
+    let golden = golden_values();
+    let random = random_values(20_000, 3);
+    for owned in golden.iter().chain(&random) {
+        let sample = owned.sample();
+        let all = counted(&sample, ValueWork::Unbounded);
+        let ours = counted(&sample, ValueWork::Bounded);
+        assert_eq!(all.scan.outcome, Outcome::Complete);
+        assert!(ours.work <= all.work, "{owned:?}");
+        if ours.scan.outcome == Outcome::Complete {
+            assert_eq!((ours.scan, ours.steps), (all.scan, all.steps), "{owned:?}");
+            skipped += usize::from(ours.work < all.work);
+        } else {
+            stopped += 1;
+        }
+    }
+    assert!(skipped > 1000, "{skipped}");
+    assert_eq!(stopped, 0);
+}
+
+#[test]
+fn a_text_that_two_steps_make_is_searched_once() {
+    // Steps 10 and 16 both make `image`.
+    let value = b"i\"\"mage";
+    let sample = sample(value, Stage::Other, None);
+    let all = counted(&sample, ValueWork::Unbounded);
+    let ours = counted(&sample, ValueWork::Bounded);
+    assert_eq!(ours.steps, ["10 quotes", "16 quotes and space"]);
+    // `unescape`, the first pass, and one pass for each step or for both.
+    assert_eq!((all.work, ours.work), (7 + 7 + 5 + 5, 7 + 7 + 5));
+    assert_eq!((ours.scan, ours.steps), (all.scan, all.steps));
+}
+
+#[test]
+fn every_value_of_the_golden_files_is_within_its_share() {
+    let mut largest = (0.0, String::new());
+    for owned in golden_values() {
+        let ours = counted(&owned.sample(), ValueWork::Bounded);
+        assert_eq!(ours.scan.outcome, Outcome::Complete, "{owned:?}");
+        let bytes = owned.value.len();
+        assert!(ours.work <= shares(bytes).0, "{owned:?}");
+        assert!(kept(&ours.scan) <= shares(bytes).1, "{owned:?}");
+        // Shorter values live on the part that does not depend on the length.
+        if bytes >= 64 {
+            let work = u32::try_from(ours.work).unwrap();
+            let quotient = f64::from(work) / f64::from(u32::try_from(bytes).unwrap());
+            if quotient > largest.0 {
+                largest = (quotient, owned.value.escape_ascii().to_string());
+            }
+        }
+    }
+    println!("the largest quotient of work and length: {largest:?}");
+    assert!(largest.0 > 1.0 && largest.0 <= 12.0, "{largest:?}");
+}
+
+#[test]
+fn no_value_costs_more_than_its_share() {
+    let mut stopped = 0;
+    let values = [
+        random_values(1500, 300),
+        expensive_values(2_000),
+        expensive_values(70_000),
+    ];
+    for owned in values.iter().flatten() {
+        let ours = counted(&owned.sample(), ValueWork::Bounded);
+        let most = shares(owned.value.len()).0;
+        let context = || owned.value[..owned.value.len().min(200)].escape_ascii();
+        assert!(ours.work <= most, "{} {most} {}", ours.work, context());
+        if ours.scan.outcome == OVER_THE_LIMIT {
+            stopped += 1;
+            // Nothing more fitted, so the scan stopped close to its limit.
+            assert!(ours.work + 2 * u64::try_from(owned.value.len()).unwrap() + 100 > most);
+            // What was found so far stays, and it is no more than without the limit.
+            let all = counted(&owned.sample(), ValueWork::Unbounded);
+            assert!(all.work > most, "{}", context());
+            assert!(all.steps.starts_with(&ours.steps), "{}", context());
+        }
+    }
+    assert!(stopped > 10, "{stopped}");
+}
+
+#[test]
+fn the_share_of_a_value_does_not_change_the_other_limit() {
+    let value = [
+        &b"[aa]'* id //c\n ../..2f \" \" %g1"[..],
+        &b"/*".repeat(5_000),
+    ]
+    .concat();
+    let sample = sample(&value, Stage::Other, None);
+    let full = counted(&sample, ValueWork::Bounded).work;
+    for (limit, is_enough) in [(full, true), (full - 1, false)] {
+        let mut scratch = Scratch::default();
+        let mut budget = budget(limit);
+        let result = scan(
+            &sample,
+            &SIGNATURES,
+            ValueWork::Bounded,
+            &mut scratch,
+            &mut budget,
+        );
+        assert_eq!(result.outcome == Outcome::Complete, is_enough);
+        // The budget can still be used if only the share was used up.
+        assert_eq!(budget.work(0).is_ok(), is_enough);
+    }
+}
+
+/// Values whose patterns match long texts.
+fn long_matches(bytes: usize) -> Vec<Vec<u8>> {
+    let units: [&[u8]; 6] = [b"a", b" ", b"{a", b"a{b:c}", b"(select a from b)", b"<a "];
+    let starts: [&[u8]; 4] = [
+        b"",
+        b"{a $b ",
+        b"1 union select a /* ",
+        b"<script {{ ${ <% #{ http:// ;/bin/sh -c ' \" ( $( ` = file:// url( eval( ",
+    ];
+    let ends: [&[u8]; 2] = [
+        b" $a . b }} } %> ' \" ) ` from a.b where c=d -- \n",
+        b"/etc/passwd . php \r\n select from into outfile union all .exe </script>}",
+    ];
+    let mut values = Vec::new();
+    for unit in units {
+        for start in starts {
+            for end in ends {
+                values.push([start, &unit.repeat(bytes / unit.len()), end].concat());
+            }
+        }
+    }
+    values
+}
+
+#[test]
+fn a_short_form_is_long_enough_for_every_word_of_the_model() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
+    let model = GzDecoder::new(File::open(path).unwrap());
+    let model: serde_json::Value = serde_json::from_reader(model).unwrap();
+    let words = model.pointer("/waap_scores/keyword_data").unwrap();
+    let words = words.as_array().unwrap().iter();
+    // Kind 1 is a keyword, the others are pairs.
+    let words = words.filter(|word| word.pointer("/value/type").unwrap() == 1);
+    let lengths = words.map(|word| word.get("key").unwrap().as_str().unwrap().len());
+    assert_eq!(lengths.max(), Some(30));
+}
+
+#[test]
+fn kept_texts_are_bounded() {
+    let mut stopped = 0;
+    for value in long_matches(100_000) {
+        for stage in [Stage::Url, Stage::Other] {
+            let sample = sample(&value, stage, None);
+            let all = counted(&sample, ValueWork::Unbounded);
+            let ours = counted(&sample, ValueWork::Bounded);
+            let start = value[..60].escape_ascii();
+            // Of a long text that does not fit, 64 bytes and a space stay.
+            let short = ours.scan.findings.iter().flat_map(|findings| {
+                let patterns = findings.patterns.values().flatten();
+                let lists = findings.keywords.iter().chain(&findings.regexes);
+                lists.chain(patterns).filter(|text| text.len() <= 65)
+            });
+            let short = u64::try_from(short.map(Vec::len).sum::<usize>()).unwrap();
+            let most = shares(value.len()).1;
+            assert!(kept(&ours.scan) - short <= most, "{start}");
+            if ours.scan.outcome != Outcome::Incomplete(LimitKind::Output) {
+                continue;
+            }
+            stopped += 1;
+            if ours.steps != all.steps || ours.work > all.work {
+                continue;
+            }
+            // The matches still count: the same patterns, and as many keywords and regexes.
+            let (all, ours) = (all.scan.findings.unwrap(), ours.scan.findings.unwrap());
+            assert!(ours.patterns.keys().eq(all.patterns.keys()), "{start}");
+            assert_eq!(ours.keywords.len(), all.keywords.len(), "{start}");
+            assert_eq!(ours.regexes.len(), all.regexes.len(), "{start}");
+        }
+    }
+    assert!(stopped > 5, "{stopped}");
 }
 
 #[test]
