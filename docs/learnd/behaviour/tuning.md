@@ -124,6 +124,8 @@ What is missing is created when an insert reports it:
 
 After creating, the insert is tried again, at most 4 times, so 5 attempts in all. If the statement that creates something ends with `42P04`, `42P07` or `23505`, another connection was faster, and this is no error. Any other error ends the attempt.
 
+**Rust:** `42710` counts as this case too (`created-at-once`). PostgreSQL gives it if the table of another connection appears between its look at the name of the table and at the name of its type.
+
 The table, with the columns of `columns.tsv` in their order (shortened here):
 
 ```sql

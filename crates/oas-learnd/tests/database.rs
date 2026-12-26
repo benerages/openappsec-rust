@@ -381,7 +381,9 @@ fn a_missing_database_table_or_partition_is_created_once() {
     run(async {
         reset(UTC).await;
         let databases = [Arc::new(database(UTC)), Arc::new(database(UTC))];
-        for missing in ["", "DROP TABLE appsec", "DROP TABLE appsec_2026_12_26"] {
+        // Which error the slower ones get depends on the moment, so each case is there several times.
+        let tables = ["DROP TABLE appsec", "DROP TABLE appsec_2026_12_26"].repeat(50);
+        for missing in [vec![""], tables].concat() {
             if !missing.is_empty() {
                 let client = connect(UTC, NAME).await;
                 client.batch_execute(missing).await.unwrap();

@@ -9,8 +9,9 @@ use super::event::{ColumnType, columns};
 pub(super) const DATABASE: &str = "i2datatubeschemasecurityeventlogsv03";
 
 /// The errors of a statement that creates something, if another connection was faster: the database or the
-/// table is there, or its name was taken at the same time.
-pub(super) const ALREADY_THERE: [&str; 3] = ["42P04", "42P07", "23505"];
+/// table is there, or its name was taken at the same time. `42710` is about the type that each table has. It
+/// occurs if the table appears after its own name was looked up. Go does not take it as this case.
+pub(super) const ALREADY_THERE: [&str; 4] = ["42P04", "42P07", "23505", "42710"];
 
 pub(super) fn create_database() -> String {
     format!("CREATE DATABASE {DATABASE}")
