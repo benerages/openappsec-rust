@@ -431,6 +431,8 @@ const BAD: Variables<'_> = &[
     ("OAS_LEARND_LIMIT_PUT_BYTES", "0"),
     ("OAS_LEARND_LIMIT_TEXT_BYTES", "4294967296"),
     ("OAS_LEARND_LIMIT_JOB_TIME", "0"),
+    ("OAS_LEARND_LIMIT_CONNECTIONS", "65537"),
+    ("OAS_LEARND_LIMIT_HEADERS", "1025"),
 ];
 
 #[test]
@@ -445,6 +447,16 @@ fn a_bad_number_ends_with_78() {
         assert_eq!(messages.len(), 1, "{name}");
         assert!(messages[0].contains(name), "{name}");
     }
+}
+
+#[test]
+fn the_largest_limits_of_the_frame_are_good() {
+    let http = good(&[
+        ("OAS_LEARND_LIMIT_CONNECTIONS", "65536"),
+        ("OAS_LEARND_LIMIT_HEADERS", "1024"),
+    ])
+    .http;
+    assert_eq!((http.connections, http.headers), (65_536, 1024));
 }
 
 #[test]

@@ -501,7 +501,7 @@ A value of exactly the limit is still allowed (`limits`).
 | time for the head | 10 s | connection closed |
 | idle connection | 60 s | connection closed |
 
-`OAS_LEARND_LIMIT_<NAME>` changes some of them: `HEAD_BYTES`, `HEADERS`, `CONNECTIONS`, `HEAD_TIME` and `IDLE_TIME` of the frame, `PUT_BYTES` and `EVENTS_BYTES`. The others are fixed.
+`OAS_LEARND_LIMIT_<NAME>` changes some of them: `HEAD_BYTES`, `HEADERS`, `CONNECTIONS`, `HEAD_TIME` and `IDLE_TIME` of the frame, `PUT_BYTES` and `EVENTS_BYTES`. The others in this table are fixed. `TEXT_BYTES`, `FILE_UNPACKED`, `JOB_MEMORY`, `JOB_FILES`, `JOB_TIME` and `QUERY_TIME` change limits of `sync` and `tuning`. `CONNECTIONS` can be at most 65,536 and `HEADERS` at most 1024; a larger number ends the start with 78 (`bad-settings`).
 
 ## What the agent sends
 
