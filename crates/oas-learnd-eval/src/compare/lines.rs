@@ -2,10 +2,13 @@
 
 use std::io::BufRead;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
 use super::canonical::canonical;
 use crate::generate::{Answer, LineError, Lines, Written, Wrong};
+use crate::tree::value_of;
 
 /// The most runs of a sequence.
 const RUNS: u32 = 10_000;
@@ -34,6 +37,37 @@ pub enum Got {
     Answer(Answer),
     /// An answer over HTTP: status, `Content-Type` and body.
     Http(Vec<(&'static str, String)>),
+    /// A state that a service has sent: its `Content-Type`, and the file as the only one in `written`.
+    State(Option<String>, Answer),
+}
+
+impl Got {
+    /// The files or the value, if they can be compared by their meaning.
+    pub fn answer(&self) -> Option<&Answer> {
+        match self {
+            Self::Answer(answer) | Self::State(_, answer) => Some(answer),
+            Self::Http(_) => None,
+        }
+    }
+
+    /// The same with another content.
+    pub fn with(&self, answer: Answer) -> Self {
+        match self {
+            Self::State(content_type, _) => Self::State(content_type.clone(), answer),
+            _ => Self::Answer(answer),
+        }
+    }
+
+    /// Equal texts mean equal answers.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Answer(answer) => answer_text(answer),
+            Self::Http(parts) => format!("{parts:?}"),
+            Self::State(content_type, answer) => {
+                format!("{content_type:?}\n{}", answer_text(answer))
+            }
+        }
+    }
 }
 
 /// One of the different answers to a step.
@@ -107,11 +141,11 @@ fn masked(body: &str) -> String {
 }
 
 impl Alternative {
-    pub fn new(runs: Option<Vec<u32>>, answer: Answer) -> Self {
+    fn new(runs: Option<Vec<u32>>, got: Got) -> Self {
         Self {
             runs,
-            text: answer_text(&answer),
-            got: Got::Answer(answer),
+            text: got.text(),
+            got,
         }
     }
 }
@@ -128,7 +162,11 @@ impl Item {
 
     /// The answer of our code.
     pub fn of_ours(step: u64, answer: Answer) -> Self {
-        Self::single(step, String::new(), Alternative::new(None, answer))
+        Self::single(
+            step,
+            String::new(),
+            Alternative::new(None, Got::Answer(answer)),
+        )
     }
 
     /// The place of the answer that a run gave, for each run. `None` if a run has none or several.
@@ -158,6 +196,29 @@ impl Item {
     }
 }
 
+/// The file in the answer to a question for a state, `GET /api/T/A/<type>/remote/<file>`.
+fn state_of(
+    request: &str,
+    status: u16,
+    body: Option<&str>,
+    base64: Option<&str>,
+) -> Option<Answer> {
+    let path = request.strip_prefix("GET /api/")?;
+    let (_, name) = path.rsplit_once("/remote/")?;
+    if status != 200 || !["confidence.data", "data.data"].contains(&name) {
+        return None;
+    }
+    let bytes = match (body, base64) {
+        (Some(body), _) => body.as_bytes().to_vec(),
+        (None, base64) => STANDARD.decode(base64?).ok()?,
+    };
+    let (encoding, value) = value_of(&bytes);
+    Some(Answer {
+        written: Some(vec![Written(path.to_owned(), encoding.to_owned(), value)]),
+        ..Answer::default()
+    })
+}
+
 fn item(line: Line) -> Result<Item, Wrong> {
     if line.runs.is_some_and(|runs| runs > RUNS) {
         return Err(Wrong::Limit);
@@ -176,7 +237,7 @@ fn item(line: Line) -> Result<Item, Wrong> {
         } if runs > 0 && !answers.is_empty() => {
             let answers = answers.into_iter().map(|mut answer| {
                 let runs = answer.runs.take();
-                Alternative::new(runs, answer)
+                Alternative::new(runs, Got::Answer(answer))
             });
             Ok(Item {
                 step: line.step,
@@ -200,7 +261,7 @@ fn item(line: Line) -> Result<Item, Wrong> {
                 written: Some(tree),
                 ..Answer::default()
             };
-            let answer = Alternative::new(None, answer);
+            let answer = Alternative::new(None, Got::Answer(answer));
             Ok(Item::single(line.step, "tree".to_owned(), answer))
         }
         Line {
@@ -214,17 +275,17 @@ fn item(line: Line) -> Result<Item, Wrong> {
             tree: None,
             ..
         } if body.is_some() != base64.is_some() => {
-            let parts = vec![
-                ("status", status.to_string()),
-                ("content_type", format!("{content_type:?}")),
-                ("body", body.map(|body| masked(&body)).unwrap_or_default()),
-                ("base64", base64.unwrap_or_default()),
-            ];
-            let answer = Alternative {
-                runs: None,
-                text: format!("{parts:?}"),
-                got: Got::Http(parts),
+            let state = state_of(&request, status, body.as_deref(), base64.as_deref());
+            let got = match state {
+                Some(state) => Got::State(content_type, state),
+                None => Got::Http(vec![
+                    ("status", status.to_string()),
+                    ("content_type", format!("{content_type:?}")),
+                    ("body", body.map(|body| masked(&body)).unwrap_or_default()),
+                    ("base64", base64.unwrap_or_default()),
+                ]),
             };
+            let answer = Alternative::new(None, got);
             Ok(Item::single(line.step, request, answer))
         }
         _ => Err(Wrong::Fields),

@@ -12,6 +12,7 @@ use oas_learn_core::{
 use oas_learnd::sync::{self, Done, Kind, SyncError, SyncId, SyncSettings};
 use serde_json::Value;
 
+use super::go_names::GoNames;
 use super::memory::Memory;
 use crate::generate::{Action, Answer, ReadKind, Step, Sync, Written};
 use crate::tree::value_of;
@@ -116,7 +117,21 @@ impl OurCode {
     /// The number of each step that has an answer, and the answer.
     #[must_use]
     pub fn run(&self, sequence: &[Step]) -> Vec<(u64, Answer)> {
-        let storage = Memory::default();
+        self.run_with(sequence, &Memory::default())
+    }
+
+    /// The same, but the files of the asset have the names that Go gives them.
+    pub(super) fn run_with_names_of_go(
+        &self,
+        sequence: &[Step],
+        tenant: &str,
+        asset: &str,
+    ) -> Vec<(u64, Answer)> {
+        let names = GoNames::new(tenant, asset, &decoded(asset));
+        self.run_with(sequence, &Memory::with_names(names))
+    }
+
+    fn run_with(&self, sequence: &[Step], storage: &Memory) -> Vec<(u64, Answer)> {
         let mut locks = Locks {
             now: 0,
             taken: HashMap::new(),
@@ -145,7 +160,7 @@ impl OurCode {
                     locks.now = locks.now.saturating_add(wait.seconds);
                     continue;
                 }
-                Action::Sync(sync) => self.report(sync, &storage, &mut locks, learn_all_paths),
+                Action::Sync(sync) => self.report(sync, storage, &mut locks, learn_all_paths),
                 Action::Read(file) => read_step(file.kind, file.content.as_bytes()),
                 Action::Never(keys) => {
                     let value = keys.iter().map(|key| Value::Bool(never_learned(key)));

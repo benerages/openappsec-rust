@@ -9,11 +9,12 @@
 //! | `lines` | the answers of a sequence, from the oracle or from a record of `play` |
 //! | `canonical` | which values are equal, and where they differ first |
 //! | `allowed`, `entries` | the list of intended differences, and the rules for its entries |
-//! | `ours`, `memory` | our answers, with a storage in memory |
+//! | `ours`, `memory`, `go_names` | our answers, with a storage in memory |
 
 mod allowed;
 mod canonical;
 mod entries;
+mod go_names;
 mod lines;
 mod memory;
 mod ours;
@@ -24,7 +25,7 @@ use std::fmt;
 use std::io::BufRead;
 
 use canonical::first_difference;
-use entries::{ASSET_PATH, Context, explain, is_special};
+use entries::{ASSET_PATH, Context, Run, explain, is_special};
 use lines::is_ordered;
 
 pub use allowed::{Allowed, ListError};
@@ -33,7 +34,7 @@ pub use lines::{Alternative, Got, Item, Items};
 pub use memory::Memory;
 pub use ours::{Job, OurCode, state_path};
 
-use crate::generate::{Action, Answer, LineError, Step, Steps, Written, runs};
+use crate::generate::{Action, Answer, LineError, Step, Steps, Sync, Written, runs};
 
 /// Our answers to one sequence.
 pub struct Ours {
@@ -85,27 +86,27 @@ impl<R: BufRead> OurAnswers for FileAnswers<R> {
 impl OurAnswers for OurCode {
     fn answers(&mut self, sequence: &[Step]) -> Result<Ours, LineError> {
         let answers = self.run(sequence);
-        let asset = match with_plain_asset(sequence) {
-            Some((other, base)) => {
-                let same = |(a, b): (&(u64, Answer), (u64, Answer))| {
-                    let b = with_base(b.1, &base);
-                    let text = |answer: Answer| Alternative::new(None, answer).text;
-                    text(a.1.clone()) == text(b)
-                };
-                let mut pairs = answers.iter().zip(self.run(&other));
-                if pairs.all(same) {
-                    OtherAsset::Same
-                } else {
-                    OtherAsset::Different
-                }
-            }
-            None => OtherAsset::Different,
+        let items = |answers: Vec<(u64, Answer)>| -> Vec<Item> {
+            let items = answers.into_iter();
+            items
+                .map(|(step, answer)| Item::of_ours(step, answer))
+                .collect()
         };
-        let items = answers.into_iter();
-        let items = items
-            .map(|(step, answer)| Item::of_ours(step, answer))
-            .collect();
-        Ok(Ours { items, asset })
+        let mut asset = OtherAsset::Different;
+        if let Some(sync) = special_asset(sequence) {
+            let (other, base) = with_plain_asset(sequence, sync);
+            let same = |((_, a), (_, b)): (&(u64, Answer), (u64, Answer))| {
+                Got::Answer(a.clone()).text() == Got::Answer(with_base(b, &base)).text()
+            };
+            if answers.iter().zip(self.run(&other)).all(same) {
+                let names = self.run_with_names_of_go(sequence, &sync.tenant, &sync.asset);
+                asset = OtherAsset::Same(items(names));
+            }
+        }
+        Ok(Ours {
+            items: items(answers),
+            asset,
+        })
     }
 }
 
@@ -113,21 +114,20 @@ fn id_of(sequence: &[Step]) -> u64 {
     sequence.first().map_or(0, |step| step.id)
 }
 
-/// The same sequence for the asset `A`, and the first two parts of the names of its files before. There
-/// is none without a special asset, or with more than one asset.
-fn with_plain_asset(sequence: &[Step]) -> Option<(Vec<Step>, String)> {
-    let syncs = sequence.iter().filter_map(|step| match &step.action {
-        Action::Sync(sync) => Some((&sync.tenant, &sync.asset)),
+/// A report of the asset, if all are for the same one and its name is special.
+fn special_asset(sequence: &[Step]) -> Option<&Sync> {
+    let mut syncs = sequence.iter().filter_map(|step| match &step.action {
+        Action::Sync(sync) => Some(sync),
         _ => None,
     });
-    let names: BTreeSet<_> = syncs.collect();
-    let mut names = names.into_iter();
-    let (Some((tenant, asset)), None) = (names.next(), names.next()) else {
-        return None;
-    };
-    if !is_special(asset) {
-        return None;
-    }
+    let first = syncs.next().filter(|sync| is_special(&sync.asset))?;
+    let same = |other: &Sync| (&other.tenant, &other.asset) == (&first.tenant, &first.asset);
+    syncs.all(same).then_some(first)
+}
+
+/// The same sequence for the asset `A`, and the first two parts of the names of its files before.
+fn with_plain_asset(sequence: &[Step], sync: &Sync) -> (Vec<Step>, String) {
+    let (tenant, asset) = (&sync.tenant, &sync.asset);
     let base = format!("{tenant}/{}/", ours::decoded(asset));
     let plain = format!("{tenant}/A/");
     let rename = |path: &mut String| {
@@ -145,7 +145,7 @@ fn with_plain_asset(sequence: &[Step]) -> Option<(Vec<Step>, String)> {
             _ => {}
         }
     }
-    Some((other, base))
+    (other, base)
 }
 
 /// Gives the files of the asset `A` the names that they have for another one.
@@ -189,14 +189,18 @@ fn locate(sequence: u64, item: &Item, go: &Got, ours: &Got) -> Place {
         file: file.map(str::to_owned),
         at: at.to_owned(),
     };
-    let (go, ours) = match (go, ours) {
-        (Got::Answer(go), Got::Answer(ours)) => (go, ours),
-        (Got::Http(go), Got::Http(ours)) => {
-            let mut parts = go.iter().zip(ours);
-            let part = parts.find(|(a, b)| a != b).map_or("answer", |(a, _)| a.0);
-            return place(Some(&item.name), part);
-        }
-        _ => return place(None, "form of the answer"),
+    if let (Got::Http(go), Got::Http(ours)) = (go, ours) {
+        let mut parts = go.iter().zip(ours);
+        let part = parts.find(|(a, b)| a != b).map_or("answer", |(a, _)| a.0);
+        return place(Some(&item.name), part);
+    }
+    if let (Got::State(go, _), Got::State(ours, _)) = (go, ours)
+        && go != ours
+    {
+        return place(Some(&item.name), "content_type");
+    }
+    let (Some(go), Some(ours)) = (go.answer(), ours.answer()) else {
+        return place(Some(&item.name), "form of the answer");
     };
     let failed = |answer: &Answer| answer.error.as_ref().map(|error| !error.is_empty());
     if failed(go) != failed(ours) {
@@ -305,7 +309,33 @@ fn texts<'a>(items: &'a [Item], run: &[usize]) -> Vec<&'a str> {
 /// a run of Go.
 #[must_use]
 pub fn judge(sequence: &[Step], go: &[Item], ours: &Ours, allowed: &Allowed) -> Verdict {
-    let Some((runs_of_go, runs_of_ours)) = complete(sequence, go, &ours.items) else {
+    let untested = matches!(ours.asset, OtherAsset::NotTested);
+    let verdict = judge_items(sequence, go, &ours.items, allowed, untested);
+    let OtherAsset::Same(names) = &ours.asset else {
+        return verdict;
+    };
+    if !matches!(verdict, Verdict::Unexplained(_)) || !allowed.explains_files(ASSET_PATH) {
+        return verdict;
+    }
+    // only the names of the files are left as the reason if our code gives the answers of Go with them
+    match judge_items(sequence, go, names, allowed, false) {
+        Verdict::Equal | Verdict::OrderDependent => Verdict::Listed(BTreeSet::from([ASSET_PATH])),
+        Verdict::Listed(mut entries) => {
+            entries.insert(ASSET_PATH);
+            Verdict::Listed(entries)
+        }
+        Verdict::Unexplained(_) | Verdict::Incomplete => verdict,
+    }
+}
+
+fn judge_items(
+    sequence: &[Step],
+    go: &[Item],
+    ours: &[Item],
+    allowed: &Allowed,
+    untested: bool,
+) -> Verdict {
+    let Some((runs_of_go, runs_of_ours)) = complete(sequence, go, ours) else {
         return Verdict::Incomplete;
     };
     let mut verdict = if go.iter().any(|item| item.answers.len() > 1) {
@@ -316,29 +346,20 @@ pub fn judge(sequence: &[Step], go: &[Item], ours: &Ours, allowed: &Allowed) -> 
     let mut entries = BTreeSet::new();
     let known: HashSet<Vec<&str>> = runs_of_go.iter().map(|run| texts(go, run)).collect();
     for our_run in &runs_of_ours {
-        if known.contains(&texts(&ours.items, our_run)) {
+        if known.contains(&texts(ours, our_run)) {
             continue; // one run of Go gives all of these answers
         }
-        let differs = |go_run: &[usize]| -> Vec<usize> {
-            let pairs = go.iter().zip(&ours.items).zip(go_run.iter().zip(our_run));
-            let pairs = pairs.enumerate().filter(|(_, ((a, b), (at, our)))| {
-                let text = |item: &Item, place: usize| {
-                    item.answers.get(place).map(|answer| answer.text.clone())
-                };
-                a.name != b.name || text(a, **at) != text(b, **our)
-            });
-            pairs.map(|(place, _)| place).collect()
-        };
         let mut best: Option<Result<BTreeSet<&'static str>, Vec<Place>>> = None;
         for go_run in &runs_of_go {
-            let result = explained(
+            let run = |items, places| Run { items, places };
+            let context = Context {
                 sequence,
-                go,
-                ours,
-                allowed,
-                (go_run, our_run),
-                &differs(go_run),
-            );
+                step: 0,
+                go: run(go, go_run),
+                ours: run(ours, our_run),
+                untested,
+            };
+            let result = explained(&context, allowed);
             let better = match (&best, &result) {
                 (None, _) | (Some(Err(_)), Ok(_)) => true,
                 (Some(Ok(old)), Ok(new)) => new.len() < old.len(),
@@ -363,52 +384,35 @@ pub fn judge(sequence: &[Step], go: &[Item], ours: &Ours, allowed: &Allowed) -> 
 
 /// The entries for all steps that differ, or the steps that no entry explains.
 fn explained(
-    sequence: &[Step],
-    go: &[Item],
-    ours: &Ours,
+    context: &Context<'_>,
     allowed: &Allowed,
-    (go_run, our_run): (&[usize], &[usize]),
-    differs: &[usize],
 ) -> Result<BTreeSet<&'static str>, Vec<Place>> {
     let mut entries = BTreeSet::new();
     let mut places = Vec::new();
-    for place in differs {
-        let answer = |items: &'_ [Item], run: &[usize]| {
-            let item = items.get(*place)?;
-            Some((item.clone(), item.answers.get(*run.get(*place)?)?.clone()))
-        };
-        let (Some((a, answer_of_go)), Some((b, our_answer))) =
-            (answer(go, go_run), answer(&ours.items, our_run))
-        else {
-            continue;
-        };
+    for ((a, answer_of_go), (b, our_answer)) in context.go.answers().zip(context.ours.answers()) {
         if a.name != b.name {
             places.push(Place {
-                sequence: id_of(sequence),
+                sequence: id_of(context.sequence),
                 step: a.step,
-                file: Some(a.name),
+                file: Some(a.name.clone()),
                 at: "request".to_owned(),
             });
             continue;
         }
+        if answer_of_go.text == our_answer.text {
+            continue;
+        }
         let context = Context {
-            sequence,
             step: a.step,
-            go,
-            run: go_run,
-            asset: ours.asset,
+            ..*context
         };
-        let entry = match &answer_of_go.got {
-            Got::Answer(answer) => explain(&context, answer, &our_answer, allowed),
-            Got::Http(_) => None,
-        };
-        match entry {
+        match explain(&context, &answer_of_go.got, our_answer, allowed) {
             Some(entry) => {
                 entries.insert(entry);
             }
             None => places.push(locate(
-                id_of(sequence),
-                &a,
+                id_of(context.sequence),
+                a,
                 &answer_of_go.got,
                 &our_answer.got,
             )),
@@ -455,11 +459,18 @@ pub struct Report {
 }
 
 impl Report {
-    /// 0 if all is equal or explained, 2 if something is missing, 3 if something is unexplained, and 4
+    /// 0 if all is equal or explained, 2 if something is missing or there is no sequence, 3 if something is unexplained, and 4
     /// if only a consent is missing.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        if self.incomplete.sequences > 0 || self.left_over {
+        let counts = [
+            self.equal,
+            self.order_dependent,
+            self.listed,
+            self.unexplained,
+        ];
+        let is_empty = counts.iter().all(|count| count.sequences == 0);
+        if self.incomplete.sequences > 0 || self.left_over || is_empty {
             2
         } else if self.unexplained.sequences > 0 {
             3
@@ -470,7 +481,7 @@ impl Report {
         }
     }
 
-    fn add(&mut self, verdict: Verdict, windows: u64, asset: OtherAsset, allowed: &Allowed) {
+    fn add(&mut self, verdict: Verdict, windows: u64, untested: bool, allowed: &Allowed) {
         match verdict {
             Verdict::Equal => self.equal.add(windows),
             Verdict::OrderDependent => self.order_dependent.add(windows),
@@ -482,7 +493,7 @@ impl Report {
             Verdict::Listed(entries) => {
                 self.listed.add(windows);
                 for entry in entries {
-                    let untested = entry == ASSET_PATH && asset == OtherAsset::NotTested;
+                    let untested = untested && entry == ASSET_PATH;
                     let counts = if untested {
                         &mut self.not_tested
                     } else {
@@ -588,7 +599,8 @@ pub fn compare(
         let windows = sequence.iter().filter(is_sync).count();
         let windows = u64::try_from(windows).unwrap_or(u64::MAX);
         let verdict = judge(&sequence, &go, &ours, allowed);
-        report.add(verdict, windows, ours.asset, allowed);
+        let untested = matches!(ours.asset, OtherAsset::NotTested);
+        report.add(verdict, windows, untested, allowed);
     }
     report.left_over = oracle.has_more().map_err(CompareError::Oracle)?
         | ours.is_left().map_err(CompareError::Answers)?;

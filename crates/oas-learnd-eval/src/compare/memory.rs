@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use oas_learnd::storage::{Entry, Storage, StoreError, StorePath};
 
+use super::go_names::GoNames;
 use crate::generate::{Fault, FaultKind, On};
 
 /// The files of one sequence.
@@ -23,9 +24,20 @@ struct Inner {
     written: BTreeSet<Vec<u8>>,
     /// The files that were asked for and are not there, since the same call.
     missed: BTreeSet<Vec<u8>>,
+    /// If it is there, each path becomes the name that Go would use.
+    names: Option<GoNames>,
 }
 
 impl Inner {
+    /// The name of the file for a path.
+    fn file(&self, path: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let name = match &self.names {
+            Some(names) => names.file(path),
+            None => Some(path.to_vec()),
+        };
+        name.ok_or(StoreError::Io(io::ErrorKind::InvalidInput))
+    }
+
     fn has_fault(&self, on: On, path: &[u8], kind: FaultKind) -> bool {
         let same =
             |fault: &Fault| fault.on == on && fault.kind == kind && fault.path.as_bytes() == path;
@@ -49,7 +61,7 @@ impl Inner {
 }
 
 /// The cleaned path below the root, empty for the root itself, or `None` if it leaves the root.
-fn clean(path: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn clean(path: &[u8]) -> Option<Vec<u8>> {
     let mut parts: Vec<&[u8]> = Vec::new();
     for part in path.split(|byte| *byte == b'/') {
         match part {
@@ -64,6 +76,16 @@ fn clean(path: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Memory {
+    /// A storage in which the files have the names that Go gives them.
+    pub(super) fn with_names(names: GoNames) -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                names: Some(names),
+                ..Inner::default()
+            }),
+        }
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         // a panic in another thread does not matter: every change is a single call
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
@@ -113,6 +135,8 @@ impl Memory {
     /// [`StoreError::NotFound`] if it is not there, also through a fault, else the fault.
     pub fn load(&self, path: &[u8]) -> Result<Vec<u8>, StoreError> {
         let mut inner = self.inner();
+        let asked = path;
+        let path = &*inner.file(path)?;
         if inner.has_fault(On::Get, path, FaultKind::Error) {
             return Err(StoreError::Io(io::ErrorKind::Other));
         }
@@ -126,7 +150,7 @@ impl Memory {
         if !missing && inner.is_below_a_file(path) {
             return Err(StoreError::Io(io::ErrorKind::NotADirectory));
         }
-        inner.missed.insert(path.to_vec());
+        inner.missed.insert(asked.to_vec());
         Err(StoreError::NotFound)
     }
 
@@ -137,6 +161,7 @@ impl Memory {
     /// The fault for this path, or that the name belongs to a directory or lies below a file.
     pub fn store(&self, path: &[u8], content: &[u8]) -> Result<(), StoreError> {
         let mut inner = self.inner();
+        let path = &*inner.file(path)?;
         if inner.has_fault(On::Put, path, FaultKind::Error) {
             return Err(StoreError::Io(io::ErrorKind::Other));
         }
@@ -157,13 +182,18 @@ impl Memory {
     ///
     /// The fault for this prefix, or that it leaves the root.
     pub fn names(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>, StoreError> {
-        let inner = self.inner();
+        let mut inner = self.inner();
         if inner.has_fault(On::List, prefix, FaultKind::Missing) {
             return Err(StoreError::NotFound);
         }
         if inner.has_fault(On::List, prefix, FaultKind::Error) {
             return Err(StoreError::Io(io::ErrorKind::Other));
         }
+        let prefix = &*match &inner.names {
+            Some(names) => names.prefix(prefix),
+            None => Some(prefix.to_vec()),
+        }
+        .ok_or(StoreError::Io(io::ErrorKind::InvalidInput))?;
         let end = prefix.iter().rposition(|byte| *byte == b'/');
         let (directory, rest) = prefix.split_at(end.map_or(0, |end| end.saturating_add(1)));
         // `.` and `..` at the end are directories too
@@ -190,6 +220,9 @@ impl Memory {
         let mut names: Vec<Vec<u8>> = names.into_iter().map(<[u8]>::to_vec).collect();
         let is_slash = |byte: &u8| *byte == b'/';
         names.sort_by(|a, b| a.split(is_slash).cmp(b.split(is_slash)));
+        if let Some(own) = &mut inner.names {
+            own.keep_list(&names);
+        }
         Ok(names)
     }
 }

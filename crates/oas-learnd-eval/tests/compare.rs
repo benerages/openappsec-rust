@@ -315,6 +315,35 @@ fn null_and_an_empty_list_differ_unless_listed() {
     assert_eq!(report.exit_code(), 3);
 }
 
+#[test]
+fn the_step_read_has_the_empty_lists_of_a_file_that_is_written() {
+    let run = |kind: &str, go: Value, ours: Value| {
+        let answer = |value: Value| {
+            one(
+                0,
+                &json!({"error": "", "encoding": "plain", "value": value}),
+            )
+        };
+        let steps_text = steps(&[json!({"read": {"kind": kind, "text": "{}"}})]);
+        check(&steps_text, &answer(go), &answer(ours), &all()).exit_code()
+    };
+    let file = |name: &str, empty: Value| json!({name: [{"key": "a", "value": empty}, {"key": "b", "value": [{"key": "x", "value": empty}]}]});
+    let (none, list) = (|| Value::Null, || json!([]));
+    for (kind, name) in [("window", "window_logger"), ("trust", "logger")] {
+        assert_eq!(run(kind, file(name, none()), file(name, list())), 0);
+        assert_eq!(run(kind, file(name, list()), file(name, none())), 3);
+        assert_eq!(run(kind, json!({name: none()}), json!({name: list()})), 3);
+    }
+    // the other files have `null` on both sides
+    for (kind, name) in [
+        ("state", "confidence_levels"),
+        ("monitor", "Monitor"),
+        ("state", "logger"),
+    ] {
+        assert_eq!(run(kind, file(name, none()), file(name, list())), 3);
+    }
+}
+
 /// A report after a state, with the state that both sides write.
 fn after(before: &Value, go: &Value, ours: &Value) -> Report {
     check(
@@ -381,57 +410,172 @@ fn trim_order_uses_the_state_that_was_read() {
 }
 
 #[test]
+fn trim_order_accepts_only_the_level_that_follows_from_the_group() {
+    // the levels of " a" and "a"
+    let with = |(spaced, plain): (f64, f64)| state(&levels("k", &[(" a", spaced), ("a", plain)]));
+    let before = with((50.0, 20.0));
+    for (go, ours, code) in [
+        // the key is not in the window
+        ((50.0, 20.0), (50.0, 50.0), 0),
+        ((50.0, 20.0), (50.0, 99.0), 3),
+        ((50.0, 20.0), (50.0, 40.0), 3),
+        // both values are lowered
+        ((40.0, 16.0), (40.0, 40.0), 0),
+        ((40.0, 16.0), (40.0, 50.0), 3),
+        // "a" has a step of 25, and " a" follows it
+        ((45.0, 45.0), (75.0, 75.0), 0),
+        ((45.0, 45.0), (75.0, 70.0), 3),
+        ((45.0, 45.0), (60.0, 75.0), 3),
+        // "a" has a step of -20 or of -40
+        ((40.0, 0.0), (40.0, 30.0), 0),
+        ((40.0, 0.0), (40.0, 10.0), 0),
+        ((40.0, 0.0), (40.0, 35.0), 3),
+    ] {
+        let report = after(&before, &with(go), &with(ours));
+        assert_eq!(report.exit_code(), code, "{go:?} {ours:?}");
+    }
+    // the difference goes on into the next report
+    for (ours, code) in [((75.0, 75.0), 0), ((75.0, 80.0), 3)] {
+        let steps_text = steps(&[put(STATE, &before), report(), report()]);
+        let go = one(1, &wrote(&[(STATE, with((45.0, 45.0)))]))
+            + &one(2, &wrote(&[(STATE, with((45.0, 45.0)))]));
+        let ours = one(1, &wrote(&[(STATE, with((75.0, 75.0)))]))
+            + &one(2, &wrote(&[(STATE, with(ours))]));
+        assert_eq!(check(&steps_text, &go, &ours, &all()).exit_code(), code);
+    }
+}
+
+#[test]
+fn a_damaged_state_of_the_agent_is_not_the_one_that_was_read() {
+    let with = |plain: f64| levels("k", &[(" a", 50.0), ("a", plain)]);
+    let own = json!({"confidence_set": [], "confidence_levels": with(20.0)});
+    let agent = "T/A/Indicators/Confidence/processed/confidence.data";
+    let steps_text = steps(&[put(STATE, &own), put(agent, &json!([])), report()]);
+    let go = one(2, &wrote(&[(STATE, state(&with(20.0)))]));
+    let ours = one(2, &wrote(&[(STATE, state(&with(50.0)))]));
+    assert_eq!(check(&steps_text, &go, &ours, &all()).exit_code(), 0);
+}
+
+#[test]
 fn ending_order_explains_a_higher_level_of_a_key_with_two_endings() {
-    let with = |key: &str, level: f64| state(&levels(key, &[("x", level)]));
-    let key = "url#/a.html.#base64";
-    let report = after(&with(key, 0.0), &with(key, 0.0), &with(key, 50.0));
-    assert_eq!((report.listed.sequences, report.exit_code()), (1, 0));
-    assert_eq!(report.entries["ending-order"], 1);
-    let lower = after(&with(key, 0.0), &with(key, 50.0), &with(key, 0.0));
-    assert_eq!(lower.exit_code(), 3);
-    for one_ending in ["url#/a.html", "url#/a", "url#/a.html.x"] {
-        let report = after(
-            &with(one_ending, 0.0),
-            &with(one_ending, 0.0),
-            &with(one_ending, 50.0),
-        );
-        assert_eq!(report.exit_code(), 3);
+    // the key without endings, with one ending and with another one after it
+    let with = |keys: [&str; 3], last: f64| {
+        let value = |level: f64| json!([{"key": "x", "value": level}]);
+        state(&json!([
+            {"key": keys[0], "value": value(50.0)},
+            {"key": keys[1], "value": value(50.0)},
+            {"key": keys[2], "value": value(last)}
+        ]))
+    };
+    let run = |keys: [&str; 3], go: f64, ours: f64| {
+        after(&with(keys, 0.0), &with(keys, go), &with(keys, ours))
+    };
+    for keys in [
+        ["url#/a", "url#/a.html", "url#/a.html.#base64"],
+        ["url#/a", "url#/a.#base64", "url#/a.#base64.html"],
+    ] {
+        let report = run(keys, 0.0, 50.0);
+        assert_eq!((report.listed.sequences, report.exit_code()), (1, 0));
+        assert_eq!(report.entries["ending-order"], 1);
+        // ours is the lower one, or not the level of the key without the last ending
+        assert_eq!(run(keys, 50.0, 0.0).exit_code(), 3);
+        assert_eq!(run(keys, 0.0, 60.0).exit_code(), 3);
+        assert_eq!(run(keys, 0.0, 40.0).exit_code(), 3);
+    }
+    for last in [
+        "url#/a.html.x",
+        "url#/a",
+        "url#/b.html",
+        "url#/b.html.#base64",
+    ] {
+        let keys = ["url#/x", "url#/a.html", last];
+        assert_eq!(run(keys, 0.0, 50.0).exit_code(), 3);
     }
 }
 
 #[test]
 fn window_overflow_explains_one_more_file_with_data_that_waits() {
     let large = "window_9223372036854775807_1";
-    let waits = "T/A/Indicators/Confidence/window_0_-10/msrv/carry-on.data";
+    // for Go the state has the window 0, so the data waits for the first one
+    let waits = "T/A/Indicators/Confidence/window_0_1/msrv/carry-on.data";
+    let types = "T/A/Type/Confidence/window_0_1/msrv/carry-on.data";
     let without = json!({"version": 1, "confidence_set": [], "confidence_levels": []});
     let with = state(&json!([]));
-    let run = |before: &Value, window: &str, extra: &str, ours: &Value| {
-        let go = wrote(&[
-            (STATE, without.clone()),
-            (extra, json!({"window_logger": []})),
-        ]);
+    let run = |kind: &str, before: &Value, window: &str, extra: &[&str], ours: &Value| {
+        let mut go = vec![(STATE, without.clone())];
+        go.extend(
+            extra
+                .iter()
+                .map(|path| (*path, json!({"window_logger": []}))),
+        );
         check(
-            &steps(&[put(STATE, before), sync("Indicators/Confidence", window)]),
-            &one(1, &go),
+            &steps(&[put(STATE, before), sync(kind, window)]),
+            &one(1, &wrote(&go)),
             &one(1, &wrote(&[(STATE, ours.clone())])),
             &all(),
         )
     };
-    let report = run(&without, large, waits, &without);
+    let kind = "Indicators/Confidence";
+    let report = run(kind, &without, large, &[waits], &without);
     assert_eq!((report.listed.sequences, report.exit_code()), (1, 0));
     assert_eq!(report.entries["window-overflow"], 1);
-    // a state with its last window, a window with a number, another file, another difference
-    assert_eq!(run(&with, large, waits, &without).exit_code(), 3);
-    assert_eq!(run(&without, "window_1_1", waits, &without).exit_code(), 3);
-    assert_eq!(run(&without, "remote", waits, &without).exit_code(), 3);
-    assert_eq!(run(&without, large, "T/A/x", &without).exit_code(), 3);
-    assert_eq!(run(&without, large, waits, &with).exit_code(), 3);
+    // a state with its last window, a window with a number, another difference
+    assert_eq!(run(kind, &with, large, &[waits], &without).exit_code(), 3);
+    assert_eq!(run(kind, &without, large, &[waits], &with).exit_code(), 3);
+    for window in [
+        "window_1_1",
+        "remote",
+        // no number for Go either
+        "window_9223372036854775808_1",
+        "window_1_9223372036854775808",
+    ] {
+        assert_eq!(
+            run(kind, &without, window, &[waits], &without).exit_code(),
+            3
+        );
+    }
+    // another file: of another folder, of another type, of no window, or one more
+    for extra in [
+        &["T/A/Indicators/Confidence/window_0_-10/msrv/carry-on.data"][..],
+        &["T/A/Indicators/Confidence/window_1_1/msrv/carry-on.data"],
+        &[types],
+        &["T/A/x"],
+        &[waits, types],
+    ] {
+        assert_eq!(run(kind, &without, large, extra, &without).exit_code(), 3);
+    }
+    // centralised data has one for each of the two types with levels
+    let central = "CentralizedData";
+    assert_eq!(
+        run(central, &without, large, &[waits, types], &without).exit_code(),
+        0
+    );
+    assert_eq!(
+        run(central, &with, large, &[waits, types], &without).exit_code(),
+        3
+    );
 }
 
-/// Our code for the asset with a file for each report, in place of the job.
-struct Writes(fn(&str) -> &'static str);
+/// The path or the asset after its percent escapes, with single slashes.
+fn decoded(asset: &str) -> String {
+    let asset = asset.replace("%252F", "%2f").replace("%2F", "/");
+    asset.replace("%2B", "+").replace("//", "/")
+}
 
-impl oas_learnd_eval::compare::Job for Writes {
+/// Learns trusted sources of the key `k` and the value `v`, in place of the job.
+struct Trusts {
+    /// What the job adds for an asset.
+    more: fn(&str) -> Option<&'static str>,
+}
+
+fn sources(content: &[u8]) -> Vec<String> {
+    let file: Value = serde_json::from_slice(content).unwrap();
+    let sources = file["logger"][0]["value"][0]["value"].as_array().unwrap();
+    let sources = sources.iter().map(|source| source.as_str().unwrap());
+    sources.map(str::to_owned).collect()
+}
+
+impl oas_learnd_eval::compare::Job for Trusts {
     fn run(
         &self,
         id: &SyncId,
@@ -439,43 +583,126 @@ impl oas_learnd_eval::compare::Job for Writes {
         _: &SyncSettings,
         _: &AtomicBool,
     ) -> Result<Done, SyncError> {
-        let asset = match id.asset.as_str() {
-            "a%252Fb" => "a%2Fb", // decoded once
-            "a%2Fb" => "a/b",
-            other => other,
+        let base = format!("T/{}/Indicators/Trust", decoded(&id.asset));
+        let path = format!("{base}/remote/data.data");
+        let mut all = match storage.load(path.as_bytes()) {
+            Ok(state) => sources(&state),
+            Err(StoreError::NotFound) => Vec::new(),
+            Err(error) => return Err(error.into()),
         };
-        let path = format!("T/{asset}/Indicators/Confidence/remote/confidence.data");
-        storage.store(path.as_bytes(), (self.0)(&id.asset).as_bytes())?;
+        let files = storage.names(format!("{base}/{}/", id.window).as_bytes())?;
+        let mut found = files.is_empty();
+        for file in files {
+            match storage.load(&file) {
+                Ok(file) => all.extend(sources(&file)),
+                Err(StoreError::NotFound) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            found = true;
+        }
+        if !found {
+            return Err(SyncError::NoFiles);
+        }
+        all.extend((self.more)(&id.asset).map(str::to_owned));
+        let state = json!({"logger": [{"key": "k", "value": [{"key": "v", "value": all}]}]});
+        storage.store(path.as_bytes(), state.to_string().as_bytes())?;
         Ok(Done::Learned)
     }
 }
 
-#[test]
-fn asset_path_needs_the_same_answers_as_for_a_plain_asset() {
-    let run = |asset: &str, ours: fn(&str) -> &'static str| {
-        let sync = json!({"sync": {"tenant": "T", "asset": asset, "type": "Indicators/Confidence",
-            "window": "window_1_1"}});
-        let go = one(0, &wrote(&[("T/a", json!({}))]));
-        let mut code = OurCode::with(Writes(ours));
-        let allowed = Allowed::read(&all()).unwrap();
-        compare(
-            steps(&[sync]).as_bytes(),
-            go.as_bytes(),
-            &mut code,
-            &allowed,
-        )
-        .unwrap()
+/// No job: each report ends with an error.
+struct Nothing;
+
+impl oas_learnd_eval::compare::Job for Nothing {
+    fn run(
+        &self,
+        _: &SyncId,
+        _: &Memory,
+        _: &SyncSettings,
+        _: &AtomicBool,
+    ) -> Result<Done, SyncError> {
+        Err(SyncError::NoFiles)
+    }
+}
+
+/// Compares the recorded sequence for an asset with the answers of a job. `change` is made in the
+/// recorded answer.
+fn names(id: u64, code: &mut OurCode, change: (&str, &str)) -> Report {
+    names_with(id, code, change, &all())
+}
+
+fn names_with(id: u64, code: &mut OurCode, change: (&str, &str), allow: &str) -> Report {
+    let texts = root().join("tools/learnd-oracle/texts");
+    let read = |name: &str| -> String {
+        let text = fs::read_to_string(texts.join(name)).unwrap();
+        let start = format!("{{\"id\":{id},");
+        let lines = text.lines().filter(|line| line.starts_with(&start));
+        lines.map(|line| format!("{line}\n")).collect()
     };
-    for asset in ["a+b", "a&b", "a#b", "a b", "a%252Fb"] {
-        let report = run(asset, |_| "{\"version\":1}");
-        assert_eq!((report.listed.sequences, report.exit_code()), (1, 0));
+    let answers = read("09-names.answers.jsonl");
+    assert!(answers.contains(change.0));
+    let answers = answers.replace(change.0, change.1);
+    let allowed = Allowed::read(allow).unwrap();
+    let steps = read("09-names.steps.jsonl");
+    compare(steps.as_bytes(), answers.as_bytes(), code, &allowed).unwrap()
+}
+
+#[test]
+fn asset_path_explains_the_names_of_go() {
+    let mut code = OurCode::with(Trusts { more: |_| None });
+    // `A`, `a%2Fb`, `a%2Bb`, `a//b` and `a&b` have the same result
+    for id in 1..=5 {
+        let report = names(id, &mut code, ("", ""));
+        assert_eq!((report.equal.sequences, report.exit_code()), (1, 0), "{id}");
+    }
+    // `a+b`, `a#b` and `a b`
+    for id in [6, 7, 9] {
+        let report = names(id, &mut code, ("", ""));
+        assert_eq!(
+            (report.listed.sequences, report.exit_code()),
+            (1, 0),
+            "{id}"
+        );
         assert_eq!(report.entries["asset-path"], 1);
     }
-    // our answer depends on the asset, or its name is an ordinary one
-    let depends: fn(&str) -> &'static str = |asset| if asset == "A" { "{}" } else { "[]" };
-    assert_eq!(run("a+b", depends).exit_code(), 3);
-    assert_eq!(run("a%2Fb", |_| "{\"version\":1}").exit_code(), 3);
-    assert_eq!(run("ab", |_| "{\"version\":1}").exit_code(), 3);
+}
+
+#[test]
+fn asset_path_explains_no_other_difference() {
+    let run = |id: u64, change: (&str, &str)| {
+        let mut code = OurCode::with(Trusts { more: |_| None });
+        names(id, &mut code, change).exit_code()
+    };
+    // another source, another file, an error, a lock, a file that is missing
+    assert_eq!(run(6, ("[\"1\"]", "[\"3\"]")), 3);
+    assert_eq!(run(6, ("T/a+b/", "T/a b/")), 3);
+    assert_eq!(run(6, ("\"error\":\"\"", "\"error\":\"failed\"")), 3);
+    assert_eq!(run(6, ("\"locked\":true", "\"locked\":false")), 3);
+    assert_eq!(run(7, ("[]", "[[\"T/a\",\"plain\",{}]]")), 3);
+    assert_eq!(run(9, ("\"locked\":false", "\"locked\":true")), 3);
+    // our answers are others for this asset, or always wrong
+    let special = |asset: &str| (asset != "A").then_some("3");
+    let mut code = OurCode::with(Trusts { more: special });
+    assert_eq!(names(6, &mut code, ("", "")).exit_code(), 3);
+    let mut code = OurCode::with(Trusts {
+        more: |_| Some("3"),
+    });
+    assert_eq!(names(6, &mut code, ("", "")).exit_code(), 3);
+    // without the entry in the list
+    let mut code = OurCode::with(Trusts { more: |_| None });
+    let list = list(&[
+        ("empty-list", "files", GIVEN),
+        ("asset-path", "answers", GIVEN),
+    ]);
+    assert_eq!(names_with(6, &mut code, ("", ""), &list).exit_code(), 3);
+}
+
+#[test]
+fn a_job_that_does_nothing_is_not_explained_by_asset_path() {
+    for id in [6, 7] {
+        let report = names(id, &mut OurCode::with(Nothing), ("", ""));
+        assert_eq!(report.exit_code(), 3, "{id}");
+    }
 }
 
 #[test]
@@ -843,4 +1070,81 @@ fn records_of_play_are_compared_by_their_texts() {
         let (a, b) = (record(a, &json!({})), record(b, &json!({})));
         assert_eq!(check(&steps_text, &a, &b, &all()).exit_code(), code);
     }
+}
+
+#[test]
+fn a_state_in_a_record_is_compared_by_its_meaning() {
+    let steps_text = steps(&[report()]);
+    let record = |target: &str, status: u32, content_type: &str, body: (&str, &str)| {
+        let line = |request: &str| json!({"id": 1, "step": 0, "request": request, "status": 200, "content_type": null, "body": ""});
+        let mut get = line(&format!("GET /api/{target}"));
+        get["status"] = json!(status);
+        get["content_type"] = json!(content_type);
+        get.as_object_mut().unwrap().remove("body");
+        get[body.0] = json!(body.1);
+        format!("{}\n{get}\n", line("POST /api/sync"))
+    };
+    let json_type = "application/json";
+    let with = |target: &str, a: &Value, b: &Value| {
+        let (a, b) = (a.to_string(), format!("{b:#}"));
+        let a = record(target, 200, json_type, ("body", &a));
+        let b = record(target, 200, json_type, ("body", &b));
+        check(&steps_text, &a, &b, &all())
+    };
+    // Go writes the lists of a state in a random order
+    let two = levels("k", &[("x", 1.0), ("y", 2.0)]);
+    let turned = levels("k", &[("y", 2.0), ("x", 1.0)]);
+    let equal = with(STATE, &state(&two), &state(&turned));
+    assert_eq!((equal.equal.sequences, equal.exit_code()), (1, 0));
+    let other = with(
+        STATE,
+        &state(&two),
+        &state(&levels("k", &[("y", 2.0), ("x", 1.5)])),
+    );
+    assert_eq!(other.exit_code(), 3);
+    assert_eq!(other.places[0].file.as_deref(), Some(STATE));
+    assert_eq!(other.places[0].at, "confidence_levels[0].value[0].value");
+    // the entries for files hold for the file in the answer too
+    let trust = |empty: Value| json!({"logger": [{"key": "a", "value": empty}]});
+    let listed = with(TRUST, &trust(Value::Null), &trust(json!([])));
+    assert_eq!((listed.listed.sequences, listed.exit_code()), (1, 0));
+    assert_eq!(
+        with(TRUST, &trust(json!([])), &trust(Value::Null)).exit_code(),
+        3
+    );
+    // only a state that was found is one: not a list, another answer or another file
+    for target in [
+        "?list-type=2&prefix=T/A/Indicators/Confidence/remote/",
+        "T/A/Indicators/Confidence/internal/lastModified.data",
+    ] {
+        assert_eq!(with(target, &json!([1, 2]), &json!([2, 1])).exit_code(), 3);
+    }
+    let same = |a: (u32, &str, (&str, &str)), b: (u32, &str, (&str, &str))| {
+        let a = record(STATE, a.0, a.1, a.2);
+        let b = record(STATE, b.0, b.1, b.2);
+        check(&steps_text, &a, &b, &all()).exit_code()
+    };
+    let good = (200, json_type, ("body", "[1,2]"));
+    assert_eq!(same(good, (200, json_type, ("body", "[2,1]"))), 0);
+    assert_eq!(same(good, (200, "text/plain", ("body", "[1,2]"))), 3);
+    assert_eq!(same(good, (404, json_type, ("body", "[1,2]"))), 3);
+    let failed = |body| (500, json_type, ("body", body));
+    assert_eq!(same(failed("[1,2]"), failed("[2,1]")), 3);
+    // text that is no JSON, and the same value packed and plain
+    let text = |body| (200, json_type, ("body", body));
+    assert_eq!(same(text("a"), text("a")), 0);
+    assert_eq!(same(text("a"), text("b")), 3);
+    let packed = (
+        200,
+        json_type,
+        ("base64", "H4sIAAAAAAAC/6uuBQBDv6ajAgAAAA=="),
+    );
+    assert_eq!(same(packed, packed), 0);
+    assert_eq!(same(packed, text("{}")), 3);
+}
+
+#[test]
+fn files_without_a_sequence_are_incomplete() {
+    let report = check("", "", "", &all());
+    assert_eq!((report.equal.sequences, report.exit_code()), (0, 2));
 }
