@@ -1,0 +1,5 @@
+{"id":3,"step":0,"put":{"path":"T/A/Indicators/Confidence/processed/confidence.data","text":"{\"confidence_set\":[{\"key\":\"url_param#q\",\"value\":{\"first\":[\"y\"],\"second\":7}}],\"confidence_levels\":[{\"key\":\"url_param#q\",\"value\":[{\"key\":\"x\",\"value\":50}]}]}"}}
+{"id":3,"step":1,"put":{"path":"T/A/Indicators/Confidence/window_1_1/agent/data.data","text":"{\"window_logger\":[{\"key\":\"url_param#q\",\"value\":[{\"key\":\"\",\"value\":[\"1\",\"2\",\"3\"]},{\"key\":\"x\",\"value\":[\"1\",\"2\",\"3\"]}]}]}"}}
+{"id":3,"step":2,"sync":{"tenant":"T","asset":"A","type":"Indicators/Confidence","window":"window_1_1"}}
+{"id":3,"step":3,"put":{"path":"T/A/Indicators/Confidence/window_1_2/agent/data.data","text":"{\"window_logger\":[{\"key\":\"url_param#q\",\"value\":[{\"key\":\"\",\"value\":[\"1\",\"2\",\"3\"]},{\"key\":\"x\",\"value\":[\"1\",\"2\",\"3\"]}]}]}"}}
+{"id":3,"step":4,"sync":{"tenant":"T","asset":"A","type":"Indicators/Confidence","window":"window_1_2"}}

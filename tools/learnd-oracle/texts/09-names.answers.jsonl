@@ -1,0 +1,10 @@
+{"id":1,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/A/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1","2"]}]}]}]]}]}
+{"id":2,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/a/b/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1","2"]}]}]}]]}]}
+{"id":3,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/a+b/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1","2"]}]}]}]]}]}
+{"id":4,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/a/b/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1","2"]}]}]}]]}]}
+{"id":5,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/a&b/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1","2"]}]}]}]]}]}
+{"id":6,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/a+b/Indicators/Trust/remote/data.data","plain",{"logger":[{"key":"k","value":[{"key":"v","value":["1"]}]}]}]]}]}
+{"id":7,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[]}]}
+{"id":8,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[]}]}
+{"id":9,"step":2,"runs":8,"answers":[{"error":"failed","locked":false,"written":[]}]}
+{"id":10,"step":2,"runs":8,"answers":[{"error":"failed","locked":false,"written":[]}]}
