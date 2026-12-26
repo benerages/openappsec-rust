@@ -1228,11 +1228,11 @@ fn kept_texts_are_bounded() {
             let all = counted(&sample, ValueWork::Unbounded);
             let ours = counted(&sample, ValueWork::Bounded);
             let start = value[..60].escape_ascii();
-            // Of a text that does not fit, 64 bytes stay.
+            // Of a long text that does not fit, 64 bytes and a space stay.
             let short = ours.scan.findings.iter().flat_map(|findings| {
                 let patterns = findings.patterns.values().flatten();
                 let lists = findings.keywords.iter().chain(&findings.regexes);
-                lists.chain(patterns).filter(|text| text.len() <= 64)
+                lists.chain(patterns).filter(|text| text.len() <= 65)
             });
             let short = u64::try_from(short.map(Vec::len).sum::<usize>()).unwrap();
             let most = shares(value.len()).1;
@@ -1248,6 +1248,7 @@ fn kept_texts_are_bounded() {
             let (all, ours) = (all.scan.findings.unwrap(), ours.scan.findings.unwrap());
             assert!(ours.patterns.keys().eq(all.patterns.keys()), "{start}");
             assert_eq!(ours.keywords.len(), all.keywords.len(), "{start}");
+            assert_eq!(ours.regexes.len(), all.regexes.len(), "{start}");
         }
     }
     assert!(stopped > 5, "{stopped}");

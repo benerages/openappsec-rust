@@ -231,7 +231,8 @@ The rules above are those of `Unbounded`. With `Bounded`, a scan has limits of i
 
 **Texts.** Every text that a match adds to `keywords`, `regexes` or `patterns` counts with its length, if it is not there yet. What step 20 discards does not count. If a text does not fit:
 
-- This text and all later ones of the scan stay only in a short form: the first 64 bytes that are no white space. A text of up to 64 bytes stays as it is.
+- This text and all later ones of the scan stay only in a short form: the first 64 bytes that are no white space, and spaces up to a length of 65 bytes. A text of up to 64 bytes stays as it is, so it is never equal to a short form.
+- Whether a match is new is decided by its whole text. Of each longer text a hash is kept for that. Two texts with the same short form are two entries, as they are without the limit. The score takes equal keywords once, so it takes these two as one.
 - The keyword, the regex and the name of the pattern still count for the steps, the decision and the score. The score leaves out white space too, and the longest word of the model has 30 bytes.
 - The result is `Incomplete(Output)`, also if a limit for work is hit later in the same scan.
 

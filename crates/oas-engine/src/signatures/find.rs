@@ -134,8 +134,33 @@ fn each_match(
     }
 }
 
+/// A list of texts in the findings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TextList<'a> {
+    Keywords,
+    Regexes,
+    /// The texts of the pattern with this name.
+    Pattern(&'a str),
+}
+
 /// Adds a match to the findings. `long` and `binary` tell what the value is.
 pub fn record(m: &Match<'_>, long: bool, binary: bool, sigs: &Signatures, out: &mut Findings) {
+    record_with(m, long, binary, sigs, out, |_, texts, text| {
+        if !texts.iter().any(|other| other == text) {
+            texts.push(text.to_vec());
+        }
+    });
+}
+
+/// `record`, but `add` appends the texts to the lists.
+pub(crate) fn record_with(
+    m: &Match<'_>,
+    long: bool,
+    binary: bool,
+    sigs: &Signatures,
+    out: &mut Findings,
+    mut add: impl FnMut(TextList<'_>, &mut Vec<Vec<u8>>, &[u8]),
+) {
     let mut name = m.name;
     let mut word = Cow::Borrowed(m.value);
     if binary && word.len() <= 2 {
@@ -164,25 +189,17 @@ pub fn record(m: &Match<'_>, long: bool, binary: bool, sigs: &Signatures, out: &
         if binary && (word.len() <= 2 || is_short_tag || is_common()) {
             return;
         }
-        let words = if m.id.list == List::Pattern {
-            &mut out.regexes
+        if m.id.list == List::Pattern {
+            add(TextList::Regexes, &mut out.regexes, &word);
         } else {
-            &mut out.keywords
-        };
-        add(words, &word);
+            add(TextList::Keywords, &mut out.keywords, &word);
+        }
     }
     if !out.patterns.contains_key(name) {
         out.patterns.insert(name.to_owned(), Vec::new());
     }
     if let Some(texts) = out.patterns.get_mut(name) {
-        add(texts, m.value);
-    }
-}
-
-/// Appends a text unless it is there.
-fn add(texts: &mut Vec<Vec<u8>>, text: &[u8]) {
-    if !texts.iter().any(|other| other == text) {
-        texts.push(text.to_vec());
+        add(TextList::Pattern(name), texts, m.value);
     }
 }
 
