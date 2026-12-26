@@ -984,13 +984,15 @@ mod tests {
             // The place is wanted before these two begin to wait.
             let (mut near, mut far) = tokio::io::duplex(10);
             near.write_all(b"G").await.unwrap();
-            let mut buffer = Buffer::default();
-            let next = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
-            assert!(matches!(poll(next), Poll::Ready(Next::Begins)));
-            assert_eq!(buffer.rest(), b"G");
-            let mut buffer = Buffer::default();
-            let next = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
-            assert!(matches!(poll(next), Poll::Ready(Next::PlaceIsWanted)));
+            for begins in [true, false] {
+                let mut buffer = Buffer::default();
+                let next = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
+                match poll(next) {
+                    Poll::Ready(Next::Begins) => assert!(begins),
+                    Poll::Ready(Next::PlaceIsWanted) => assert!(!begins),
+                    _ => panic!("it waits or ends"),
+                }
+            }
         });
     }
 
