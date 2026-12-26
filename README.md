@@ -145,7 +145,7 @@ C++ records a long value in parts, and nothing marks the last one. The parts are
 oas-eval judge --cases cases.jsonl --model waap.data --switch long-values=overlapping:64 --confidence high --state fresh
 ```
 
-It prints the blocked requests of each class, the ids whose verdict the switch changes, and the CPU time. With `--state sequence` the state goes on from request to request, and each site is a client of its own. A wrong name or value of a switch lists the known ones.
+It prints the blocked requests of each class, the ids whose verdict the switch changes, and the CPU time. With `--state sequence` the state goes on from request to request, and each site is a client of its own. Several switches stand in one option, with commas between them. A wrong name or value of a switch lists the known ones.
 
 `--incomplete block` also blocks a request over a limit in the run with the switch. The run without it always has `report`. The option stands in place of `--switch` or beside it, and the output begins with the chosen values.
 

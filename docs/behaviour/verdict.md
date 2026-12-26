@@ -151,9 +151,20 @@ The verdict is reached after the headers and again at the end, with the best fin
 | `CommitMode` | Events are applied |
 |---|---|
 | `Twice` | after each of the two verdicts, as in C++. A clean request counts twice |
-| `Once` | after the last verdict only |
+| `Once` | after the last verdict only. This is the one at the end, or the one after the headers if it blocks. A clean request counts once |
 
-This is the same for API and application configurations.
+The verdict after the headers is the same with both, for the same state. With `Once` the verdict at the end reads the state as it was before the request. So these values can differ from `Twice`:
+
+| Value | `Twice` | `Once` |
+|---|---|---|
+| Mean after one clean request in a new state | 40.043896207584829 | 40.021970029970028 |
+| Class in `LearnScore`, for an attack in a header of a client that is known for attacks | `Unknown`: the first event has marked the pair of URI and name as seen | `TruePositive` |
+| Final score at the end, for an attack in the URI that is not blocked after the headers | includes the event of the same request after the headers, so it can be higher | does not include it |
+| Request that an exception accepts only at the end | the events after the headers are applied | no events are applied |
+
+An exception that accepts because of the head leaves no events with either of them.
+
+All of this is the same for API and application configurations.
 
 `LearnScore` carries the class, the pool of the finding's location (`base_scores` without a finding), the keywords, the pairs, whether the text is HTML, and the relative reputation, or 10 with `any_score`. `Evidence` has this option. It changes nothing else in the verdict. The text is HTML if it has more than 3 `</`, or if it is longer than 30 bytes and has more than 5 matches of `<html|<p|<div|<img|<ul|<li|<body|<a`. In C++ this event can change the scores of the model after 5000 learned keywords. Here it is only returned; `commit` does not apply it.
 
