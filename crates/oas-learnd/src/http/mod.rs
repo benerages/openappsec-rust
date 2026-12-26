@@ -589,13 +589,11 @@ impl Server {
         let wanted = Arc::new(Notify::new());
         let entry = {
             let mut idle = self.idle();
-            if idle.wanted > idle.closing {
-                idle.closing = idle.closing.saturating_add(1);
-                return Next::PlaceIsWanted;
-            }
             let number = idle.next;
             idle.next = number.wrapping_add(1);
             idle.waiting.insert(number, Arc::clone(&wanted));
+            // If a place is wanted already, it can be this one.
+            idle.close_longest();
             Entry(self, number)
         };
         let read = timeout(time, stream.read_buf(buffer.space_for_head()));
@@ -965,6 +963,56 @@ mod tests {
             assert!(matches!(poll(longest), Poll::Ready(Next::Begins)));
             assert!(matches!(poll(other), Poll::Ready(Next::PlaceIsWanted)));
         });
+    }
+
+    #[test]
+    fn a_request_that_is_there_already_keeps_its_place() {
+        let limits = HttpLimits {
+            connections: 0,
+            ..HttpLimits::DEFAULT
+        };
+        let (_sender, mut stop) = watch::channel(false);
+        let server = Server::new(Arc::new([]), limits, stop.clone());
+        let time = limits.idle_time;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut place = pin!(server.place());
+            assert!(poll(place.as_mut()).is_pending());
+            // The place is wanted before these two begin to wait.
+            let (mut near, mut far) = tokio::io::duplex(10);
+            near.write_all(b"G").await.unwrap();
+            let mut buffer = Buffer::default();
+            let next = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
+            assert!(matches!(poll(next), Poll::Ready(Next::Begins)));
+            assert_eq!(buffer.rest(), b"G");
+            let mut buffer = Buffer::default();
+            let next = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
+            assert!(matches!(poll(next), Poll::Ready(Next::PlaceIsWanted)));
+        });
+    }
+
+    #[test]
+    fn a_new_connection_is_silent_until_something_comes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _inside = runtime.enter();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connect = || {
+            let near = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            (near, listener.accept().unwrap().0)
+        };
+        let (_near, far) = connect();
+        assert!(prepared(far).unwrap().1);
+        let (mut near, far) = connect();
+        io::Write::write_all(&mut near, b"G").unwrap();
+        // Waits until it is there.
+        assert_eq!(far.peek(&mut [0]).unwrap(), 1);
+        assert!(!prepared(far).unwrap().1);
     }
 
     #[test]

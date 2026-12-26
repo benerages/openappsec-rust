@@ -1472,8 +1472,12 @@ fn read_answer(mut stream: &TcpStream) -> Answered {
     }
 }
 
+/// Whether the server has closed the connection. One that is still open after [`LONG`] is not closed.
 fn is_closed(mut stream: &TcpStream) -> bool {
-    !matches!(stream.read(&mut [0]), Ok(1..))
+    match stream.read(&mut [0]) {
+        Ok(count) => count == 0,
+        Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+    }
 }
 
 /// Tells when it is in `/hang`, and stays there until the sender is dropped.
