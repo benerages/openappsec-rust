@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::mem;
 
-use crate::text::Translation;
+use crate::text::{Translation, join};
 use crate::{Groups, Log, Params, TYPES, TextId, Texts, Trust};
 
 /// The type that the levels of the types leave out.
@@ -152,28 +151,5 @@ fn add_values(
 /// Adds a list of sources to a list that is sorted by number.
 fn add(new: &Translation, all: &mut Vec<TextId>, mut more: Vec<TextId>) {
     new.list(&mut more);
-    if more.len() > all.len() {
-        mem::swap(all, &mut more);
-    }
-    more.retain(|id| all.binary_search(id).is_err());
-    insert(all, &more);
-}
-
-/// Puts sorted numbers into a sorted list that has none of them.
-///
-/// What is behind the first new number moves once, as whole blocks. Few numbers for a long list are
-/// little work, also if many files come.
-fn insert(all: &mut Vec<TextId>, more: &[TextId]) {
-    let mut end = all.len();
-    all.extend_from_slice(more);
-    // From the back: `left` numbers still have to go into the first `end` ones.
-    for (left, id) in more.iter().enumerate().rev() {
-        let known = all.get(..end).unwrap_or_default();
-        let start = known.partition_point(|known| known < id);
-        all.copy_within(start..end, start.saturating_add(left).saturating_add(1));
-        if let Some(place) = all.get_mut(start.saturating_add(left)) {
-            *place = *id;
-        }
-        end = start;
-    }
+    join(all, more);
 }

@@ -269,18 +269,27 @@ impl Groups {
     }
 }
 
-/// Joins two sorted lists.
-fn join<T: Copy + Ord>(all: &mut Vec<T>, mut more: Vec<T>) {
+/// Joins two sorted lists that have each number once.
+///
+/// The longer list stays where it is. What is in it behind the first new number moves once, as whole
+/// blocks. So few numbers for a long list are little work, also if many files come.
+pub(crate) fn join<T: Copy + Ord>(all: &mut Vec<T>, mut more: Vec<T>) {
     if more.len() > all.len() {
         mem::swap(all, &mut more);
     }
-    // Most sources are known, or are new and have a higher number than all others.
     more.retain(|id| all.binary_search(id).is_err());
-    let in_order = more.first() > all.last();
-    all.append(&mut more);
-    if !in_order {
-        // Two sorted parts: this sort finds them and works in linear time.
-        all.sort();
+    let mut end = all.len();
+    all.extend_from_slice(&more);
+    // From the back: `left` numbers still have to go into the first `end` ones.
+    for (left, id) in more.iter().enumerate().rev() {
+        let known = all.get(..end).unwrap_or_default();
+        let start = known.partition_point(|known| known < id);
+        let to = start.saturating_add(left);
+        all.copy_within(start..end, to.saturating_add(1));
+        if let Some(place) = all.get_mut(to) {
+            *place = *id;
+        }
+        end = start;
     }
 }
 
