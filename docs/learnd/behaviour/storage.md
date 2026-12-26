@@ -193,7 +193,7 @@ Go writes the time in the local zone. The image has no zone data, so it is alway
 
 The agent compares `LastModified` as text, see [http.md](http.md#order-of-one-learning-window). So the format must stay the same for all answers of one installation.
 
-**Rust:** A list ends with an error at more than 100,000 entries. Data files, uploads and lists of a role in the same process use this storage directly, with the same rules.
+**Rust:** A list ends with an error at more than 100,000 entries. So it does when one directory has more than 100,000 directories whose names match. Data files, uploads and lists of a role in the same process use this storage directly, with the same rules.
 
 ## Storage over HTTP
 
