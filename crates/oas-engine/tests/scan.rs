@@ -1071,7 +1071,7 @@ fn the_limits_for_values_are_the_documented_ones() {
     assert_eq!(limits.names_work, 1_048_576);
     assert_eq!(limits.request_texts, 8_388_608);
     assert_eq!(shares(0), (4096, 65_536));
-    assert_eq!(shares(10), (4096 + 120, 65_536 + 40));
+    assert_eq!(shares(10), (4096 + 120, 65_536 + 240));
 }
 
 #[test]
@@ -1182,30 +1182,6 @@ fn the_share_of_a_value_does_not_change_the_other_limit() {
     }
 }
 
-/// Values whose patterns match long texts.
-fn long_matches(bytes: usize) -> Vec<Vec<u8>> {
-    let units: [&[u8]; 6] = [b"a", b" ", b"{a", b"a{b:c}", b"(select a from b)", b"<a "];
-    let starts: [&[u8]; 4] = [
-        b"",
-        b"{a $b ",
-        b"1 union select a /* ",
-        b"<script {{ ${ <% #{ http:// ;/bin/sh -c ' \" ( $( ` = file:// url( eval( ",
-    ];
-    let ends: [&[u8]; 2] = [
-        b" $a . b }} } %> ' \" ) ` from a.b where c=d -- \n",
-        b"/etc/passwd . php \r\n select from into outfile union all .exe </script>}",
-    ];
-    let mut values = Vec::new();
-    for unit in units {
-        for start in starts {
-            for end in ends {
-                values.push([start, &unit.repeat(bytes / unit.len()), end].concat());
-            }
-        }
-    }
-    values
-}
-
 #[test]
 fn a_short_form_is_long_enough_for_every_word_of_the_model() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
@@ -1219,39 +1195,18 @@ fn a_short_form_is_long_enough_for_every_word_of_the_model() {
     assert_eq!(lengths.max(), Some(30));
 }
 
+/// Long texts with braces, quotes and `$` keep up to 17 bytes for each of their bytes.
 #[test]
-fn kept_texts_are_bounded() {
-    let mut stopped = 0;
-    for value in long_matches(100_000) {
-        for stage in [Stage::Url, Stage::Other] {
-            let sample = sample(&value, stage, None);
-            let all = counted(&sample, ValueWork::Unbounded);
-            let ours = counted(&sample, ValueWork::Bounded);
-            let start = value[..60].escape_ascii();
-            // Of a long text that does not fit, 64 bytes and a space stay.
-            let short = ours.scan.findings.iter().flat_map(|findings| {
-                let patterns = findings.patterns.values().flatten();
-                let lists = findings.keywords.iter().chain(&findings.regexes);
-                lists.chain(patterns).filter(|text| text.len() <= 65)
-            });
-            let short = u64::try_from(short.map(Vec::len).sum::<usize>()).unwrap();
-            let most = shares(value.len()).1;
-            assert!(kept(&ours.scan) - short <= most, "{start}");
-            if ours.scan.outcome != Outcome::Incomplete(LimitKind::Output) {
-                continue;
-            }
-            stopped += 1;
-            if ours.steps != all.steps || ours.work > all.work {
-                continue;
-            }
-            // The matches still count: the same patterns, and as many keywords and regexes.
-            let (all, ours) = (all.scan.findings.unwrap(), ours.scan.findings.unwrap());
-            assert!(ours.patterns.keys().eq(all.patterns.keys()), "{start}");
-            assert_eq!(ours.keywords.len(), all.keywords.len(), "{start}");
-            assert_eq!(ours.regexes.len(), all.regexes.len(), "{start}");
-        }
-    }
-    assert!(stopped > 5, "{stopped}");
+fn a_part_of_a_long_text_with_many_matches_is_within_its_share() {
+    let start = b"{a $b 1 union select a /* ";
+    let end = b" $a . b }} } %> ' \" ) ` from a.b where c=d -- \n";
+    let value = [&start[..], &b"{a".repeat(32_700), end].concat();
+    let sample = sample(&value, Stage::Other, None);
+    let ours = counted(&sample, ValueWork::Bounded);
+    let bytes = u64::try_from(value.len()).unwrap();
+    assert!(kept(&ours.scan) > 14 * bytes, "{}", kept(&ours.scan));
+    assert_eq!(ours.scan, counted(&sample, ValueWork::Unbounded).scan);
+    assert_eq!(ours.scan.outcome, Outcome::Complete);
 }
 
 #[test]

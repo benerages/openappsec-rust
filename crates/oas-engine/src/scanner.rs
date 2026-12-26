@@ -699,26 +699,70 @@ mod tests {
         [&start[..], &filler, number.to_string().as_bytes()].concat()
     }
 
-    #[test]
-    fn the_scans_of_a_request_count_at_most_their_limits() {
+    fn model() -> crate::Model {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
         let mut data = Vec::new();
         let mut file = GzDecoder::new(File::open(path).unwrap());
         file.read_to_end(&mut data).unwrap();
-        let model = crate::Model::load(&data).unwrap();
-        let work = ValueWork::Bounded;
-        let engine = Engine {
-            model: &model,
+        crate::Model::load(&data).unwrap()
+    }
+
+    fn bounded(model: &crate::Model) -> Engine<'_> {
+        Engine {
+            model,
             learned: &NothingLearned,
             exceptions: &NoExceptions,
             limits: Limits::default(),
             switches: Switches {
-                value_work: work,
+                value_work: ValueWork::Bounded,
                 ..Switches::CPP
             },
             any_score: false,
+        }
+    }
+
+    #[test]
+    fn texts_that_are_not_kept_count_for_the_score() {
+        let model = model();
+        let engine = bounded(&model);
+        let start = b"1 union select a /* ";
+        let end = b" $a . b }} } %> ' \" ) ` from a.b where c -- \n";
+        let value = [&start[..], &b"{a".repeat(30_000), end].concat();
+        let keys = Keys::new(&NothingLearned, b"", b"");
+        let leaf = Leaf {
+            location: Location::Body,
+            name: b"",
+            key: b"",
+            value: &value,
+            depth: 0,
+            key_depth: 0,
+            split: None,
+            binary: false,
+            root: None,
+            window: Window::Only,
         };
-        let limits = work.limits().unwrap();
+        let examined = |texts| {
+            let mut trace = NoTrace;
+            let mut scanner = Scanner::new(&engine, &mut trace);
+            scanner.left.as_mut().unwrap().texts = texts;
+            scanner.leaf(&leaf, &keys, &mut Budget::new(engine.limits));
+            (scanner.limit, scanner.best.unwrap())
+        };
+        let (limit, all) = examined(u64::MAX);
+        assert_eq!(limit, None);
+        for texts in [0, 100_000] {
+            let (limit, ours) = examined(texts);
+            assert_eq!(limit, Some(LimitKind::Output));
+            assert_eq!(ours.score, all.score);
+            assert_eq!(ours.attack_types, all.attack_types);
+        }
+    }
+
+    #[test]
+    fn the_scans_of_a_request_count_at_most_their_limits() {
+        let model = model();
+        let engine = bounded(&model);
+        let limits = ValueWork::Bounded.limits().unwrap();
         let mut trace = NoTrace;
         let mut scanner = Scanner::new(&engine, &mut trace);
         let mut budget = Budget::new(engine.limits);
