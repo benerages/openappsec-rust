@@ -233,7 +233,7 @@ This one also takes rows without `logindex`. If the array has a `NULL`, the find
 | kind, title | `{name}` and its value. PostgreSQL returns the name in lower case; it is written `url`, `source`, `parameterName`, `parameterValue` |
 | severity | `severity`, still as in the table: `Critical` or `High` |
 | count, sources, urls | `number_of_requests`, `number_of_sources`, `number_of_urls` |
-| attack types | each element of `attack_types` is split at `, `; `General` is dropped; each text once. If nothing is left: `["uncategorized indication"]`. Go has no fixed order here. **Rust:** sorted by bytes |
+| attack types | each element of `attack_types` is split at `, `; `General` is dropped; each text once. If nothing is left: `["uncategorized indication"]`. Go has no fixed order here. **Rust:** sorted by bytes (`attack-type-order`) |
 | numbers of the logs | `log_ids` |
 | name of the asset | `asset_name`, or `<nil>` for `NULL` |
 
@@ -412,7 +412,7 @@ A finding that is left, and has no decision, becomes:
 
 - `severity` is in lower case.
 - `metrics`: always `events` first. For `url` then `sources`, for `source` then `urls`, for the two other kinds `sources` and `urls`.
-- `id` is a new UUID in each run. Go uses version 1, Rust version 4; nobody reads the version.
+- `id` is a new UUID in each run. Go uses version 1, Rust version 4; nobody reads the version (`uuid-version`).
 - There can be two suggestions for the same kind and title, one for each severity.
 
 A finding has a decision if the file `decisions.data` or the list `tuningEventsDecided` has an entry with the same kind and title. The file goes first, and in each the first match counts. Only the decision `undecided` leaves the suggestion there. If one of the two cannot be read, a message is logged and it counts as empty.
@@ -507,7 +507,7 @@ If the level is 0, the hours are **more than** 6 and `requests` is **more than**
 | 5 | 96.0 | 10000000 | 1000000 | 0 | 0.51 | 0 | 1 | 0 | 5 | 0 | 6 | 10000000 |
 | 6 | 999.0 | 99000000 | 10000000 | 0 | 1 | 0 | 0 | 0 | 9 | 0 | 6 | 10000000 |
 
-**Rust:** `2 * previous` and `wanted + 2` are at most the largest number of 64 bits.
+**Rust:** `2 * previous` and `wanted + 2` are at most the largest number of 64 bits (`large-numbers`).
 
 ### Learn ratio
 
@@ -536,7 +536,7 @@ This is 2 / (3 + 1) = 0.5.
 | `app.example.com` | 1 | anything else |
 | `2001:db8::1` | 1 | anything else |
 
-An `n` that is no 64-bit number counts 0. **Rust:** the sum is at most the largest number of 64 bits.
+An `n` that is no 64-bit number counts 0. **Rust:** the sum is at most the largest number of 64 bits (`large-numbers`).
 
 ## 7 Texts
 
@@ -645,7 +645,7 @@ In the first example the ID 2 is not known any more after the first event, so th
 
 `GET .../tuning/review` returns the merged list `decided` from above without the entries whose `enforced` is true.
 
-**Rust:** a run and a decision for the same asset wait for each other.
+**Rust:** a run and a decision for the same asset wait for each other (`one-run`).
 
 ## 9 Files
 
@@ -754,7 +754,7 @@ For an asset with a row in Q3:
 | begin | `start_time` | now minus `elapsed_hours` hours |
 | `requests` | `number_of_requests` of Q5 | `number_of_requests` of Q3 |
 
-An asset with a row in Q4 but not in Q3 has `start_time`, Q5, and 0 for the rest. Without a row in Q5, `requests` is 0.
+An asset with a row in Q4 but not in Q3 has `start_time`, Q5, and 0 for the rest. Without a row in Q5, `requests` is 0 (`no-request-row`).
 
 ### Making the statistics
 
@@ -919,7 +919,7 @@ The run is part of the request: the answer comes when it is done.
 | the policy cannot be read | 500 `failed to update crd policy` |
 | done | 200, empty |
 
-The values of the policy (part 9) are written for each asset of it. If a file cannot be written, the others are still done; the answer is 500 only if it was the one of the last asset. A policy without assets gives 200. **Rust:** no data of other assets is deleted. Go sends such requests, but our storage has no such method.
+The values of the policy (part 9) are written for each asset of it. If a file cannot be written, the others are still done; the answer is 500 only if it was the one of the last asset. A policy without assets gives 200. **Rust:** no data of other assets is deleted (`no-delete`). Go sends such requests, but our storage has no such method.
 
 **Rust:** this route needs `OAS_LEARND_LEGACY_ROUTES=on`, which is the default.
 
@@ -934,11 +934,11 @@ A setting comes from the environment, or else has the default. The name is in up
 | `query.db.port` | `QUERY_DB_PORT` | `5432` |
 | `query.db.user` | `QUERY_DB_USER` | `postgres` |
 | `query.db.password` | `QUERY_DB_PASSWORD` | `pass` |
-| `query.db.sslmode` | `QUERY_DB_SSLMODE` | `disable`. **Rust:** any other value ends the start |
+| `query.db.sslmode` | `QUERY_DB_SSLMODE` | `disable`. **Rust:** any other value ends the start (`start-checks`) |
 | `query.tenant` | `QUERY_TENANT` | `d62213d2-7dda-4b14-9003-b0a407809f91`, the tenant of all agents with local management |
 | `query.warningThreshold` | `QUERY_WARNINGTHRESHOLD` | `5m`. A slower query gives a message |
 | `tuning.threshold.minEventsCount` | `TUNING_THRESHOLD_MINEVENTSCOUNT` | 50, an integer |
-| `tuning.threshold.minRatio` | `TUNING_THRESHOLD_MINRATIO` | 10.0, a number. **Rust:** new as a variable |
+| `tuning.threshold.minRatio` | `TUNING_THRESHOLD_MINRATIO` | 10.0, a number. **Rust:** new as a variable (`other-settings`) |
 | `scheduler.tuningInterval` | `SCHEDULER_TUNINGINTERVAL` | `24h`, more than 0 |
 | `policy.path` | `POLICY_PATH` | `/etc/cp/conf/local_policy.yaml` |
 | `server.port` | `SERVER_PORT` | 80 |

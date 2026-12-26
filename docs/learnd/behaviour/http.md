@@ -90,7 +90,7 @@ The name of a variable is the key of the setting in capitals, with `_` for `.`.
 | `QUERY_DB_HOST` | `db` | database |
 | `QUERY_DB_PORT` | `5432` | |
 | `QUERY_DB_USER` | `postgres` | |
-| `QUERY_DB_PASSWORD` | see `tuning.md` | as it is, not encoded for a URL |
+| `QUERY_DB_PASSWORD` | `pass` | as it is, not encoded for a URL |
 | `QUERY_DB_SSLMODE` | `disable` | |
 | `QUERY_TENANT` | a fixed id, see `tuning.md` | tenant for data of the storage |
 | `QUERY_WARNINGTHRESHOLD` | `5m` | a longer query is a warning in the log |
@@ -114,7 +114,7 @@ If a role needs a storage and neither the role `storage` nor its variable is the
 | `SIGINT` | waits for open requests, at most 15 s | as `SIGTERM` |
 | `SIGTERM` | ends at once, also with open requests, with exit code 143 | no new requests, running work ends, at most 10 s |
 
-The Go log has one JSON object per line on the standard error output:
+The log has one JSON object per line on the standard error output. The table has the fields of Go:
 
 | Field | Value |
 |---|---|
@@ -129,7 +129,7 @@ The Go log has one JSON object per line on the standard error output:
 | `eventSource` | object: `eventTraceId`, `tenantId`, `agentId`, `issuingFunction`, `issuingFile`, `issuingLine`, `codeLabel`, `eventSpanId`, `eventId`, `fogId`, `fogType`; in `tuning` also `callingService` |
 | `eventData` | object: `eventMessage`, `messageData`, `stateKey` |
 
-**Rust:** `eventLogLevel`, `eventSource` and `eventData.eventMessage` keep their place. No level writes keys, values, sources, bodies or paths of learned data.
+**Rust:** the log goes to standard error too, also the line of a start that fails. So everything that reads the log of the containers today finds it at the same place, and standard output is free for the answers of commands. `eventLogLevel`, `eventSource` and `eventData.eventMessage` keep their place. No level writes keys, values, sources, bodies or paths of learned data (`log-lines`).
 
 ## Health
 
@@ -192,6 +192,8 @@ Every request below `/api` needs the header `X-Tenant-Id`. This is checked first
 | `PUT /api` | write | 200. The name of the file is `api`, in the root |
 | `DELETE`, `POST` and others | | 405 |
 
+`PUT /api` is the same in **Rust**. No client sends it. The file `api` can also be written with `PUT /api/api`, so a rule of its own would only be one more difference.
+
 `storage` has no `/configuration`: 404.
 
 All of these answers except 405 have `Content-Type: application/json; charset=UTF-8`, also the list, the files and the empty ones.
@@ -223,6 +225,7 @@ Status 500 has this body:
 - If `prefix` appears more than once, the first counts.
 - Pairs are separated by `&`. A pair with a `;` or with a broken percent escape is left out.
 - `+` is a space, `%2B` is a plus.
+- A query with more than 10,000 parameters, separated by `&` and also counted if they are empty, is as one without any. **Rust:** the number of parameters has no limit of its own. The first `prefix` counts, wherever it is; the limit of the head is enough (`many-parameters`).
 
 The answer has no XML header and no LF at the end. It is written here on several lines:
 
@@ -272,7 +275,7 @@ Its `Content-Type` is `text/plain; charset=utf-8`. In Go, an upload can still be
 
 Below `/api` and `/learning` the header is checked before the route. Without it the answer is 400 with the body `missing tenant id`, as plain words, and `Content-Type: application/json; charset=UTF-8`. This holds for unknown paths there as well.
 
-**Rust:** if `sync` and `storage` are in one process, the words are those of the role that owns the route: plain for `POST /api/sync`, JSON for all else below `/api`.
+**Rust:** if `sync` and `storage` are in one process (`one-process`), the words are those of the role that owns the route: plain for `POST /api/sync`, JSON for all else below `/api`.
 
 Errors have this body, with capitals in the names:
 
@@ -299,7 +302,7 @@ In all JSON answers of the three services, `<`, `>`, `&`, U+2028 and U+2029 in a
 
 The names match without regard to case. Other fields are ignored. The answer says nothing about the result of the work. The work gets a new random UUID as its trace id.
 
-**Rust:** two jobs run at a time and 256 wait. If the queue is full, the answer is 503.
+**Rust:** two jobs run at a time and 256 wait. If the queue is full, the answer is 503 (`queue-full`).
 
 ### `GET /learning/asset_data`
 
@@ -329,7 +332,7 @@ The service lists `T/A/`, `T/A/<type>/` or `T/A/<type>/<window>/`, reads all fil
 
 The number is `108-000` for `sync`, where `ERRORS_CODE` changes it, and `116-000` for `tuning`.
 
-**Rust:** these routes and `asset_data` only exist with `OAS_LEARND_LEGACY_ROUTES=on`, else 404. `POST /configuration` is then 405 (`read-only-configuration`). Values whose key contains `password` are shown as `***` in every role.
+**Rust:** these routes and `asset_data` only exist with `OAS_LEARND_LEGACY_ROUTES=on`, else 404. `POST /configuration` is then 405 (`read-only-configuration`). Values whose key contains `password` are shown as `***` in every role (`masked-settings`).
 
 ### Requests of the learning service
 
@@ -390,7 +393,7 @@ Errors have this body, with small letters in the names:
 | events | body cannot be read | 500 | `unexpected error handling reading body` |
 | events | not JSON, or an empty package | 400 | `Failed to unmarshal log` |
 | events | cannot be stored | 500 | `failed to process log` |
-| assets | the id has a broken escape | 400 | `Bad Request` |
+| assets | the id cannot be decoded a second time, see below. Not in Rust | 400 | `Bad Request` |
 | `tuning`, `tuning/review` | none | 404 | `Tuning events not found` |
 | `tuning`, `tuning/review`, `POST tuning` | other failure | 500 | `unexpected error` |
 | `POST tuning` | body cannot be read | 500 | `unexpected error handling reading body` |
@@ -418,7 +421,9 @@ The CSV answer has `Content-Type: text/csv` and no `Content-Disposition`.
 | `a%2Bb` | `a+b` |
 | `50%25` | `50%` |
 
-Go decodes some ids a second time, so it answers the last line with 400. **Rust:** always exactly once (`decode-once`). A broken escape gives one answer (`one-answer`).
+Go decodes some ids a second time, so it answers the last line with 400 and the message `Bad Request`. Except for `logs`, the answer of the route follows in the same body. **Rust:** always exactly once (`decode-once`), and one answer (`one-answer`).
+
+A path with a broken escape such as `app%zz` does not get to a route, in Go and in Rust: the frame answers 400 with the text `400 Bad Request`, see [Frame](#frame).
 
 **Time limit.** After the limit of 60 s, Go cancels the work, and the handler answers. So `process-table` gives 500 with its message. A status 504 only appears if a handler writes nothing, and all handlers of `sync` and `tuning` write an answer.
 
@@ -452,31 +457,34 @@ The first three have a second form with `.plain` at the end. Reading tries `.pla
 | target with `http://host` | accepted, the path counts | same |
 | target that neither begins with `/` nor is absolute | 400 | same |
 | `Host` | needed for HTTP/1.1, only once and well formed, else 400 | same |
-| a version other than HTTP/1.x | 505 | refused |
+| a version other than HTTP/1.x | 505 | 400 |
 | size of the head | 431 above about 1 MiB or 500 header values | 400 above 64 KiB or 64 headers, connection closed |
-| two equal `Content-Length` | accepted | see the list of differences |
+| two equal `Content-Length` | accepted | 400 (`equal-lengths`) |
 | two different `Content-Length` | 400 | 400 |
-| `Content-Length` and `chunked` together | `chunked` counts | 400 |
-| `Transfer-Encoding` other than `chunked`, or `chunked` twice | 501 | refused |
-| `Transfer-Encoding` with HTTP/1.0 | ignored | see the list of differences |
+| `Content-Length` and `chunked` together | `chunked` counts | 400 (`length-and-chunked`) |
+| `Transfer-Encoding` other than `chunked`, or `chunked` twice | 501 | 400 |
+| `Transfer-Encoding` with HTTP/1.0 | ignored | 400 (`old-chunked`) |
 | `Expect: 100-continue` | `100 Continue` when the body is read | same |
-| another `Expect` | 417 | refused |
+| another `Expect` | 417 | 400 |
 | body of a `GET` | accepted and ignored, except for `asset_data` | same, up to 1 MiB, then the connection is closed after the answer |
 | unread body | up to 256 KiB are discarded, else the connection is closed | see the limits |
 | HTTP/1.0 | the connection is closed, except with `Connection: keep-alive` | same |
-| LF or CRLF as the end of a line | both | see the list of differences |
+| LF or CRLF as the end of a line in the head | both | same |
+| end of a line in a `chunked` body | only CRLF | same |
 
-An error of the frame has a plain text as its body, `Content-Type: text/plain; charset=utf-8` and `Connection: close`. In Go it has neither `Date` nor `Content-Length`; the body ends with the connection. Bodies are for example `400 Bad Request`, `400 Bad Request: missing required Host header`, `431 Request Header Fields Too Large` and `Unsupported transfer encoding` (501). The answer 417 has an empty body and is otherwise an ordinary one with `Connection: close`.
+An error of the frame has a plain text as its body, `Content-Type: text/plain; charset=utf-8` and `Connection: close`. In Go it has neither `Date` nor `Content-Length`; the body ends with the connection. Bodies are for example `400 Bad Request`, `400 Bad Request: missing required Host header`, `431 Request Header Fields Too Large` and `Unsupported transfer encoding` (501). The answer 417 has an empty body and is otherwise an ordinary one with `Connection: close`. **Rust:** every request that the frame refuses gets 400 with the text `400 Bad Request`, with `Date` and `Content-Length`, and the connection is closed (`frame-status`).
 
 Answers:
 
 - `Date` is always there, except in the errors of Go's frame above.
-- Go sends `Content-Length` if the body has at most 2048 bytes. Longer ones are sent `chunked`. **Rust:** every answer has `Content-Length`, also an empty one, and none is `chunked`.
+- Go sends `Content-Length` if the body has at most 2048 bytes. Longer ones are sent `chunked`. **Rust:** every answer has `Content-Length`, also an empty one, and none is `chunked` (`always-length`).
 - An empty answer has `Content-Length: 0`. The answer to `HEAD` never has a body, and Go sends no `Content-Length` with it if the handler wrote nothing.
 - There is no compression and no `Content-Encoding`. A gzip file is sent as the bytes it has.
 - There is exactly one space after the `:` of each header. The agent needs it.
 
 ### Limits of the Rust frame
+
+A value of exactly the limit is still allowed (`limits`).
 
 | Limit | Value | Answer |
 |---|---|---|

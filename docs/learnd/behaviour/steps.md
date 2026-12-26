@@ -136,11 +136,13 @@ The Rust code runs a sequence once. A sequence is
 
 If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete.
 
-Three entries matter here:
+These entries matter here; [differences](../differences.md) has all of them and says how a program reads that file:
 
 - `trim-order`: a file that lists `" a"` before `"a"`. Go then keeps the lower level of `"a"`, in every run. Rust takes the higher one.
 - `window-overflow`: a window such as `window_9223372036854775807_1`. For Go it has the number -11, for Rust its name is unknown. If the state has no `last_window`, Go stores data that waits, Rust does not.
 - `empty-list`: trusted sources have `"value": null` in files of Go where Rust writes `"value": []`. The same holds for a key without values in data that waits.
+- `asset-path`: an asset with a space, `+`, `#` or `%25`, for which Go lists other names. An asset with `&` can have the same result in both.
+- `limits`: a file or text over a limit. Go learns it, in Rust the job ends with an error.
 
 ## Playing the steps against services
 
