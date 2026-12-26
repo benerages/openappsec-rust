@@ -6,6 +6,12 @@
 use std::error::Error;
 use std::fmt;
 
+/// The most headers in a packet.
+const HEADERS: usize = 10;
+
+/// The most bytes of the id of an event.
+const ID: usize = 64;
+
 /// Kind 0. All texts can have any bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start<'a> {
@@ -39,9 +45,9 @@ pub struct Headers<'a> {
 
 impl<'a> Headers<'a> {
     /// Name and value of each header, in the order of the request.
-    // Stub: task 09
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
-        std::iter::empty()
+        let mut fields = Fields(self.bytes);
+        std::iter::from_fn(move || fields.header().ok())
     }
 }
 
@@ -62,6 +68,21 @@ pub enum CppVerdict {
 }
 
 impl CppVerdict {
+    fn from_number(number: u16) -> Result<Self, BadMessage> {
+        Ok(match number {
+            0 => Self::Inspect,
+            1 => Self::Accept,
+            2 => Self::Drop,
+            3 => Self::Inject,
+            4 => Self::Irrelevant,
+            5 => Self::Reconf,
+            6 => Self::Delayed,
+            7 => Self::LimitResponseHeaders,
+            8 => Self::CustomResponse,
+            _ => return Err(BadMessage::Verdict(number)),
+        })
+    }
+
     /// Whether the client gets a page of the agent in place of the answer of the server.
     pub fn blocks(self) -> bool {
         matches!(self, Self::Drop | Self::CustomResponse)
@@ -174,9 +195,176 @@ impl fmt::Display for BadMessage {
 
 impl Error for BadMessage {}
 
+/// The bytes that were not read yet.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    /// The next field with a fixed size.
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], BadMessage> {
+        let (field, rest) = self.0.split_first_chunk().ok_or(BadMessage::Short)?;
+        self.0 = rest;
+        Ok(*field)
+    }
+
+    fn u8(&mut self) -> Result<u8, BadMessage> {
+        self.fixed().map(u8::from_le_bytes)
+    }
+
+    fn u16(&mut self) -> Result<u16, BadMessage> {
+        self.fixed().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Result<u32, BadMessage> {
+        self.fixed().map(u32::from_le_bytes)
+    }
+
+    fn u64(&mut self) -> Result<u64, BadMessage> {
+        self.fixed().map(u64::from_le_bytes)
+    }
+
+    /// A byte that is 0 or 1.
+    fn mark(&mut self) -> Result<bool, BadMessage> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(BadMessage::Flags(other)),
+        }
+    }
+
+    fn bytes(&mut self, len: usize) -> Result<&'a [u8], BadMessage> {
+        let (bytes, rest) = self.0.split_at_checked(len).ok_or(BadMessage::Length)?;
+        self.0 = rest;
+        Ok(bytes)
+    }
+
+    /// A length and as many bytes.
+    fn text(&mut self) -> Result<&'a [u8], BadMessage> {
+        let len = self.u16()?;
+        self.bytes(len.into())
+    }
+
+    fn header(&mut self) -> Result<(&'a [u8], &'a [u8]), BadMessage> {
+        Ok((self.text()?, self.text()?))
+    }
+
+    fn end(&self) -> Result<(), BadMessage> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(BadMessage::Rest)
+        }
+    }
+}
+
 /// Reads a whole message. Each message has only one way to be written, except for the number of a
 /// piece of the body, which is not kept, and for `Other`.
-// Stub: task 09
-pub fn parse(_bytes: &[u8]) -> Result<Message<'_>, BadMessage> {
-    Err(BadMessage::Short)
+pub fn parse(bytes: &[u8]) -> Result<Message<'_>, BadMessage> {
+    let mut fields = Fields(bytes);
+    let kind = fields.u16()?;
+    let session = fields.u32()?;
+    let message = match kind {
+        0 => Message::Start {
+            session,
+            start: start(&mut fields)?,
+        },
+        // These two go on until the end of the message.
+        1 => {
+            return Ok(Message::Headers {
+                session,
+                headers: headers(&mut fields)?,
+            });
+        }
+        2 => {
+            let last = fields.mark()?;
+            let _number = fields.u8()?;
+            return Ok(Message::Body {
+                session,
+                last,
+                data: fields.0,
+            });
+        }
+        3 => Message::End { session },
+        4..=10 => return Ok(Message::Other { kind }),
+        0x8001 => Message::Answer {
+            session,
+            verdict: CppVerdict::from_number(fields.u16()?)?,
+            wait_us: fields.u32()?,
+            at_ns: fields.u64()?,
+            uuid: id(&mut fields)?,
+        },
+        0x8002 => Message::Done {
+            session,
+            done: done(&mut fields)?,
+        },
+        0x8003 if session != 0 => return Err(BadMessage::Session(session)),
+        0x8003 => Message::Counters(Counters {
+            sessions: fields.u64()?,
+            written: fields.u64()?,
+            unobserved: fields.u64()?,
+            dropped: fields.u64()?,
+            unsent: fields.u64()?,
+            transparent: fields.u64()?,
+        }),
+        _ => return Err(BadMessage::Kind(kind)),
+    };
+    fields.end()?;
+    Ok(message)
+}
+
+// The fields of a struct are read in the order in which they are written here.
+fn start<'a>(fields: &mut Fields<'a>) -> Result<Start<'a>, BadMessage> {
+    Ok(Start {
+        protocol: fields.text()?,
+        method: fields.text()?,
+        host: fields.text()?,
+        listening_ip: fields.text()?,
+        listening_port: fields.u16()?,
+        uri: fields.text()?,
+        client_ip: fields.text()?,
+        client_port: fields.u16()?,
+        parsed_host: fields.text()?,
+        parsed_uri: fields.text()?,
+        tag: fields.text()?,
+    })
+}
+
+fn headers<'a>(fields: &mut Fields<'a>) -> Result<Headers<'a>, BadMessage> {
+    let last = fields.mark()?;
+    let first = fields.u8()?;
+    let bytes = fields.0;
+    for _ in 0..HEADERS {
+        if fields.0.is_empty() {
+            break;
+        }
+        fields.header()?;
+    }
+    if !fields.0.is_empty() {
+        return Err(BadMessage::TooManyHeaders);
+    }
+    Ok(Headers { last, first, bytes })
+}
+
+fn id<'a>(fields: &mut Fields<'a>) -> Result<&'a [u8], BadMessage> {
+    let len = usize::from(fields.u8()?);
+    if len > ID {
+        return Err(BadMessage::Length);
+    }
+    fields.bytes(len)
+}
+
+fn done(fields: &mut Fields<'_>) -> Result<Done, BadMessage> {
+    let flags = fields.u8()?;
+    if flags >= 64 {
+        return Err(BadMessage::Flags(flags));
+    }
+    Ok(Done {
+        answered: flags & 1 != 0,
+        lost: flags & 2 != 0,
+        inspected: flags & 4 != 0,
+        blocked_response: flags & 8 != 0,
+        internal: flags & 16 != 0,
+        waited: flags & 32 != 0,
+        verdict: fields.u16()?,
+        status: fields.u16()?,
+    })
 }
