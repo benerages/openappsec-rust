@@ -501,7 +501,7 @@ A value of exactly the limit is still allowed (`limits`).
 | time for the head | 10 s | connection closed |
 | idle connection | 60 s | connection closed |
 
-`OAS_LEARND_LIMIT_<NAME>` changes them.
+`OAS_LEARND_LIMIT_<NAME>` changes some of them: `HEAD_BYTES`, `HEADERS`, `CONNECTIONS`, `HEAD_TIME` and `IDLE_TIME` of the frame, `PUT_BYTES` and `EVENTS_BYTES`. The others are fixed.
 
 ## What the agent sends
 

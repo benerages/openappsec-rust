@@ -167,7 +167,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 
 ## What `generate` mixes
 
-`oas-learnd-eval generate --seed N --sequences 1000` gives each of these at least 20 times. The same seed gives the same bytes.
+`oas-learnd-eval generate --seed N --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. The same seed gives the same bytes.
 
 | Group | Kinds |
 |---|---|
@@ -181,7 +181,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 | Names | assets with `/`, `+`, `%2F`, `#`, `&`; values that differ only in white space, listed in both orders; keys ending in `.html` and `.#base64`; spaces, Unicode, bytes that are no text; paths that are never learned |
 | Settings | `learn_all_paths` |
 
-With `--faults`, one sequence in ten has one `fault` at a random place.
+With `--faults`, one sequence in ten has one `fault` at a random place. These kinds need a fault and are counted only then, each at least 10 times: a file that is gone after the list, all files gone, a state or a window of the scanners that cannot be read, a failed write, a failed list.
 
 ## Small sequences
 
