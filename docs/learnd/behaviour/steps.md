@@ -115,13 +115,13 @@ The oracle writes `value` in any order. Both the oracle and `oas-learnd-eval com
 
 ### Runs
 
-Some orders are rare: a small map of Go starts at a random one of eight places, so one of the two orders of two entries may occur only once in eight times. Sequences whose result depends on an order need more runs.
+Some orders are rare: a small map of Go starts at a random one of eight places, so one of the two orders of two entries may occur only once in eight times. Sequences whose result depends on an order need more runs. The chance to miss an order that has the chance p is (1 - p)^runs, and it should be below 1 in 1,000,000. In the last row one place matters in each of two `sync` steps, so p is 1/64, and 878 runs are needed. With 512 runs the order would be missing in 3 of 10,000 sequences. The files in `texts` that were recorded with 512 runs stay as they are.
 
 | Sequence | `runs` |
 |---|---|
-| ordinary | 8, `start` may be left out |
+| ordinary: no order matters | 8, `start` may be left out |
 | `CentralizedData` together with a `fault` | 64 |
-| values that differ only in white space at their ends, or keys with two endings such as `url#/a.html.#base64`; at most two `sync` steps that read or write them | 512 |
+| values that differ only in white space at their ends, or keys with two endings such as `url#/a.html.#base64`; at most two `sync` steps that read or write them | 1024 |
 
 ### Comparison
 
@@ -182,6 +182,20 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 | Settings | `learn_all_paths` |
 
 With `--faults`, one sequence in ten has one `fault` at a random place. These kinds need a fault and are counted only then, each at least 10 times: a file that is gone after the list, all files gone, a state or a window of the scanners that cannot be read, a failed write, a failed list.
+
+`generate` does not make the following, because the storage of the oracle is a map and the types in Rust do not keep everything that a file can say:
+
+- a name that is a file and a directory, such as `T/A/x` and `T/A/x/y`;
+- a part of a path with more than 200 bytes, a path with more than 1 KiB or more than 32 parts, a zero byte in a name;
+- a path that is not clean, or an agent called `msrv`. Data that waits is only put as `<window>/msrv/carry-on.data` for the types `Confidence`;
+- assets with other special characters than `/`, `+`, `%2F`, `#` and `&`. `texts/09-names` has the others;
+- in `monitor` and `scanners` files, indicators with other characters than letters, digits, `_` and `-`;
+- in `scanners` files, a boolean other than `true`, or a window without `Monitor`;
+- `last_window` below 0, from 1 to 11 or above 1,000,000 in a state, a window of day 0 such as `window_0_1`, and `second` above 2^53. So the entry `window-overflow` only occurs with a state without `last_window`;
+- repeated fields (`texts/05-files` has them), and anything over a limit in [files](files.md#limits-of-the-rust-code);
+- a damaged state of the levels or of trust together with `CentralizedData`, and an asset with `#` for `CentralizedData`. There the order of the parts would matter without a fault.
+
+A sequence with `window_9223372036854775807_1` has it in its last `sync`. A state that lists `" a"` before `"a"` belongs to the last two `sync` steps. So a listed difference does not go on into many later steps.
 
 ## Small sequences
 
