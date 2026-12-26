@@ -23,6 +23,7 @@ use oas_decode::{
 use crate::compare::{without_open_end, without_trailing_byte};
 
 const DEPTH_LOST: &str = "depth-lost";
+pub(super) const EIGHTH_LAYER: &str = "eighth-layer";
 const EMPTY_PART: &str = "empty-part";
 const LONG_NAME: &str = "long-name";
 pub(super) const LONG_VALUE_PARTS: &str = "long-value-parts";
@@ -32,6 +33,7 @@ const VALUE_NOT_LOST: &str = "value-not-lost";
 
 pub(crate) const IDS: &[&str] = &[
     DEPTH_LOST,
+    EIGHTH_LAYER,
     EMPTY_PART,
     LONG_NAME,
     LONG_VALUE_PARTS,
@@ -53,8 +55,9 @@ const XML_AFTER_ERROR: &str = "xml-after-error";
 const XML_REFERENCE_KEPT: &str = "xml-reference-kept";
 
 /// All ids that a request can show.
-pub(super) const OF_VALUES: [&str; 17] = [
+pub(super) const OF_VALUES: [&str; 18] = [
     DEPTH_LOST,
+    EIGHTH_LAYER,
     EMPTY_PART,
     LONG_NAME,
     LONG_VALUE_PARTS,
@@ -77,7 +80,9 @@ const BASE64: &[u8] = b"#base64";
 /// What stands for an entity with a system id.
 pub(super) const ENTITY: &[u8] = b"08a80340-06d3-11ea-9f87-0242ac11000f";
 /// So many values can be inside each other. The next one is not taken apart.
-const LEVELS: usize = 7;
+const LEVELS: usize = 8;
+/// The same for C++.
+const CPP_LEVELS: usize = 7;
 /// Rust examines a longer value in parts of this length.
 pub(super) const PART_BYTES: usize = 65_536;
 /// C++ examines a part as soon as it has so many bytes.
@@ -144,6 +149,8 @@ pub(super) struct Found {
     pub(super) split: Option<Split>,
     /// The format of the outermost value.
     pub(super) root: Option<Format>,
+    /// It comes from a value of the eighth layer, and C++ has this value as it is.
+    pub(super) eighth_layer: bool,
 }
 
 impl Found {
@@ -456,6 +463,7 @@ impl<'a> Walk<'a> {
             binary: value.in_binary,
             split: value.split,
             root: self.root,
+            eighth_layer: false,
         });
     }
 
@@ -474,7 +482,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Examines a value. It calls itself for the values inside, at most [`LEVELS`] times deep.
+    /// Examines a value. It calls itself for the values inside, at most [`LEVELS`] times.
     pub(super) fn value(&mut self, value: Value<'_>) {
         if value.level == 1 {
             self.root = None;
@@ -486,7 +494,11 @@ impl<'a> Walk<'a> {
         } else {
             value.level
         };
-        if depth > LEVELS {
+        let levels = match self.rules {
+            None => LEVELS,
+            Some(_) => CPP_LEVELS,
+        };
+        if depth > levels {
             if !own.is_empty() || !value.bytes.is_empty() {
                 self.leaf(value, value.bytes);
                 // C++ keeps the name of a value that it does not take apart.
@@ -494,13 +506,29 @@ impl<'a> Walk<'a> {
                     return;
                 }
             }
-        } else if (!own.is_empty() || !value.bytes.is_empty())
-            && self.examine(value, own, depth).is_none()
-        {
-            return;
+        } else if !own.is_empty() || !value.bytes.is_empty() {
+            let (before, name) = (self.found.len(), self.name());
+            if self.examine(value, own, depth).is_none() {
+                return;
+            }
+            if value.level > CPP_LEVELS {
+                self.mark_eighth_layer(before, &name, value.bytes);
+            }
         }
         if value.own.is_some() {
             self.names.pop();
+        }
+    }
+
+    /// Marks what Rust has found in a value of the eighth layer, unless it is the value itself.
+    /// This one is a leaf for C++ too.
+    fn mark_eighth_layer(&mut self, before: usize, name: &[u8], bytes: &[u8]) {
+        let found = self.found.get_mut(before..).unwrap_or_default();
+        match found {
+            // Nothing is left that could carry the mark.
+            [] => self.gave_up = true,
+            [one] if one.name == name && one.value == bytes => {}
+            all => all.iter_mut().for_each(|one| one.eighth_layer = true),
         }
     }
 

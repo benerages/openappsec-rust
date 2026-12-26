@@ -231,10 +231,9 @@ fn group(compared: Vec<Compared>) -> Groups {
 /// Checks the bodies over a limit and returns the ids for each one.
 ///
 /// At too many levels, only the body itself is there. At too many layers, all our leaves are
-/// compared with what `eight_layers` expects, and all records of C++ with what the entries make of
-/// them.
+/// compared with what `nested` expects for eight layers, and all records of C++ with
+/// `nested_of_cpp`.
 fn over_a_limit(incomplete: &[Compared]) -> (Vec<u64>, Vec<u64>) {
-    assert!(is_listed("name-restored") && is_listed("depth-lost"));
     let (mut depth, mut layers) = (Vec::new(), Vec::new());
     for one in incomplete {
         if one.outcome == Outcome::Incomplete(LimitKind::Depth) {
@@ -244,32 +243,38 @@ fn over_a_limit(incomplete: &[Compared]) -> (Vec<u64>, Vec<u64>) {
         }
         assert_eq!(one.outcome, Outcome::Incomplete(LimitKind::Layers));
         layers.push(one.id);
-        let expected = eight_layers(&one.body);
-        assert_eq!(one.ours, expected, "{}", one.id);
-        let cpp = expected.into_iter().map(|mut leaf| {
-            let depth = leaf.depth.unwrap();
-            if leaf.name.ends_with(b"b") {
-                // `name-restored`: C++ keeps names of values that are closed already.
-                let more: &[u8] = if depth == 7 { b"a." } else { b"a.a." };
-                leaf.name = [more, &leaf.name].concat();
-            }
-            // `depth-lost`: C++ counts one more in the eighth layer.
-            leaf.depth = Some(if depth == 7 { 8 } else { depth });
-            leaf
-        });
-        assert_eq!(one.cpp, cpp.collect::<Vec<_>>(), "{}", one.id);
+        assert_eq!(one.ours, nested(&one.body, 8), "{}", one.id);
+        assert_eq!(one.cpp, nested_of_cpp(&one.body), "{}", one.id);
     }
     (depth, layers)
 }
 
-/// The leaves of a value that is seven times inside another one. Each time it is the only field
-/// `a` of an object, or the field `a` of a query that ends with `&b=2`. The seventh one is a leaf
-/// as it is.
-fn eight_layers(body: &[u8]) -> Vec<Found> {
+/// What C++ has for a value that is at least seven times inside another one.
+fn nested_of_cpp(body: &[u8]) -> Vec<Found> {
+    assert!(["name-restored", "depth-lost", "eighth-layer"].map(is_listed) == [true; 3]);
+    // `eighth-layer`: the value in the eighth layer is a leaf.
+    let leaves = nested(body, 7).into_iter().map(|mut leaf| {
+        let depth = leaf.depth.unwrap();
+        if leaf.name.ends_with(b"b") {
+            // `name-restored`: C++ keeps names of values that are closed already.
+            let more: &[u8] = if depth == 7 { b"a." } else { b"a.a." };
+            leaf.name = [more, &leaf.name].concat();
+        }
+        // `depth-lost`: C++ counts one more in the eighth layer.
+        leaf.depth = Some(if depth == 7 { 8 } else { depth });
+        leaf
+    });
+    leaves.collect()
+}
+
+/// The leaves of a value that is `count` times inside another one. Each time it is the only field
+/// `a` of an object, or the field `a` of a query that ends with `&b=2`. The last one is a leaf as
+/// it is.
+fn nested(body: &[u8], count: usize) -> Vec<Found> {
     let mut text = String::from_utf8(body.to_vec()).unwrap();
     // From the inside to the outside: the fields `b` come after everything in the field `a`.
     let mut leaves = Vec::new();
-    for depth in 1..=7 {
+    for depth in 1..=count {
         if text.starts_with('{') {
             let object: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
             assert_eq!(object.len(), 1);
@@ -285,7 +290,8 @@ fn eight_layers(body: &[u8]) -> Vec<Found> {
             text = unescape(value);
         }
     }
-    leaves.insert(0, leaf("a.a.a.a.a.a.a", text, 7));
+    let name = vec!["a"; count].join(".");
+    leaves.insert(0, leaf(&name, text, u32::try_from(count).unwrap()));
     leaves
 }
 
@@ -425,10 +431,16 @@ fn request() {
     assert_eq!(groups.bodies, 1879);
     assert_eq!(groups.equal, 1817);
 
-    // Only the depth: C++ counts one more for this name in a body.
+    // Only the depth: C++ counts one more for this name in a body, and in the eighth layer.
     let ids: Vec<_> = groups.depth.iter().map(|one| one.id).collect();
-    assert_eq!(ids, [1883, 1884, 3095]);
+    assert_eq!(ids, [1852, 1883, 1884, 3090, 3095]);
     for one in &groups.depth {
+        // Two values with exactly eight layers.
+        if [1852, 3090].contains(&one.id) {
+            assert_eq!(one.ours, nested(&one.body, 7), "{}", one.id);
+            assert_eq!(one.cpp, nested_of_cpp(&one.body), "{}", one.id);
+            continue;
+        }
         let mut records = one.cpp.clone();
         for record in &mut records {
             if record.name == CSRF_TOKEN {
@@ -443,13 +455,15 @@ fn request() {
     assert_eq!(depth, [213, 1875, 1876, 1877]);
     assert_eq!(
         layers,
-        [
-            1852, 1854, 1855, 1857, 1858, 1860, 1861, 1863, 1864, 1866, 3090, 3091
-        ]
+        [1855, 1857, 1858, 1860, 1861, 1863, 1864, 1866, 3091]
     );
 
     let other = &mut groups.other;
-    assert_eq!(other.len(), 43);
+    assert_eq!(other.len(), 44);
+    // A query with exactly eight layers.
+    let one = take(other, "name-restored", &[1854]).remove(0);
+    assert_eq!(one.ours, nested(&one.body, 7));
+    assert_eq!(one.cpp, nested_of_cpp(&one.body));
     xml_entries(other);
     names(other);
     borders(other);
@@ -613,38 +627,38 @@ fn percent_cut_escape(other: &mut BTreeMap<u64, Compared>) {
     let file =
         b"a a=%7b%22D%22%3a%20%22%3c%3fphp%20echo%201%3b%20%3f%3e%22%2c%20%22n%22%3a%2089%7d&d=1 b";
     let rows: &[(u64, &[Row<'_>])] = &[
-        (786, &[("q", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
+        (786, &[("q", b"100%", 8, Some(2)), ("z", b"1", 1, Some(1))]),
         (
             787,
-            &[("q", b"100%", 7, Some(2)), ("z", b"100%", 7, Some(2))],
+            &[("q", b"100%", 8, Some(2)), ("z", b"100%", 8, Some(2))],
         ),
-        (788, &[("q", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
-        (789, &[("", b"100%", 7, Some(1))]),
-        (802, &[("q", b"%4", 7, None), ("z", b"1", 1, Some(1))]),
-        (803, &[("q", b"%4", 7, None), ("z", b"%4", 7, None)]),
-        (804, &[("q", b"%4", 7, None), ("z", b"1", 1, Some(1))]),
-        (805, &[("", b"%4", 7, None)]),
+        (788, &[("q", b"100%", 8, Some(2)), ("z", b"1", 1, Some(1))]),
+        (789, &[("", b"100%", 8, Some(1))]),
+        (802, &[("q", b"%4", 8, None), ("z", b"1", 1, Some(1))]),
+        (803, &[("q", b"%4", 8, None), ("z", b"%4", 8, None)]),
+        (804, &[("q", b"%4", 8, None), ("z", b"1", 1, Some(1))]),
+        (805, &[("", b"%4", 8, None)]),
         (
             3920,
             &[
                 ("c.a.item.b.c", b"1", 3, Some(3)),
-                ("c.a.item.b", b"100%", 7, Some(5)),
+                ("c.a.item.b", b"100%", 8, Some(5)),
                 ("c.a.item.b.n", b"69", 4, Some(4)),
                 ("c.c", b"1", 2, Some(2)),
                 ("file.String", b"~/notes", 2, Some(2)),
             ],
         ),
-        (3943, &[("", b"%4", 7, None)]),
+        (3943, &[("", b"%4", 8, None)]),
         (
             4321,
-            &[("b", b"100%", 7, Some(2)), ("file", file, 1, Some(1))],
+            &[("b", b"100%", 8, Some(2)), ("file", file, 1, Some(1))],
         ),
         (
             4724,
             &[
                 ("a.item.b.c", b"1", 2, Some(2)),
                 ("a.item.b", b"2024-05-01T12:00:00Z", 3, Some(3)),
-                ("file.String", b"%4", 7, None),
+                ("file.String", b"%4", 8, None),
             ],
         ),
         (
@@ -654,14 +668,14 @@ fn percent_cut_escape(other: &mut BTreeMap<u64, Compared>) {
                 ("description.n", b"25", 2, Some(2)),
                 ("\u{e4}.a", b"drop me a line", 2, Some(2)),
                 ("\u{e4}.d", b"1", 2, Some(2)),
-                ("item.12.price.String", b"%4", 7, None),
+                ("item.12.price.String", b"%4", 8, None),
             ],
         ),
         (
             5164,
             &[
                 ("x1", b"<script>alert(1)</script>", 1, Some(1)),
-                ("csrf-token.a.#base64.a", b"%4", 7, None),
+                ("csrf-token.a.#base64.a", b"%4", 8, None),
                 ("csrf-token.a.#base64.b", b"1", 3, Some(3)),
                 ("csrf-token.b", b"1", 2, Some(2)),
             ],
@@ -679,7 +693,7 @@ fn percent_cut_escape(other: &mut BTreeMap<u64, Compared>) {
         leaf("c.y", b"\xd8", 2),
         leaf("c.z", "", 2),
         source.clone(),
-        leaf("file.a", "%4", 7),
+        leaf("file.a", "%4", 8),
         n.clone(),
     ];
     assert_eq!(one.ours, ours);
@@ -695,7 +709,7 @@ fn request_policy() {
             302,
             &[
                 ("a", b"<svg/onload=alert(1)>", 1, Some(1)),
-                ("q", b"100%", 7, Some(2)),
+                ("q", b"100%", 8, Some(2)),
                 ("words", b"a+b", 1, Some(1)),
                 ("z", b"1", 1, Some(1)),
             ],
@@ -704,12 +718,12 @@ fn request_policy() {
             435,
             &[
                 ("harmless.c", b"1", 2, Some(2)),
-                ("words", b"%4", 7, None),
+                ("words", b"%4", 8, None),
                 ("or", b"AAAA", 1, Some(1)),
                 ("z", b"1", 1, Some(1)),
             ],
         ),
-        (469, &[("a", b"100%", 7, Some(2)), ("z", b"1", 1, Some(1))]),
+        (469, &[("a", b"100%", 8, Some(2)), ("z", b"1", 1, Some(1))]),
     ];
     assert_eq!(groups.other.len(), 3);
     cut_escapes(&mut groups.other, rows);

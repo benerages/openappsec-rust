@@ -67,16 +67,16 @@ Each value, also one that a decoder reports, is handled in parts of 65536 bytes.
 
 `v` is the part. "Depth" is the number of values around this one plus 1. It follows from the nesting alone. Entry `depth-lost`.
 
-1. **Layers.** Each value is a layer, also a part of a split and a Base64 pair. Seven layers are allowed. A value in the eighth is a leaf as it is, and the result is `Incomplete(Layers)`. This limit stays hit: each later value of the request is a leaf as it is too.
+1. **Layers.** Each value is a layer, also a part of a split and a Base64 pair. Eight layers are allowed. A value in the ninth is a leaf as it is, and the result is `Incomplete(Layers)`. This limit stays hit: each later value of the request is a leaf as it is too. C++ allows seven layers. Entry `eighth-layer`.
 
-   A value in the eighth layer is also a leaf as it is, but does not hit the limit, if one more layer would only give the same value again. An example is `100%`: the `%` begins no escape, so its decoder gives `100%` in each layer. C++ gives `100` after one layer, entry `percent-cut-escape`. All of these must hold:
+   A value in the ninth layer is also a leaf as it is, but does not hit the limit, if one more layer would only give the same value again. An example is `100%`: the `%` begins no escape, so its decoder gives `100%` in each layer. C++ gives `100` after one layer, entry `percent-cut-escape`. All of these must hold:
    - The depth of the value around it is 3 or more. At depth 1 and 2 the choice of the decoder depends on the depth.
    - The value around it is one part `Only`, and its bytes are the same. If step 4 put a decoded Base64 text in its place, this does not hold.
    - The own name is empty or the same as the own name around it.
    - The learned types of both full names are the same.
    - The bytes that are compared count as work, and so do both full names if the own name is not empty. They fit the budget.
 
-   So a value that still changes in the eighth layer is `Incomplete(Layers)`.
+   So a value that still changes in the ninth layer is `Incomplete(Layers)`.
 2. The own name and the value are empty: nothing happens, whatever the full name is. So the empty last piece of `a=1|b=2|`, read as pairs, or a decoder that gets no bytes, gives no leaf.
 3. **Names that are not taken apart.** The value is a leaf as it is if its full name is one of these: `x-chkp-csrf-token` in `cookie` or `header` at depth 1 and in `body` at any depth, and `__fn1522082288` in `cookie` at depth 1. For `x-chkp-csrf-token` in `body`, C++ counts the depth one higher.
 4. **Base64.** `base64::test(v, offset)`, but not for a part `Middle` at depth 1 with key depth 1. `First` and `Last` are tested each on their own.
@@ -143,7 +143,7 @@ Each value, also one that a decoder reports, is handled in parts of 65536 bytes.
 - Open objects, arrays and elements count for `depth` over all layers.
 - Each statistics pass, Base64 test, choice of a decoder, decoding of entities, split and test for `name={...` counts the length of the value as work.
 - The full name of each value counts as work too, because the learned types are looked up with it.
-- The comparison of a value in the eighth layer with the one around it counts as work, see step 1.
+- The comparison of a value in the ninth layer with the one around it counts as work, see step 1.
 - If a text can have entities, each `&` in it counts 192 bytes of work more, for the search in the table of names. A text without a `;` and a `#` has none.
 - For the second decoder of step 10, the bytes count only as work.
 - What no decoder counts, counts here for `fields`: a piece of a split that is not empty, a decoded Base64 text, the value of step 12 and the additional leaf of step 8. So a value of one part has at most `fields` + 1 leaves. A long value can add one for each further part.
@@ -165,4 +165,4 @@ Full name and value of each leaf, in their order:
 | `url_param`, `q` | `k=aGVsbG8gd29ybGQ=` | `q.k` `hello world` |
 | `url_param`, `q` | `a;b;c` | `q.sem` `a`, `b` and `c`. The last two carry the split |
 | `url_param`, `q` | `<abcd>x</abcd>` | `q` and the text itself |
-| `url_param`, `q` | `100%` | `q` and the text itself, at depth 7. The result is `Complete` |
+| `url_param`, `q` | `100%` | `q` and the text itself, at depth 8. The result is `Complete` |

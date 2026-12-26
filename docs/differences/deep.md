@@ -44,6 +44,14 @@ Example: a value after one with many layers has the same depth as it has without
 
 Consent: open
 
+## eighth-layer
+
+Reason: Values are taken apart up to the eighth layer. C++ takes them apart up to the seventh, and a value in the eighth is a leaf as it is.
+
+Example: the text `a&#124;b` repeats itself in each layer with the own name `pipe`. In the field `q` its name ends with `.pipe` eight times. C++ has seven of them.
+
+Consent: open
+
 ## nosql-prefix
 
 Reason: For a name with an operator, the decoder gets the value as it is. In addition there is one leaf `<name>=<value>`. C++ puts the name before the text at every level.

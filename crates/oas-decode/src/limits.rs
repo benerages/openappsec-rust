@@ -29,8 +29,8 @@ impl Default for Limits {
         Self {
             body_bytes: 1024 * 1024,
             depth: 40,
-            fields: 10_000,
-            layers: 7,
+            fields: 16_384,
+            layers: 8,
             output_bytes: 8 * 1024 * 1024,
             ratio: 32,
             work_bytes: 64 * 1024 * 1024,

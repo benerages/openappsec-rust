@@ -838,7 +838,7 @@ fn layers(text: &str, count: usize) -> String {
 }
 
 #[test]
-fn the_eighth_layer_is_a_leaf_and_incomplete() {
+fn the_ninth_layer_is_a_leaf_and_incomplete() {
     let mut budget = Budget::new(Limits::default());
     let mut run = |value: &str| {
         let (items, outcome) = param().pieces([value.as_bytes()], &mut budget);
@@ -847,18 +847,18 @@ fn the_eighth_layer_is_a_leaf_and_incomplete() {
         (texts(&found), depths, outcome)
     };
     let pair = "a=x y&b=2";
-    // The pair is in the sixth layer, its fields are in the seventh.
-    let name = "q.k.k.k.k.k";
+    // The pair is in the seventh layer, its fields are in the eighth.
+    let name = "q.k.k.k.k.k.k";
     let (a, b) = (format!("{name}.a"), format!("{name}.b"));
     assert_eq!(
-        run(&layers("a=x%20y&b=2", 5)),
-        (pairs(&[(&a, "x y"), (&b, "2")]), vec![6, 6], Complete)
+        run(&layers("a=x%20y&b=2", 6)),
+        (pairs(&[(&a, "x y"), (&b, "2")]), vec![7, 7], Complete)
     );
     let limit = Incomplete(LimitKind::Layers);
     let name = format!("{name}.k.k");
     assert_eq!(
-        run(&layers(pair, 7)),
-        (pairs(&[(&name, pair)]), vec![7], limit)
+        run(&layers(pair, 8)),
+        (pairs(&[(&name, pair)]), vec![8], limit)
     );
     // The limit stays hit.
     assert_eq!(run("a=1&b=2"), (pairs(&[("q", "a=1&b=2")]), vec![0], limit));
@@ -876,7 +876,7 @@ fn a_value_that_stays_the_same_is_complete() {
     let last = |at: At, value: &str| {
         let found = at.found(value);
         assert_eq!(found.len(), 1, "{value}");
-        assert_eq!(found[0].depth, 7, "{value}");
+        assert_eq!(found[0].depth, 8, "{value}");
         texts(&found).remove(0)
     };
     let leaf = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -885,7 +885,7 @@ fn a_value_that_stays_the_same_is_complete() {
         assert_eq!(last(param(), value), leaf("q", value));
     }
     // The statistics see a `|` that the split does not find. Here the name gets longer.
-    let name = format!("q{}", ".pipe".repeat(7));
+    let name = format!("q{}", ".pipe".repeat(8));
     assert_eq!(last(param(), "a&#124;b"), leaf(&name, "a&#124;b"));
     // The values after it are taken apart as usual.
     let found = BODY.found(r#"{"k":"100%","l":"x=1&y=2"}"#);
@@ -893,23 +893,23 @@ fn a_value_that_stays_the_same_is_complete() {
     assert_eq!(texts(&found), expected);
     // An own name with an operator that repeats.
     let found = at(UrlParam, "x[$ne]").found("{bcdef:12}");
-    assert_eq!(found.last().unwrap().depth, 7);
+    assert_eq!(found.last().unwrap().depth, 8);
 }
 
 #[test]
-fn a_value_that_still_changes_in_the_eighth_layer_is_incomplete() {
+fn a_value_that_still_changes_in_the_ninth_layer_is_incomplete() {
     let limit = Incomplete(LimitKind::Layers);
     let run = |value: &str| param().limited(value, Limits::default());
     let expected = (pairs(&[("q", "aA")]), Complete);
-    assert_eq!(run(&percent_layers("a%41", 5)), expected);
-    let expected = (pairs(&[("q", "aA")]), limit);
     assert_eq!(run(&percent_layers("a%41", 6)), expected);
-    let expected = (pairs(&[("q", "a%41")]), limit);
+    let expected = (pairs(&[("q", "aA")]), limit);
     assert_eq!(run(&percent_layers("a%41", 7)), expected);
+    let expected = (pairs(&[("q", "a%41")]), limit);
+    assert_eq!(run(&percent_layers("a%41", 8)), expected);
     // The value around it was Base64. Its text did not go through the Base64 test itself.
     let text = base64(b"hello-world-100%");
-    assert_eq!(run(&layers(&text, 5)).1, Complete);
-    let (found, outcome) = run(&layers(&text, 6));
+    assert_eq!(run(&layers(&text, 6)).1, Complete);
+    let (found, outcome) = run(&layers(&text, 7));
     assert_eq!((&*found[0].1, outcome), ("hello-world-100%", limit));
 }
 
@@ -918,11 +918,11 @@ fn only_the_same_value_in_the_same_place_is_a_repetition() {
     let limit = Incomplete(LimitKind::Layers);
     let run = |at: At, value: &str| at.limited(value, Limits::default()).1;
     // The own name changes from `k` to `pipe`.
-    assert_eq!(run(param(), &layers("a&#124;b", 5)), Complete);
-    assert_eq!(run(param(), &layers("a&#124;b", 6)), limit);
+    assert_eq!(run(param(), &layers("a&#124;b", 6)), Complete);
+    assert_eq!(run(param(), &layers("a&#124;b", 7)), limit);
     // The value around it has more than one part.
     let long = format!("a&#124;b{}", "a".repeat(PART));
-    let nested = (0..6).fold(long, |value, _| {
+    let nested = (0..7).fold(long, |value, _| {
         format!(r#"{{"pipe":{}}}"#, json_text(&value))
     });
     assert_eq!(run(BODY, &nested), limit);
@@ -935,7 +935,7 @@ fn only_the_same_value_in_the_same_place_is_a_repetition() {
             break digits;
         }
     };
-    let nested = (0..7).fold(digits, |value, _| gzip(&value));
+    let nested = (0..8).fold(digits, |value, _| gzip(&value));
     assert_eq!(BODY.limited(nested, Limits::default()).1, limit);
     // At depth 2 a cookie can have a text before JSON, at depth 1 it can not.
     let limits = |layers| Limits {
@@ -980,9 +980,9 @@ fn a_name_with_other_learned_types_is_no_repetition() {
         let mut budget = Budget::new(Limits::default());
         param().run(&types, [&b"a&#124;b"[..]], &mut budget).1
     };
-    // In the eighth layer the name is the one that was learned.
-    assert_eq!(run(7), Incomplete(LimitKind::Layers));
-    assert_eq!(run(8), Complete);
+    // In the ninth layer the name is the one that was learned.
+    assert_eq!(run(8), Incomplete(LimitKind::Layers));
+    assert_eq!(run(9), Complete);
 }
 
 #[test]
