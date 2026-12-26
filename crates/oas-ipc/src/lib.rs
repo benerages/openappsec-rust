@@ -4,7 +4,7 @@
 //! every number is read once, checked and then used, and a message is copied before anybody looks
 //! at it. The format is in `docs/behaviour/ring.md`.
 //!
-//! Only `region.rs` uses `unsafe`.
+//! Every access to the shared memory itself is in `region.rs`.
 
 mod descriptor;
 mod handshake;
