@@ -1,0 +1,1 @@
+{"id":2,"step":2,"runs":8,"answers":[{"error":"","locked":true,"written":[["T/A/Indicators/Confidence/remote/confidence.data","plain",{"version":1,"confidence_set":[],"confidence_levels":[{"key":"url_param#q","value":[{"key":"x","value":12.5}]}],"last_window":13}],["T/A/ScannersDetector/remote/state.data","plain",{"LastMonitors":[{"Monitor":{}}]}]]}]}
