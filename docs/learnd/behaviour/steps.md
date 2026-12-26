@@ -8,14 +8,14 @@ learning-oracle < steps.jsonl > answers.jsonl
 
 All data in steps is made up. Tenants are called `T`, assets `A`, sources `1`, `2`, `3` or documentation addresses such as `192.0.2.1`.
 
-[files](files.md) has the content of the files, [learning](learning.md) the rules. The cases of `tuning-oracle` are described with the rules of tuning.
+[files](files.md) has the content of the files, [learning](learning.md) the rules. The cases of `tuning-oracle` are described at the end.
 
 ## Form
 
 - One JSON object per line, in UTF-8, each line ends with LF. The order of the fields does not matter. Blank lines are not allowed.
 - `id` is the number of the sequence, an integer from 1. All lines of a sequence follow each other. `step` counts from 0 without gaps.
 - Besides `id` and `step`, a line has exactly one of the fields below. Any other field ends the program with exit code 1 and the number of the line.
-- Each sequence begins with an empty storage and without locks.
+- Each sequence begins with an empty storage and without locks. No sequence depends on another one, so an input can be split between two sequences.
 
 | Field | Value | Answer line |
 |---|---|---|
@@ -41,7 +41,7 @@ All data in steps is made up. Tenants are called `T`, assets `A`, sources `1`, `
 
 **`start`** is only allowed as step 0 and may be left out. `runs` is the number of runs, see below. `learn_all_paths` is the setting `LEARN_ALL_PATHS` for the whole sequence. Without them, 8 and false.
 
-**`put`** stores a file, or replaces it. `path` is the name in the storage, without `/` at the beginning. It is the name after decoding, so `T/a+b/...` is a file of the asset `a+b`. `text` is stored in UTF-8, `base64` (standard alphabet, with padding) is for gzip and for bytes that are no text.
+**`put`** stores a file, or replaces it. `path` is the name in the storage, without `/` at the beginning. It is the name after decoding, so `T/a+b/...` is a file of the asset `a+b`. It has to be clean, as in [storage](storage.md#paths): `T//x` or `T/../x` end the program with exit code 1. `text` is stored in UTF-8, `base64` (standard alphabet, with padding) is for gzip and for bytes that are no text.
 
 **`delete`** removes a file. It stands for a file that has expired. A missing file is no error.
 
@@ -107,7 +107,7 @@ Two answers are the same if their canonical forms are equal:
 
 - fields of objects sorted by name;
 - numbers compared as 64-bit floating point numbers, bit by bit;
-- each list sorted by the canonical text of its elements, with repeated elements kept. The list `LastMonitors` keeps its order, because it is the order of the windows;
+- each list sorted by the canonical text of its elements, with repeated elements kept. The list `LastMonitors` keeps its order, because it is the order of the windows. So does the `value` of `never` and `ln`, where the place names the key or the number;
 - `null`, `[]`, `{}` and a missing field are four different things;
 - of `error`, only empty or not.
 
@@ -192,3 +192,53 @@ With `--faults`, one sequence in ten has one `fault` at a random place.
 | `03-first-sync` | no state yet, but one of the agent with level 50; two windows with 3 of 3 sources each | the first window copies the state and does not count: 50. The second one counts: 75 |
 
 Each has `.steps.jsonl` and `.answers.jsonl`.
+
+## Examples of the texts
+
+`tools/learnd-oracle/texts/` has the examples of [files](files.md), [learning](learning.md) and [tuning](tuning.md) in the same form. The answers come from the texts, and the oracle confirms them.
+
+| Files | From |
+|---|---|
+| `04-logarithm` | the table and the checksums of the logarithm |
+| `05-files` | reading: gzip, texts, fields, numbers, repeated fields |
+| `06-never` | the table and the list of paths that are never learned |
+| `07-learning` | steps of a level, windows, data that waits, scanners, trust, centralised data, locks, faults |
+| `08-tuning` | collapse, enough events, levels, trusted sources, texts, decisions, routes, runs |
+
+`build.sh` builds the oracles, `check.sh` runs them with both directories and compares, `services.py` asks the released images. `.github/scripts/learnd/02-oracle.sh` does all three.
+
+## Cases of `tuning-oracle`
+
+```text
+tuning-oracle < cases.jsonl > answers.jsonl
+```
+
+It calls the Go code of the tuning service, tag `v1.1.38-3` of its [public repository](https://github.com/benerages/openappsec-smartsync-tuning). The database is replaced: a case has the rows that the queries would give. Everything else is the code of the service.
+
+Each line is one case: `id`, an integer from 1; `runs`, which may be left out and is 8 then; and exactly one of these fields. Any other field ends the program with exit code 1. A field that is left out inside of a case is 0, `""`, false or empty.
+
+| Field | Value | Answer |
+|---|---|---|
+| `collapse` | list of findings | the findings that stay, in their order |
+| `enough` | `severity`, `count`, `requests` with `total`, `high`, `critical`. Without `requests`, Q6 has no row | boolean |
+| `level` | `level`, `hours`, `requests`, `previous`, `web`, `ratio`, `suggestions` (list of severities), `decisions` (number), `trusted` (list of values), `wanted` | `{"level":N,"previous":N}` |
+| `trusted` | list of values | number |
+| `tooltip` | `level`, `hours`, `requests`, `previous`, `trusted`, `wanted` | `{"name":S,"text":S}` |
+| `recommendation` | `level`, `suggestions` (list of severities), `missing_requests`, `missing_hours` (booleans), `mode`, `mitigation`, `policy` (text of the file) for the asset `A` | `{"number":N,"name":S,"text":S}` |
+| `decide` | `asset`, `request` (the body), and the storage | `{"error":S,"written":{path:value}}` |
+| `show` | `what` (`statistics`, `tuning` or `review`), `asset`, and the storage | `{"error":S,"body":value}`, with an error `null` |
+| `run` | see below, and the storage | as `decide` |
+
+- A finding has `kind`, `title`, `severity`, `count`, `sources`, `urls`, `attack_types`, `logs`, `asset_name`.
+- The storage is `files`, an object from path to text, and the lists `fail_get` and `fail_put` with the paths for which it answers 500.
+- `run` has `now` (seconds since 1970, exact for the whole run), `assets`, `policy` (text of the file, may be left out), `findings` (asset to list of findings), `general` (asset to `count`, `urls`, `sources`, `elapsed`, `begin`, `requests`), `severity` (asset to `total`, `high`, `critical`), `exceptions` (list of `id`, `asset`, `last`, `hits`, `shared`) and `fail_query` (`tuning`, `general`, `severity` or `exceptions`).
+- `general` is one row of Q3 together with the begin of Q4 and the number of Q5.
+- The tenant is always `T`. A new UUID is written as `new`.
+
+The answer has the form of the other oracle, but always with `value`:
+
+```json
+{"id":1,"runs":8,"answers":[{"value":true}]}
+```
+
+From the second run on, the findings come in another order, the same in each execution of the program. Here the order of a list counts, and numbers and texts are compared as they are. Of `error`, only empty or not.

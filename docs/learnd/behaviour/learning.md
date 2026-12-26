@@ -50,7 +50,7 @@ ln   = k * HI - ((hfsq - (s * (hfsq + r) + k * LO)) - f)
 1 to 100000   6f81069e0176f219
 ```
 
-200 values, each with n and the bits of `ln(n)`. This table and the checksums were computed from the steps above with a separate program; the oracle confirms them with its steps `ln` and `ln_sum`.
+200 values, each with n and the bits of `ln(n)`. This table and the checksums were computed from the steps above with a separate program. The Go code gives the same bits, recorded with the steps `ln` and `ln_sum`.
 
 ```text
      1 0000000000000000       2 3fe62e42fefa39ef       3 3ff193ea7aad030a       4 3ff62e42fefa39ef       5 3ff9c041f7ed8d33

@@ -2,12 +2,11 @@
 
 This text describes how the learning files are kept: paths, reading, writing, listing and expiry. [http.md](http.md) has the requests and answers. The files themselves are in `files.md`.
 
-The behaviour is that of the Go service, tag `v1.1.38-4` of its [public repository](https://github.com/benerages/openappsec-smartsync-shared-files), files `fileSystemDB.go`, `sharedFilesHandler.go` and `models/files.go`. It was read from the source, not measured. Three marks are used:
+The behaviour is that of the Go service, tag `v1.1.38-4` of its [public repository](https://github.com/benerages/openappsec-smartsync-shared-files), files `fileSystemDB.go`, `sharedFilesHandler.go` and `models/files.go`. It was read from the source. `tools/learnd-oracle/services.py` has recorded a part of it with the released image: writing, listing, one life and a restart. One mark is used:
 
 | Mark | Meaning |
 |---|---|
 | **Rust:** | what `oas-learnd` does differently on purpose. A name such as `late-put` is an entry in the list of differences |
-| **To be recorded** | step 5 of task 2 has to confirm it with the released images |
 | no mark | read in the source of the Go service |
 
 `T` is a tenant and `A` an asset in all examples.
@@ -79,7 +78,7 @@ If a step fails, the unfinished file is removed, the old file stays as it was, a
 
 The body is not looked at. An empty body makes an empty file.
 
-Writing to the root, to a path that ends in `/`, to a directory, or below a file is an error (the exact cases: **To be recorded**). With a `/` at the end, all directories of the path are created before the error, also the last one. They stay until they are removed as empty directories, see [Expiry](#expiry).
+Writing to the root, to a path that ends in `/`, to a directory, or below a file is an error, and the files stay as they are. With a `/` at the end, all directories of the path are created before the error, also the last one. They stay until they are removed as empty directories, see [Expiry](#expiry).
 
 The lock covers step 6 and the removal of files and directories. So a directory is not removed between its creation and the rename.
 
@@ -190,7 +189,7 @@ Each entry has:
 - `Key`: the cleaned path below the root, without a leading `/`.
 - `LastModified`: the modification time as RFC 3339 with whole seconds, cut off, not rounded. Example: `2026-01-02T03:04:05Z`.
 
-Go writes the time in the local zone. The image has no zone data, so it is `Z` there. The effect of `TZ`: **To be recorded**. **Rust:** always UTC with `Z`.
+Go writes the time in the local zone. The image has no zone data, so it is always `Z` there, also with `TZ` set, for example to `Asia/Tokyo`. **Rust:** always UTC with `Z`.
 
 The agent compares `LastModified` as text, see [http.md](http.md#order-of-one-learning-window). So the format must stay the same for all answers of one installation.
 
