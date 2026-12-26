@@ -130,13 +130,13 @@ impl Expiry {
         let mut waiting = vec![Vec::new()];
         while let Some(directory) = waiting.pop() {
             let entries = match fs::read_dir(self.full(&directory)) {
-                Ok(entries) => entries,
+                Ok(entries) => Some(entries),
                 Err(error) => {
                     warn("the start skips a directory", &directory, &error);
-                    continue;
+                    None
                 }
             };
-            for entry in entries {
+            for entry in entries.into_iter().flatten() {
                 if self.is_stopped() {
                     return;
                 }

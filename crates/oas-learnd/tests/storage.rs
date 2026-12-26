@@ -744,6 +744,15 @@ fn empty_directories_go_but_not_the_root() {
     assert!(there("T/A/tuning") && there("lost+found") && there(".unfinished"));
     assert!(!there("lost+found/x"));
 
+    // one that nobody can read
+    let closed = root.join("T/closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    let start = Now::read();
+    storage.expiry().walk(start);
+    storage.expiry().run(later(start, LIFE));
+    assert!(!there("T/closed"));
+
     // nothing is left but the root
     fs::remove_dir_all(root.join("T")).unwrap();
     put(&storage, "x", b"1").unwrap();
