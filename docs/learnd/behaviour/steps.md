@@ -134,7 +134,7 @@ The Rust code runs a sequence once. A sequence is
 | listed | the difference belongs to an entry in `docs/learnd/differences.md` |
 | unexplained | anything else |
 
-If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete. The same holds if the numbers in `in` are not all runs, each once, or if there are answers that belong to no step, or no sequence at all. A line with more than 10,000 runs is refused.
+If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete. The same holds if the numbers in `in` are not all runs, each once, or if there are answers that belong to no step, or no sequence at all, and if the entry `asset-path` would have to explain a difference but cannot be tested. A line with more than 10,000 runs is refused.
 
 Our answers come from our code, or with `--answers` from a file in the form of the oracle. If that file has several runs of a sequence, each of them needs a run of Go that gives the same in all steps. Both files can also be records of `play`, see below. The report names the sequence, the step, the file and the first place in its value that differs. Names that are data, such as sources, are only counted there.
 
@@ -148,7 +148,7 @@ An entry of the list of differences explains a step only if it is in the file, i
 | `trim-order` | our level takes the place of a lower one of Go, for a value that is there with and without white space at its ends in the state that the step has read. That is the state of the agent if the own one has version 0. If the own one is missing, no state is read: it is empty, or that of the agent is copied as it is. Our level has to follow from the highest one of the group in the way in which the level of Go follows from its own one: both stay, both are lowered, or both have the same step. A value with white space can also have our level of the one without |
 | `ending-order` | our level takes the place of a lower one of Go, for a value of a key with two endings, if it is our level of this value for the key without the last ending |
 | `window-overflow` | both numbers in the name fit into 64 bits and the number of the window does not, and the state has no `last_window`: the file `window_0_1/msrv/carry-on.data` of the type, which only Go has stored, is left out. For `CentralizedData` this holds for both types with levels |
-| `asset-path` | the asset, decoded once, has a space or one of `+`, `&`, `#`, `%`. Our code gives the same answers for the whole sequence with the asset `A`, apart from the names of the files. And it gives the answers of Go, or such that differ by another entry only, with a storage that uses the names of Go: those of [http](http.md#routes-of-sync) for a file and for a list. With `--answers` this cannot be tested, so these sequences are counted under a heading of their own |
+| `asset-path` | the asset, decoded once, has a space or one of `+`, `&`, `#`, `%`. Our code gives the same answers for the whole sequence with the asset `A`, apart from the names of the files. And it gives the answers of Go, or such that differ by another entry only, with a storage that uses the names of Go: those of [http](http.md#routes-of-sync) for a file and for a list. With `--answers` this cannot be tested, so these sequences are counted under a heading of their own, and the comparison is incomplete |
 
 These entries matter here; [differences](../differences.md) has all of them and says how a program reads that file:
 
