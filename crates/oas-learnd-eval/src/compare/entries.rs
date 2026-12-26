@@ -3,7 +3,7 @@
 //! Each rule changes the answer of Go in the way that its entry describes. If the result is equal to
 //! our answer, the entry accounts for the whole difference of the step.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -375,16 +375,14 @@ fn window_overflow(context: &Context<'_>, go: &Answer, ours: &Answer) -> Option<
     let kinds = ["Indicators/Confidence", "Type/Confidence"];
     let own = |kind: &&str| sync.kind == *kind || sync.kind == "CentralizedData";
     let waiting: Vec<String> = kinds.into_iter().filter(own).filter_map(waits).collect();
-    let known: BTreeSet<&str> = ours
-        .written
-        .iter()
-        .flatten()
-        .map(|f| f.0.as_str())
-        .collect();
+    let mut ours = ours.written.iter().flatten();
+    if ours.any(|file| waiting.contains(&file.0)) {
+        return None;
+    }
     let mut answer = go.clone();
     let files = answer.written.as_mut()?;
     let before = files.len();
-    files.retain(|file| known.contains(file.0.as_str()) || !waiting.contains(&file.0));
+    files.retain(|file| !waiting.contains(&file.0));
     (files.len() < before).then_some(answer)
 }
 

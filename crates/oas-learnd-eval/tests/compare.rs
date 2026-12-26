@@ -556,7 +556,22 @@ fn window_overflow_explains_one_more_file_with_data_that_waits() {
     );
 }
 
-/// The path or the asset after its percent escapes, with single slashes.
+#[test]
+fn window_overflow_needs_that_we_store_no_data_that_waits() {
+    let waits = "T/A/Indicators/Confidence/window_0_1/msrv/carry-on.data";
+    let types = "T/A/Type/Confidence/window_0_1/msrv/carry-on.data";
+    let file = |path| (path, json!({"window_logger": []}));
+    let steps_text = steps(&[sync("CentralizedData", "window_9223372036854775807_1")]);
+    let run = |ours: &[(&str, Value)]| {
+        let go = one(0, &wrote(&[file(waits), file(types)]));
+        check(&steps_text, &go, &one(0, &wrote(ours)), &all()).exit_code()
+    };
+    assert_eq!(run(&[]), 0);
+    assert_eq!(run(&[file(waits)]), 3);
+    assert_eq!(run(&[file(types)]), 3);
+}
+
+/// The asset after its percent escapes, with single slashes.
 fn decoded(asset: &str) -> String {
     let asset = asset.replace("%252F", "%2f").replace("%2F", "/");
     asset.replace("%2B", "+").replace("//", "/")
