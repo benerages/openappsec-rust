@@ -15,6 +15,7 @@ Each text can be read on its own and names the C++ source. Examples show the res
 | Choice and nesting | [detect](detect.md): formats and statistics; [base64](base64.md), [select](select.md): which decoder; [deep](deep.md): values inside values |
 | Detection | [signatures](signatures.md): the model and its patterns; [normalise](normalise.md), [scan](scan.md): one value; [score](score.md): its score |
 | Request | [request](request.md): order, headers, findings, comparison with C++; [verdict](verdict.md): reputation and decision |
+| Beside the C++ agent | [ring](ring.md): shared memory and connection; [messages](messages.md): what the nginx module writes; [observer](observer.md): the process that judges copies |
 
 JSON has no text of its own here. Its rules are in `crates/oas-decode/src/json.rs` and in [docs/differences/json.md](../differences/json.md).
 
