@@ -38,13 +38,13 @@ Rules for reading:
 - A known field with another kind makes the whole request a 400, also if the field has no column, such as `cpuAvgSample`. In a bulk nothing is stored then.
 - A number is an integer without fraction and exponent, and fits into 64 bits with a sign. `1.0`, `1e3`, `"1"`, `true` and `9223372036854775808` are of the wrong kind.
 - A list is an array of texts. `null` inside of it is the empty text.
-- If a name occurs twice, the later value counts. Two objects for the same name are merged field by field. If the later value is `null`, a text and `id` keep the earlier one, everything else is then missing.
+- If a name occurs twice, the later value counts. Two objects for the same name are merged field by field. For lists see "Repeated fields" in `files.md`. If the later value is `null`, a text, `id`, `eventSource` and `eventData` keep the earlier one, everything else is then missing.
 - Bytes that are no UTF-8 and single surrogates become U+FFFD, see `files.md`.
 
-What is wrong gives:
-
-| Body | Answer |
+| Case | Answer |
 |---|---|
+| everything is stored | 200, empty |
+| the body cannot be read | 500 `unexpected error handling reading body` |
 | no JSON, or a wrong kind | 400 `Failed to unmarshal log` |
 | bulk without `logs`, with `null` or an empty list | 400 `Failed to unmarshal log` |
 | event without `log` and without `agentLog` (missing or `null`) | **Rust:** 400 `Failed to unmarshal log`, before anything of the request is stored (`event-without-log`) |
@@ -357,7 +357,7 @@ In `logQuery` a text is a literal: `'` is doubled. If the text has a `\`, each `
 | `it's` | `'it''s'` |
 | `it's \` | ` E'it''s \\'` |
 
-When the query runs, severity, ID and title are parameters.
+**Rust:** when the query runs, severity, ID and title are parameters. Go uses the text above with the ID in the place of the name; the rows are the same. A kind that is none of the four is an error, so the answer is 500.
 
 ## 5 Suggestions
 
@@ -449,7 +449,7 @@ Each run goes up by one level at most, and never down. Hours are cut to whole on
 
 After a step `previous` is `requests`. Without a step `previous` stays.
 
-If the stored level is not 0 to 6, it stays, the recommendation is -1 and the texts of level and recommendation are empty. The tooltip of the recommendation still follows the first rule for it in part 7.
+If the stored level is above 6 or is -1, it stays. A level below -1 becomes -1, and `previous` becomes `requests`. In all these cases the recommendation is -1 and the texts of level and recommendation are empty. The tooltip of the recommendation is empty too, but above 6 the first rule for it in part 7 goes first.
 
 ### Recovery
 
@@ -584,7 +584,7 @@ Numbers are written without separators.
 
 ### Tooltip of the recommendation
 
-First rule: if the stored level is at least 4 and `mitigationMode` is empty, the policy is asked for the asset. If it cannot be read or does not have the asset, the tooltip is text `P`, whatever the recommendation is. Otherwise the values of the policy are stored (part 9) and used here.
+First rule: if the level after this run is at least 4 and the stored `mitigationMode` is empty, the policy is asked for the asset. If it cannot be read or does not have the asset, the tooltip is text `P`, whatever the recommendation is. Otherwise the values of the policy are stored (part 9) and used here.
 
 | Recommendation | Condition | Text |
 |---|---|---|
@@ -624,6 +624,8 @@ For each event of the request, in order:
 6. If it is `undecided`, `suggestions` go to the end of `open` as they are. If there are none, the entry goes there.
 
 If every event was skipped, nothing is written and the answer is 200. Otherwise all three lists are written, also if they are the same as before, in this order: the file for the agent, `tuningEvents`, `tuningEventsDecided`. The first error ends this with 500.
+
+Lists that are written after a decision are `[]` if they are empty, not `null`.
 
 Kinds are compared by bytes. When an event is read, a kind that differs only in upper and lower case becomes `source`, `url`, `parameterName` or `parameterValue`; `parametername` in an older file is `parameterName`.
 
@@ -752,7 +754,7 @@ For an asset with a row in Q3:
 | begin | `start_time` | now minus `elapsed_hours` hours |
 | `requests` | `number_of_requests` of Q5 | `number_of_requests` of Q3 |
 
-An asset with a row in Q4 but not in Q3 has `start_time`, Q5, and 0 for the rest.
+An asset with a row in Q4 but not in Q3 has `start_time`, Q5, and 0 for the rest. Without a row in Q5, `requests` is 0.
 
 ### Making the statistics
 
@@ -772,7 +774,7 @@ They begin with the stored statistics. If the file cannot be read, all values ar
 | `readinessDisplayName`, `readinessToolTip`, `recommendation`, `recommendationDisplayName`, `recommendationToolTip` | part 7 |
 | `mitigationMode`, `mitigationLevel` | stay, or come from the policy, see the tooltip of the recommendation |
 
-If the stored `minNumOfSources` is 0, the trusted sources of the policy are used for this run, when the stored level is at least 4 already before the step, and again after it, for the tooltip. This alone writes nothing.
+If the stored `minNumOfSources` is 0, the trusted sources of the policy are used for this run, when the stored level is at least 4 already before the step, and again after it with the new level, for the tooltip. If the policy cannot be read or does not have the asset, the number and the list both count as empty for this run, also if a list is stored. This alone writes nothing.
 
 Example: an asset with nothing stored, `start_time` 1798192800 (2026-12-25T10:00:00 UTC), a run 100 h later, Q5 60000, Q3 with 1234 requests, 40 URLs, 12 sources and 99 hours, Q6 with 60000, 14 high and 0 critical, no suggestions, no policy that can be read:
 
@@ -811,7 +813,7 @@ Common to all:
 
 - Answers have `Content-Type: application/json; charset=UTF-8`, also those with an empty body. The CSV has `text/csv`.
 - Another path: 404, `text/plain; charset=utf-8`, body `404 page not found` and a line feed. A known path with another method: 405 with an empty body.
-- `X-Tenant-Id` is optional, except for `/api/update-policy-crd`.
+- `X-Tenant-Id` is optional, except for `/api/update-policy-crd`. There, and for all paths below it, a missing header gives the 400 before the 404 or 405.
 - A request has 60 s. If the time is over before the handler has answered, the answer is the one of its error, mostly 500.
 - An error is a JSON object. `code` is a text, `path` is the decoded path without the query, the time is UTC with milliseconds:
 
@@ -826,15 +828,16 @@ Common to all:
 | `app.example.com%2Fshop` | `app.example.com/shop` |
 | `app+1` | `app 1` |
 | `app%2B1` | `app+1` |
-| `app%zz` | 400 `Bad Request` |
+| `app%25zz` | `app%zz`. Go decodes twice here and answers 400 with the message `Bad Request` |
+| `app%zz` | none. The server answers before any route: 400 with the text `400 Bad Request`, see "Frame" in `http.md` |
 
-**Rust:** the 400 for the wrong encoding is the only answer (`one-answer`).
+**Rust:** a wrong encoding has one answer (`one-answer`). In Go the answer of the route follows the 400 with the message `Bad Request`, except for the logs.
 
 A `/` at the end of the asset ID is removed once for `POST .../tuning` and `process-table`, not for the `GET` routes.
 
 ### Statistics
 
-200, except for a wrong encoding of the asset ID. The body is `{"statistics":{...}}` with the object of the file. If the file cannot be read for any reason:
+200, except for a wrong encoding of the asset ID. The body is `{"statistics":{...}}` with the object of the file, only with the fields that part 9 lists. If the file cannot be read for any reason:
 
 ```json
 {"statistics":{"status":"notReady","elapsedTime":"","totalRequests":0,"criticalRequests":0,"highRequests":0,"uniqueUrls":0,"uniqueSources":0,
@@ -854,7 +857,7 @@ A `/` at the end of the asset ID is removed once for `POST .../tuning` and `proc
 | any other error with `attributes.data` | 500 `unexpected error` | 500 `unexpected error` |
 | an error with `decisions.data`, except 404 | not read | 500 `unexpected error` |
 
-An event has the fields of the example in part 5, in this order. A `metrics` or `attackTypes` that is `null` in the file is `null` in the answer.
+An event has the fields of the example in part 5, in this order, and no others. A `metrics` or `attackTypes` that is `null` in the file is `null` in the answer.
 
 ### Decide
 
@@ -935,11 +938,11 @@ A setting comes from the environment, or else has the default. The name is in up
 | `query.tenant` | `QUERY_TENANT` | `d62213d2-7dda-4b14-9003-b0a407809f91`, the tenant of all agents with local management |
 | `query.warningThreshold` | `QUERY_WARNINGTHRESHOLD` | `5m`. A slower query gives a message |
 | `tuning.threshold.minEventsCount` | `TUNING_THRESHOLD_MINEVENTSCOUNT` | 50, an integer |
-| `tuning.threshold.minRatio` | `TUNING_THRESHOLD_MINRATIO` | 10.0, a number |
+| `tuning.threshold.minRatio` | `TUNING_THRESHOLD_MINRATIO` | 10.0, a number. **Rust:** new as a variable |
 | `scheduler.tuningInterval` | `SCHEDULER_TUNINGINTERVAL` | `24h`, more than 0 |
 | `policy.path` | `POLICY_PATH` | `/etc/cp/conf/local_policy.yaml` |
 | `server.port` | `SERVER_PORT` | 80 |
-| `server.timeout` | `SERVER_TIMEOUT` | `60s` |
+| `server.timeout` | `SERVER_TIMEOUT` | `60s`. **Rust:** the variable is `OAS_LEARND_TUNING_TIMEOUT`, see `http.md` |
 | `log.level` | `LOG_LEVEL` | `info` |
 
 A time is written as in Go: `90s`, `1h30m`, `24h`.
@@ -962,7 +965,7 @@ A time is written as in Go: `90s`, `1h30m`, `24h`.
 
 A value from the environment is a text there: `SERVER_PORT=81` gives `"port":"81"`.
 
-`GET /configuration/{key}` returns the value of one key as JSON, for example `"db"` for `query.db.host`. The key matches without upper and lower case. A key with others below it returns the object with the defaults, also if the environment sets one of them. An unknown key is 404:
+`GET /configuration/{key}` returns the value of one key as JSON, for example `"db"` for `query.db.host`. The key matches without upper and lower case. The known keys are those of the table, if they have a value, and those of the object above. A key with others below it returns the object with the defaults, also if the environment sets one of them. An unknown key is 404:
 
 ```json
 {"messageId":"116-000","message":"Requested configuration key is not set","referenceId":"","severity":"High"}
