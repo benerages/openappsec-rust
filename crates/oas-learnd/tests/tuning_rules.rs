@@ -1457,6 +1457,9 @@ fn the_log_query_is_equal_byte_by_byte() {
         r"eventseverity='Very High' and assetid= E'a\\b' and {time} and matchedparameter=''"
     );
     assert_eq!(other, wanted);
+    // Outside of ASCII only white space ends a word.
+    let words = conditions(log_query(name, "", "a\u{b7}b\u{a0}c-d_e", ""));
+    assert!(words.starts_with("eventseverity='A\u{b7}b\u{a0}C-D_e' "));
     let mut select = String::new();
     for (column, title) in LOG_COLUMNS {
         write!(select, ", {column} as \"{title}\"").unwrap();
@@ -1696,8 +1699,11 @@ fn an_event_of_a_file_has_its_kinds() {
         json!({"enforced": 0}),
         json!({"policyVersion": "1"}),
         json!({"policyVersion": 1.5}),
+        json!({"policyVersion": 0.0}),
         json!({"policyVersion": 9_223_372_036_854_775_808_u64}),
     ] {
         assert!(TuneEvent::read(&wrong).is_none(), "{wrong}");
     }
+    let zero = serde_json::from_str(r#"{"policyVersion":-0}"#).unwrap();
+    assert_eq!(TuneEvent::read(&zero).unwrap().policy_version, 0);
 }
