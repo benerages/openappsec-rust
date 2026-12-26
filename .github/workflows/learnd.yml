@@ -1,0 +1,211 @@
+name: Learning services
+
+# Checks oas-learnd and its crates. ci.yml checks the whole workspace in pull requests.
+on:
+  push:
+    branches: [phase-6, "p6/**"]
+    paths: &paths
+      - "crates/oas-learn-core/**"
+      - "crates/oas-learnd/**"
+      - "crates/oas-learnd-eval/**"
+      - "fuzz-learnd/**"
+      - "tools/learnd-oracle/**"
+      - "docker/oas-learnd/**"
+      - "docs/learnd/differences.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "clippy.toml"
+      - "rust-toolchain.toml"
+      - ".github/scripts/check-static.sh"
+      - ".github/scripts/learnd/**"
+      - ".github/workflows/learnd.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learnd-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: amd64
+            runner: ubuntu-24.04
+            arch: x86_64
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      PACKAGES: -p oas-learn-core -p oas-learnd -p oas-learnd-eval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Parts that a later task writes are marked. The main branch gets none of them.
+      - name: No stub is left
+        if: github.base_ref == 'main'
+        run: |
+          if grep -rn 'Stub: learnd' crates fuzz-learnd; then
+            exit 1
+          fi
+      - name: Install the toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+      - run: cargo fmt --check
+      - run: cargo fmt --manifest-path fuzz-learnd/Cargo.toml --check
+      - run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path fuzz-learnd/Cargo.toml --locked -- -D warnings
+      - run: cargo test --locked --release $PACKAGES
+      - name: Static build
+        run: cargo build --locked --release --target "$TARGET" -p oas-learnd -p oas-learnd-eval
+      - name: The programs are static and for this architecture
+        run: |
+          for program in oas-learnd oas-learnd-eval; do
+            .github/scripts/check-static.sh "target/$TARGET/release/$program" "$ARCH"
+          done
+      - name: Give the programs to the scripts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: learnd-${{ matrix.name }}
+          path: |
+            target/${{ matrix.arch }}-unknown-linux-musl/release/oas-learnd
+            target/${{ matrix.arch }}-unknown-linux-musl/release/oas-learnd-eval
+          retention-days: 3
+
+  # A target runs as soon as it is no stub any more.
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SECONDS_PER_TARGET: 60
+      # libFuzzer needs nightly. A fixed one, so that a new nightly does not break a pull request.
+      RUSTUP_TOOLCHAIN: nightly-2026-12-23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the targets
+        id: targets
+        run: |
+          targets=
+          for file in $(grep -L 'Stub: learnd' fuzz-learnd/fuzz_targets/*.rs); do
+            targets="$targets $(basename "$file" .rs)"
+          done
+          echo "Targets:$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+      - name: Install the toolchain and cargo-fuzz
+        if: steps.targets.outputs.targets != ''
+        env:
+          VERSION: 0.13.2
+          SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o fuzz.tar.gz "https://github.com/rust-fuzz/cargo-fuzz/releases/download/$VERSION/cargo-fuzz-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$SHA256  fuzz.tar.gz" | sha256sum -c
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf fuzz.tar.gz -C "$HOME/.cargo/bin" cargo-fuzz
+      - name: Fuzz
+        if: steps.targets.outputs.targets != ''
+        env:
+          TARGETS: ${{ steps.targets.outputs.targets }}
+        run: |
+          failed=
+          for target in $TARGETS; do
+            options=(-max_total_time="$SECONDS_PER_TARGET" -print_final_stats=1)
+            if [ -f "fuzz-learnd/$target.dict" ]; then options+=(-dict="fuzz-learnd/$target.dict"); fi
+            echo "::group::$target"
+            # Without --target, this cargo-fuzz builds for musl, where the sanitizer does not work.
+            cargo fuzz run --fuzz-dir fuzz-learnd --target x86_64-unknown-linux-gnu "$target" -- "${options[@]}" || failed="$failed $target"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::failed:$failed"; exit 1; fi
+
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scripts: ${{ steps.find.outputs.scripts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the scripts
+        id: find
+        run: |
+          list=$(find .github/scripts/learnd -name '[0-9]*-*.sh' -printf '%f\n' 2>/dev/null | sort | jq -Rnc '[inputs]')
+          echo "scripts=$list" | tee -a "$GITHUB_OUTPUT"
+
+  # Each script .github/scripts/learnd/NN-name.sh runs in a job of its own, on both architectures.
+  # It runs in the root of the repository and gets:
+  #   ARCH    x86_64 or aarch64; a script that is only for one of them ends with 0 on the other
+  #   TARGET  the target of the static build
+  #   BIN     the directory with the static programs oas-learnd and oas-learnd-eval
+  #   OUT     a directory whose files are kept for 14 days
+  script:
+    name: ${{ matrix.script }} (${{ matrix.arch }})
+    needs: [build, scripts]
+    if: needs.scripts.outputs.scripts != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ${{ fromJSON(needs.scripts.outputs.scripts) }}
+        arch: [x86_64, aarch64]
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      SCRIPT: ${{ matrix.script }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+      - name: Get the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: learnd-${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }}
+          path: programs
+      - name: Run the script
+        run: |
+          export BIN="$PWD/programs" OUT="$RUNNER_TEMP/out"
+          mkdir -p "$OUT"
+          chmod +x "$BIN"/*
+          ".github/scripts/learnd/$SCRIPT"
+      - name: Keep what the script wrote
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.script }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One result for all jobs.
+  learnd:
+    if: always()
+    needs: [build, fuzz, scripts, script]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e '(.script.result == "skipped" or .script.result == "success") and (del(.script) | all(.result == "success"))' <<< "$NEEDS"

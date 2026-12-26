@@ -1,0 +1,68 @@
+[package]
+name = "oas-learnd-fuzz"
+description = "Fuzz targets for the learning services, not part of any program"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
+oas-learn-core = { path = "../crates/oas-learn-core" }
+oas-learnd = { path = "../crates/oas-learnd" }
+
+[[bin]]
+name = "event"
+path = "fuzz_targets/event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file"
+path = "fuzz_targets/file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "learn"
+path = "fuzz_targets/learn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "never"
+path = "fuzz_targets/never.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path"
+path = "fuzz_targets/path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "response"
+path = "fuzz_targets/response.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: it needs nightly and links the C++ code of libFuzzer.
+[workspace]
