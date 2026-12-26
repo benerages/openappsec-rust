@@ -9,10 +9,10 @@
 )]
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -971,4 +971,164 @@ fn dates_are_right_for_every_day() {
         }
     }
     assert_eq!(days, 2_932_897);
+}
+
+/// Far above what any step needs.
+const LONG: Duration = Duration::from_secs(60);
+
+/// The program while it serves, with a directory of its own.
+struct Serving {
+    child: Child,
+    ports: [u16; 2],
+    root: PathBuf,
+}
+
+impl Serving {
+    /// Starts with these roles and waits for the first line of the log, which comes after the ports are
+    /// open. Another process can take a free port in between, so there is more than one try.
+    fn start(roles: &str) -> Self {
+        for _ in 0..5 {
+            let ports = [free_port(), free_port()];
+            let name = format!("process-{}-{}", std::process::id(), ports[0]);
+            let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_oas-learnd"))
+                .env_clear()
+                .env("OAS_LEARND_ROLES", roles)
+                .env("FILESYSTEM_DB_ROOT", &root)
+                .env("SERVER_PORT", ports[0].to_string())
+                .env("SERVER_ALTERNATIVE_PORT", ports[1].to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            let mut log = BufReader::new(child.stderr.take().unwrap());
+            log.read_line(&mut line).unwrap();
+            // The program can always write its log.
+            thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
+            let serving = Self { child, ports, root };
+            if line.contains(" starts, ") {
+                return serving;
+            }
+            assert!(line.contains("cannot be opened"), "{line}");
+        }
+        panic!("no free ports");
+    }
+
+    fn signal(&self, name: &str) {
+        let id = self.child.id().to_string();
+        let status = Command::new("sh")
+            .args(["-c", "kill \"$0\" \"$1\"", name, &id])
+            .status();
+        assert!(status.unwrap().success());
+    }
+
+    fn code(&mut self) -> Option<i32> {
+        let begin = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            assert!(begin.elapsed() < LONG, "the program did not end");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The status and the body of the answer. The connection ends after it.
+    fn ask(&self, address: IpAddr, port: u16, line: &str) -> (u16, String) {
+        // The program listens before it has built its roles, so the answer can take a moment.
+        let mut stream = TcpStream::connect((address, port)).unwrap();
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        let request = format!("{line} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), body.to_owned())
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const IPV4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const IPV6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+
+#[test]
+fn the_program_serves_on_both_ports() {
+    let serving = Serving::start("storage");
+    let mut addresses = vec![IPV4];
+    if TcpListener::bind((IPV6, 0)).is_ok() {
+        addresses.push(IPV6);
+    }
+    for address in addresses {
+        for port in serving.ports {
+            let (status, body) = serving.ask(address, port, "GET /health/live");
+            assert_eq!(status, 200, "{address}");
+            assert!(body.starts_with(r#"{"up":true,"#));
+        }
+    }
+}
+
+#[test]
+fn the_health_command_asks_the_program() {
+    let mut serving = Serving::start("storage");
+    let port = serving.ports[0].to_string();
+    let code = || run(&["health"], &[("SERVER_PORT", &port)]).code;
+    assert_eq!(code(), Some(0));
+    serving.signal("-TERM");
+    assert_eq!(serving.code(), Some(0));
+    assert_eq!(code(), Some(1));
+}
+
+#[test]
+fn sigterm_ends_the_program_with_0() {
+    for signal in ["-TERM", "-INT"] {
+        // Directly after the start.
+        let mut serving = Serving::start("storage");
+        serving.signal(signal);
+        assert_eq!(serving.code(), Some(0), "{signal}");
+
+        // With a connection that waits for its next request.
+        let mut serving = Serving::start("storage");
+        let mut stream = TcpStream::connect((IPV4, serving.ports[0])).unwrap();
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        stream
+            .write_all(b"GET /health/live HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .unwrap();
+        assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+        serving.signal(signal);
+        assert_eq!(serving.code(), Some(0), "{signal}");
+    }
+}
+
+#[test]
+fn an_unknown_path_is_asked_last() {
+    let serving = Serving::start("storage");
+    let port = serving.ports[0];
+    let missing = (404, "404 page not found\n".to_owned());
+    for (line, status) in [
+        ("GET /health/ready", 200),
+        ("PUT /health/ready", 405),
+        ("FOO /other", 405),
+    ] {
+        assert_eq!(serving.ask(IPV4, port, line).0, status, "{line}");
+    }
+    // The last three belong to roles that are not active.
+    for line in [
+        "GET /health/ready/",
+        "GET /other",
+        "GET /",
+        "GET /learning/asset_data",
+        "GET /configuration",
+        "POST /configuration",
+    ] {
+        assert_eq!(serving.ask(IPV4, port, line), missing, "{line}");
+    }
 }
