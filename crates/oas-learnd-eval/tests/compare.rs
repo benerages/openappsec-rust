@@ -457,6 +457,44 @@ fn a_damaged_state_of_the_agent_is_not_the_one_that_was_read() {
 }
 
 #[test]
+fn an_empty_state_of_the_agent_takes_the_place_of_the_own_one() {
+    let with = |plain: f64| levels("k", &[(" a", 50.0), ("a", plain)]);
+    let own = json!({"confidence_set": [], "confidence_levels": with(20.0)});
+    let agent = "T/A/Indicators/Confidence/processed/confidence.data";
+    let steps_text = steps(&[put(STATE, &own), put(agent, &Value::Null), report()]);
+    let go = one(2, &wrote(&[(STATE, state(&with(20.0)))]));
+    let ours = one(2, &wrote(&[(STATE, state(&with(50.0)))]));
+    assert_eq!(check(&steps_text, &go, &ours, &all()).exit_code(), 3);
+}
+
+#[test]
+fn a_state_of_the_agent_is_not_read_if_the_own_one_is_missing() {
+    let agent = "T/A/Indicators/Confidence/processed/confidence.data";
+    let with =
+        |plain: f64| json!({"confidence_levels": levels("k", &[(" a", 50.0), ("a", plain)])});
+    // a first report copies it as it is, so both sides write the same
+    let steps_text = steps(&[put(agent, &with(20.0)), report()]);
+    let copy = |plain: f64| one(1, &wrote(&[(STATE, with(plain))]));
+    assert_eq!(
+        check(&steps_text, &copy(20.0), &copy(20.0), &all()).exit_code(),
+        0
+    );
+    assert_eq!(
+        check(&steps_text, &copy(20.0), &copy(50.0), &all()).exit_code(),
+        3
+    );
+
+    // centralised data begins with an empty state, so there is no last window
+    let waits = "T/A/Indicators/Confidence/window_0_1/msrv/carry-on.data";
+    let large = sync("CentralizedData", "window_9223372036854775807_1");
+    let steps_text = steps(&[put(agent, &json!({"last_window": 13})), large]);
+    let go = one(1, &wrote(&[(waits, json!({"window_logger": []}))]));
+    let report = check(&steps_text, &go, &one(1, &wrote(&[])), &all());
+    assert_eq!((report.listed.sequences, report.exit_code()), (1, 0));
+    assert_eq!(report.entries["window-overflow"], 1);
+}
+
+#[test]
 fn ending_order_explains_a_higher_level_of_a_key_with_two_endings() {
     // the key without endings, with one ending and with another one after it
     let with = |keys: [&str; 3], last: f64| {

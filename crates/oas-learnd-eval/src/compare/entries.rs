@@ -98,18 +98,21 @@ impl Context<'_> {
     }
 
     /// The state that a report has read for this file in `remote/`: a state of version 0 gives way to
-    /// that of the agent.
+    /// that of the agent. Without a file nothing is learned from a state: it is empty, or that of the
+    /// agent is only copied.
     fn state(&self, side: Run<'_>, remote: &str) -> Option<Value> {
-        let own = self.before(side, remote);
-        let version = own.as_ref().and_then(|state| state.get("version"));
+        let own = self.before(side, remote)?;
+        let version = own.get("version");
         if version.is_some_and(|version| version.as_i64() != Some(0)) {
-            return own;
+            return Some(own);
         }
         let agent = remote.replace("/remote/", "/processed/");
+        // `null` is a state without anything, any other value that is no object is damaged
+        let is_state = |file: &Value| file.is_null() || file.is_object();
         let agent = self
             .before(side, &agent)
-            .filter(|file| file.is_object() && file.get("base64").is_none());
-        agent.or(own)
+            .filter(|file| is_state(file) && file.get("base64").is_none());
+        Some(agent.unwrap_or(own))
     }
 }
 

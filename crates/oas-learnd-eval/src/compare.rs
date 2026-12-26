@@ -459,8 +459,8 @@ pub struct Report {
 }
 
 impl Report {
-    /// 0 if all is equal or explained, 2 if something is missing or there is no sequence, 3 if something is unexplained, and 4
-    /// if only a consent is missing.
+    /// 0 if all is equal or explained, 2 if something is missing or there is no sequence, 3 if
+    /// something is unexplained, and 4 if only a consent is missing.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         let counts = [
