@@ -5,7 +5,7 @@
 use std::io::BufRead;
 
 use super::unpack::Unpack;
-use crate::{Budget, Encoding, LimitKind, ReadError};
+use crate::{Budget, Encoding, LimitKind, ReadError, equal_fold};
 
 type Result<T> = std::result::Result<T, ReadError>;
 
@@ -216,7 +216,7 @@ impl<'a> Reader<'a> {
         let Ok(name) = std::str::from_utf8(&self.raw) else {
             return Ok(None);
         };
-        Ok(names.iter().position(|known| same_name(name, known)))
+        Ok(names.iter().position(|known| equal_fold(name, known)))
     }
 
     /// Reads a text, which is in [`Self::last`] then.
@@ -493,15 +493,4 @@ fn append(to: &mut Vec<u8>, bytes: &[u8], limit: usize) -> bool {
 
 fn encode(one: char, buffer: &mut [u8; 4]) -> &[u8] {
     one.encode_utf8(buffer).as_bytes()
-}
-
-/// Whether a name is `known`, which is in small letters, `_` and capital letters of ASCII. The case is
-/// ignored, and two more characters are letters: U+017F is an `s`, and U+212A is a `k`.
-fn same_name(name: &str, known: &str) -> bool {
-    let name = name.chars().map(|one| match one {
-        '\u{17f}' => 's',
-        '\u{212a}' => 'k',
-        _ => one.to_ascii_lowercase(),
-    });
-    name.eq(known.chars().map(|one| one.to_ascii_lowercase()))
 }
