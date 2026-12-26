@@ -363,6 +363,20 @@ Example: With a previous count of 9223372036854775807, the double of it is -2 in
 
 Consent: open
 
+## created-at-once
+
+Where: answers, rows
+
+Go: If two connections create the table or its index at the same moment, the one that ends with `42710` answers 500 and stores nothing.
+
+Rust: That connection stores its events with the next attempt, as after `42P07`.
+
+Reason: The table is there, and the events can be stored.
+
+Example: The first 16 packages of an installation arrive at once. One of them can get 500 in Go. All of them are stored in Rust.
+
+Consent: open
+
 ## no-request-row
 
 Where: files, answers
