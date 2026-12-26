@@ -368,7 +368,7 @@ The input are the findings of one asset, from Q1 (four times) and Q2 together.
 Findings that others contain are dropped.
 
 1. Count for each number of a log in how many findings it is.
-2. Sort the findings: by count, smallest first; then by kind: `parameterValue`, `url`, `source`, `parameterName`. Go has no fixed order after that. **Rust:** then by severity, then by title, by bytes (`collapse-order`).
+2. Sort the findings: by count, smallest first; then by kind: `parameterValue`, `url`, `source`, `parameterName`. Go has no fixed order after that. **Rust:** then by severity, then by title, by bytes; after the title, the numbers of the logs and the other fields decide (`collapse-order`).
 3. Go through them in this order. A finding is contained if at most `numbers * 10 / 100` of its own numbers, rounded down, have the count 1 at this moment. Then it is dropped, and the count of each of its numbers goes down by 1. Otherwise it stays.
 
 A finding without numbers is always dropped. The result has the order of step 2.
