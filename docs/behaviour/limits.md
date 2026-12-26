@@ -34,7 +34,7 @@ With `ValueWork::Bounded`, the scans have limits of their own besides the ones a
 | `scan_work_per_byte`, `scan_work_base` | 12, 4,096 | work of one scan: at most 12 bytes for each byte of the value or name, and 4,096 more |
 | `request_work` | 16 MiB | work of all scans of a request |
 | `names_work` | 1 MiB | work of the scans of names. It is a part of `request_work` |
-| `scan_texts_per_byte`, `scan_texts_base` | 4, 64 KiB | bytes of matched texts that the findings of one scan keep |
+| `scan_texts_per_byte`, `scan_texts_base` | 24, 64 KiB | bytes of matched texts that the findings of one scan keep. A long text with many braces and quotes can keep 17 bytes for each of its bytes, because several patterns match nearly all of it |
 | `request_texts` | 8 MiB | the same for all scans of a request |
 
 - Over a limit for work, the scan ends as `Incomplete(Work)`. Over one for texts, it goes on, keeps only short forms and ends as `Incomplete(Output)`. See `scan.md`.

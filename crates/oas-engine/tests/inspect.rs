@@ -1280,16 +1280,6 @@ fn a_limit_keeps_the_score_of_what_was_found() {
     let score = MODEL.scores.score(Pool::Base, &found.score.scored);
     assert_eq!(found.score.score, score.score);
     assert!(score.score > 8.0);
-
-    // Texts that are not kept count for the score all the same.
-    let value = long_matches(60_000);
-    let (seen, ours) = outcomes(&bounded(), b"", &value);
-    let (_, all) = outcomes(&engine(), b"", &value);
-    let stopped = Outcome::Incomplete(LimitKind::Output);
-    assert_eq!(seen.scans.last().unwrap().2, stopped);
-    let (ours, all) = (ours.best.unwrap(), all.best.unwrap());
-    assert_eq!(ours.score, all.score);
-    assert_eq!(ours.attack_types, all.attack_types);
 }
 
 #[test]

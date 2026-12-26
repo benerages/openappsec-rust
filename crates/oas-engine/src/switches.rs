@@ -88,7 +88,7 @@ impl ValueLimits {
         scan_work_base: 4096,
         request_work: 16 * 1024 * 1024,
         names_work: 1024 * 1024,
-        scan_texts_per_byte: 4,
+        scan_texts_per_byte: 24,
         scan_texts_base: 64 * 1024,
         request_texts: 8 * 1024 * 1024,
     };
