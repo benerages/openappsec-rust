@@ -133,9 +133,9 @@ ln   = k * HI - ((hfsq - (s * (hfsq + r) + k * LO)) - f)
 A day has twelve windows of two hours, for all types. The name is `window_<day>_<n>`, with days since 1970 and n from 0 to 11.
 
 - **Number:** split the name at `_`. With exactly three parts, and if the second and third part are whole numbers, the number is `second * 12 + third`. The first part is not looked at, and n is not limited to 0 to 11.
-- Any other name is **unknown**. This includes a number that does not fit into 64 bits, also as a result of the calculation.
+- Any other name is **unknown**. This includes a number that does not fit into 64 bits, also as a result of the calculation. Go keeps the lowest 64 bits of the result instead, so `window_9223372036854775807_1` is the window -11 there (`window-overflow`).
 - **Name of a number:** `window_<number / 12>_<number % 12>`, both rounded towards zero, so a negative number has a negative rest.
-- **Too old:** a window is too old for a later one if `later - (window + 1) > 12`. A difference of 13 is not too old, 14 is.
+- **Too old:** a window is too old for a later one if `later - (window + 1) > 12`. A difference of 13 is not too old, 14 is. The Rust code calculates this with more than 64 bits, because `last_window` can be any 64-bit number.
 
 ```text
 window_1_2 => 14        abc_1_2 => 14       window_+1_2 => 14     window_1_15 => 27
@@ -279,7 +279,7 @@ Data of keys with too few sources is stored for a later window as `T/A/Y/<window
 | Case | Data is taken from |
 |---|---|
 | the name of the window is unknown | nowhere |
-| `last` is 0 or missing | the folder of `now` |
+| `last` is 0, which is also the value of a missing one | the folder of `now` |
 | `last` is too old for `now`, or `now` is too old for `last` | nowhere |
 | else | the folder of `last + 1` |
 
@@ -336,6 +336,7 @@ A single window per source, three sources needed:
 | Windows, each with one new source | Level at the end |
 |---|---|
 | 100_1, 100_2, 100_3 | 25 |
+| 100_1, 100_2, 100_4 | 25 |
 | 100_1, 100_3, 100_5 | 25 |
 | 100_9, 100_11, 101_1 | 25 |
 | 100_2, 100_3, 101_3 (difference 13) | 25 |
@@ -573,9 +574,9 @@ window_1_2 with 3 of 3                                    => remote: level 75, v
 | waiting data is missing or damaged | learned without it | kept |
 | waiting data cannot be read | the job fails | freed |
 | waiting data cannot be written | one line in the log, the state is still written | kept |
-| state cannot be written | the job fails | freed |
+| state cannot be written | the job fails. Waiting data was written before | freed |
 | a limit is reached, or the job takes longer than 120 seconds | the job fails | freed |
-| anything during the first sync: `processed/` damaged or not readable, and all rows above that say "fails" | nothing is written by this part, one line in the log, the job counts as done | kept |
+| anything during the first sync: `processed/` damaged or not readable, and all rows above that say "fails" | the state is not written, one line in the log, the job counts as done. Waiting data is written already if only the state cannot be written | kept |
 
 If a job fails after step 3, the state of the scanners already has the window. The next report of this window adds it once more.
 
@@ -612,11 +613,13 @@ The path is made of tenant, asset, type, window and the rest, joined with `/`.
 
 - The agent sends its paths without encoding, and the storage decodes them once. The job makes the same name: it decodes the path once. The asset `a%2Fb` means `a/b`, `a%252Fb` means `a%2Fb`.
 - `+`, `&`, `#`, `;` and all other characters stay part of the name, also in lists (`asset-path`).
+- The names in a list are read as they are. Go decodes them once more, which matters for a name with `%` (`asset-path`).
+- The storage cleans the name in the same way as for the requests of an agent.
 - `?`, a `%` without two hexadecimal digits after it, and control characters make the job fail. Nothing is written.
 
 ### Storage over HTTP
 
-If the storage runs in another process, `SHARED_STORAGE_HOST` gives the address `http://<host>/api`. Without it, `RP_BASEURL` is the whole address. Each request has the headers `X-Tenant-Id`, `X-Trace-Id` and `X-Correlation-Id`; the last two have the same new random UUID for all requests of a job.
+If the storage runs in another process, `SHARED_STORAGE_HOST` gives the address `http://<host>/api`. Without it, `RP_BASEURL` is the whole address. Each request has the headers `X-Tenant-Id`, `X-Trace-Id` and `X-Correlation-Id`; the last two have the same new random UUID for all requests of a job. For asset data they have the first of `X-Trace-Id`, `X-Correlation-Id` and `X-Request-Id` of the request that is not empty, or are empty.
 
 | Call | Request | Attempts |
 |---|---|---|
@@ -630,10 +633,10 @@ The time before attempt 2 is 1 second, before attempt 3 it is 2 seconds, each wi
 
 `GET /learning/asset_data` with `X-Tenant-Id` returns files as they are. The body of the request is JSON: `assetId` (needed), `type` and `windowId`.
 
-- `type`, if not empty, must match `^[A-Za-z]+(/[A-Za-z]+)?$`, and `windowId` `^(window_[0-9]+(_[0-9]+)?|remote|processed)$`. Else, and without `assetId`, the answer is 400 in the form above. A body that is no JSON gives 500.
+- `type`, if not empty, must match `^[A-Za-z]+(/[A-Za-z]+)?$`, and `windowId` `^(window_[0-9]+(_[0-9]+)?|remote|processed)$`. Else, and without `assetId`, the answer is 400 in the form above. A body that is no JSON object with texts in these fields gives 500; `null` is like `{}`.
 - The files are those below `T/A/`, `T/A/<type>/` or `T/A/<type>/<windowId>/`. Without a type, the window is ignored.
 - No file, a failed list, or a file that is damaged, cannot be read or is no JSON object: 500 in the form above.
-- Else 200 with `{"Files":[{"Filename":"T/A/...","Data":{...}}]}`, in the order of the list. `null` in a file gives `"Data":null`.
+- Else 200 with `{"Files":[{"Filename":"T/A/...","Data":{...}}]}`, in the order of the list. `null` in a file gives `"Data":null`. Every number becomes a 64-bit floating point number and is written as a level is, see [files](files.md); of a repeated name the last value counts.
 
 ## Limits
 
@@ -653,7 +656,8 @@ The time before attempt 2 is 1 second, before attempt 3 it is 2 seconds, each wi
 | `TestScannerWindowsStayApart` | window 1_0: source 1 with key a, 1_1: key b | the state has b once |
 | `TestDecisionsGoBeforeScannerDetection` | see below | see below |
 | `TestWindowsWithoutTraffic` | the table under "Data that waits" | the same |
-| `TestCarriedDataCountsOnce` | the examples there; also waiting data without `last_window` | in the folder of the window itself it counts, 25; in the folder of the window before it does not, 0 |
+| `TestCarriedDataCountsOnce` | the examples there; 1_1 {1,2}, 1_2 {3}, 1_4 {4}; 1_1 {1,2}, 1_3 {3}, 1_2 {4} | 25 each |
+| | waiting data in a state without `last_window` | in the folder of the window itself it counts, 25; in the folder of the window before it does not, 0 |
 | `TestWaitingDoesNotLowerTheLevel` | 25, then three windows with source 1 and value y only | 25 |
 | `TestSyncWithoutDataChangesNothing` | 1_1 {1,2}; 1_2 without a file; 1_3 {3} | state unchanged after 1_2; 25 at the end |
 | `TestScannersOnBenignParameterWait` | `q` is benign; 1, 2, 3 in one window each, each a scanner | above 0 |

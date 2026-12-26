@@ -53,6 +53,8 @@ All data in steps is made up. Tenants are called `T`, assets `A`, sources `1`, `
 | `put` | exact name of a file | – | nothing is stored, an error is reported |
 | `list` | `T/A/Y/W/`, with `/` at the end | not found | an error is reported |
 
+For `list`, the path names the window that the job asks for, with the decoded asset as in the names of files, also if the prefix in the address becomes another one.
+
 **`wait`** moves the clock of the locks. A lock ends 300 seconds after it was taken.
 
 **`sync`** reports a window and waits until all work is done, including the part that Go does in the background for a first sync. The answer has:
@@ -84,7 +86,7 @@ The answer has `error` (`""` or `damaged`), `encoding` and `value`. `value` is w
 ## Storage of the oracle
 
 - The storage is a map from name to bytes.
-- A list gives all names below a prefix. The order is that of the real storage: names are split at `/` and compared part by part, by bytes. So `T/a/x` comes before `T/a.b`, and `T/a/x` before `T/a/x.1`.
+- A list gives all names that begin with a prefix, byte by byte; `T/A` also finds `T/A2/x`. The order is that of the real storage: names are split at `/` and compared part by part, by bytes. So `T/a/x` comes before `T/a.b`, and `T/a/x` before `T/a/x.1`.
 - The real client of SmartSync puts names into an address, and the storage decodes it. The oracle does the same with `url.Parse`: for a file `http://storage/api` + path, of which the decoded path without `/api/` is the name; for a list `http://storage/api/?list-type=2&prefix=T/A/Y/W/`, of which the query field `prefix` is the prefix. If an address cannot be parsed, the call is an error. For names made of letters, digits, `-`, `.`, `_` and `/` this changes nothing.
 - Go code chooses gzip or plain when it stores. The oracle keeps this choice as `encoding`; it does not have to pack the bytes in the storage, but it reports a stored file as gzip when the same sequence reads it again.
 - Attempts and waiting times of the client are not part of the oracle. A call works or fails.
@@ -134,10 +136,11 @@ The Rust code runs a sequence once. A sequence is
 
 If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete.
 
-Two entries matter here:
+Three entries matter here:
 
 - `trim-order`: a file that lists `" a"` before `"a"`. Go then keeps the lower level of `"a"`, in every run. Rust takes the higher one.
-- `empty-list`: trusted sources have `"value": null` in files of Go where Rust writes `"value": []`.
+- `window-overflow`: a window such as `window_9223372036854775807_1`. For Go it has the number -11, for Rust its name is unknown. If the state has no `last_window`, Go stores data that waits, Rust does not.
+- `empty-list`: trusted sources have `"value": null` in files of Go where Rust writes `"value": []`. The same holds for a key without values in data that waits.
 
 ## Playing the steps against services
 
