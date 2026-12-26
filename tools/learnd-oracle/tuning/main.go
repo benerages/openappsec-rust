@@ -15,6 +15,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -185,7 +186,7 @@ func newOracleStorage(files oracleFiles) *oracleStorage {
 func (s *oracleStorage) RoundTrip(request *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name := strings.TrimPrefix(request.URL.Path, "/api/")
+	name := path.Clean(strings.TrimLeft(strings.TrimPrefix(request.URL.Path, "/api/"), "/")) // like the real storage
 	status, body := http.StatusOK, []byte(nil)
 	switch request.Method {
 	case http.MethodGet:
@@ -530,4 +531,3 @@ func TestMain(m *testing.M) {
 	oracleCheck(oracleOut.Flush())
 	os.Exit(code)
 }
-

@@ -200,6 +200,9 @@ func reply(status int, body []byte) (*http.Response, error) {
 func (s *storage) RoundTrip(request *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.Contains(request.URL.RequestURI(), " ") {
+		return reply(http.StatusBadRequest, nil) // like the server: this is no request line
+	}
 	requested := strings.TrimPrefix(request.URL.Path, "/api/")
 	if request.Method == http.MethodGet && requested == "" {
 		return s.list(request.URL.Query().Get("prefix"))

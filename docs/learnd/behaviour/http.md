@@ -2,7 +2,7 @@
 
 This text describes the requests and answers of the three Go services, their environment, and what the agent sends. [storage.md](storage.md) has the rules for files. The work behind `/api/sync` is in `learning.md`, that behind the routes of `tuning` in `tuning.md`.
 
-It was read from the source. `tools/learnd-oracle/services.py` has recorded a part of it with the released images: the general answers, the settings named there, the routes of `storage`, the time limits and the end with `SIGTERM`. It runs again on GitHub with each change. The states are:
+It was read from the source. `tools/learnd-oracle/services.py` has recorded a part of it with the released images: the general answers, the settings named there, the routes of `storage`, asset ids in paths, the time limits and the end with `SIGTERM`. It runs again on GitHub with each change. The states are:
 
 | Name here | Repository | Tag |
 |---|---|---|
@@ -345,13 +345,14 @@ This is how `sync` uses a storage over HTTP. The headers are `X-Tenant-Id`, `X-T
 - `404` for a file is "not found". For `GET`, every other status below 500 except 200 is an error at once.
 - An empty body for a file counts as damaged data.
 
-**How an asset id gets into the path.** Go writes the id into the address without encoding it. The storage then decodes it like any other path or query:
+**How an asset id gets into the path.** Go writes the id into the address without encoding it. The storage then decodes it like any other path or query. The result of a job is recorded for all rows except `%20` and the last one:
 
 | In the id | Go, path of a file | Go, prefix of the list | Rust, both |
 |---|---|---|---|
 | `+` | unchanged | a space | unchanged |
 | `&` | unchanged | the prefix ends here | unchanged |
 | `#` | the address ends here | the address ends here | unchanged |
+| a space | unchanged | the job ends with an error | unchanged |
 | `%20` | a space | a space | a space, decoded once |
 | `?` | the path ends here | unchanged | the job ends with an error |
 | a broken percent escape | the job ends with an error | the prefix is left out | the job ends with an error |

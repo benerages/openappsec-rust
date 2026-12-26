@@ -87,7 +87,7 @@ The answer has `error` (`""` or `damaged`), `encoding` and `value`. `value` is w
 
 - The storage is a map from name to bytes.
 - A list gives all names that begin with a prefix, byte by byte; `T/A` also finds `T/A2/x`. The order is that of the real storage: names are split at `/` and compared part by part, by bytes. So `T/a/x` comes before `T/a.b`, and `T/a/x` before `T/a/x.1`.
-- The real client of SmartSync puts names into an address, and the storage decodes it. The oracle does the same with `url.Parse`: for a file `http://storage/api` + path, of which the decoded path without `/api/` is the name; for a list `http://storage/api/?list-type=2&prefix=T/A/Y/W/`, of which the query field `prefix` is the prefix. If an address cannot be parsed, the call is an error. For names made of letters, digits, `-`, `.`, `_` and `/` this changes nothing.
+- The real client of SmartSync puts names into an address, and the storage decodes it. The oracle does the same with `url.Parse`: for a file `http://storage/api` + path, of which the decoded path without `/api/` is the name; for a list `http://storage/api/?list-type=2&prefix=T/A/Y/W/`, of which the query field `prefix` is the prefix. If an address cannot be parsed, the call is an error. A list whose address has a space is answered with 400, which is an error too. For names made of letters, digits, `-`, `.`, `_` and `/` this changes nothing.
 - Go code chooses gzip or plain when it stores. The oracle keeps this choice as `encoding`; it does not have to pack the bytes in the storage, but it reports a stored file as gzip when the same sequence reads it again.
 - Attempts and waiting times of the client are not part of the oracle. A call works or fails.
 
@@ -204,8 +204,9 @@ Each has `.steps.jsonl` and `.answers.jsonl`.
 | `06-never` | the table and the list of paths that are never learned |
 | `07-learning` | steps of a level, windows, data that waits, scanners, trust, centralised data, locks, faults |
 | `08-tuning` | collapse, enough events, levels, trusted sources, texts, decisions, routes, runs |
+| `09-names` | the table of asset ids in [http](http.md#routes-of-sync). `services.py` plays the same sequences with the released images |
 
-`build.sh` builds the oracles, `check.sh` runs them with both directories and compares, `services.py` asks the released images. `.github/scripts/learnd/02-oracle.sh` does all three.
+`build.sh` builds the oracles, `check.sh` runs them with both directories and compares. A directory without steps and cases counts as a failure. `services.py` asks the released images. `.github/scripts/learnd/02-oracle.sh` does all three, and checks that one wrong level is found.
 
 ## Cases of `tuning-oracle`
 
@@ -230,7 +231,8 @@ Each line is one case: `id`, an integer from 1; `runs`, which may be left out an
 | `run` | see below, and the storage | as `decide` |
 
 - A finding has `kind`, `title`, `severity`, `count`, `sources`, `urls`, `attack_types`, `logs`, `asset_name`.
-- The storage is `files`, an object from path to text, and the lists `fail_get` and `fail_put` with the paths for which it answers 500.
+- The storage is `files`, an object from path to text, and the lists `fail_get` and `fail_put` with the paths for which it answers 500. It cleans the path of a request like the [real storage](storage.md#paths), so the names here are clean ones.
+- `level` calls `readinessLevel` or `recoverReadiness`. The choice between them is made in the oracle, with the same condition as in a run; `run` goes through the whole code of the service.
 - `run` has `now` (seconds since 1970, exact for the whole run), `assets`, `policy` (text of the file, may be left out), `findings` (asset to list of findings), `general` (asset to `count`, `urls`, `sources`, `elapsed`, `begin`, `requests`), `severity` (asset to `total`, `high`, `critical`), `exceptions` (list of `id`, `asset`, `last`, `hits`, `shared`) and `fail_query` (`tuning`, `general`, `severity` or `exceptions`).
 - `general` is one row of Q3 together with the begin of Q4 and the number of Q5.
 - The tenant is always `T`. A new UUID is written as `new`.
