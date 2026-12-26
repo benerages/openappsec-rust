@@ -367,7 +367,7 @@ Consent: open
 
 Where: answers, rows
 
-Go: If two connections create the table or its index at the same moment, the one that ends with `42710` answers 500 and stores nothing.
+Go: If two connections create a table at the same moment, the one that ends with `42710` answers 500 and stores nothing.
 
 Rust: That connection stores its events with the next attempt, as after `42P07`.
 
