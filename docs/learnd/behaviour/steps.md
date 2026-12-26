@@ -183,7 +183,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 
 ## What `generate` mixes
 
-`oas-learnd-eval generate --seed 1 --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. Another seed gives them about as often. The same seed gives the same bytes.
+`oas-learnd-eval generate --seed 1 --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. Another seed gives them about as often. The same seed gives the same bytes. With `--playable` there are only `put` and `sync`, and the asset is always `A`: the requests of Go for an asset with other characters differ from ours, and the entry `asset-path` is only for files.
 
 | Group | Kinds |
 |---|---|
@@ -195,7 +195,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 | State at the beginning | none; of the agent in `processed/` (without `version`, `second` not 0, never learned keys); `version` 0 and 1; gzip while the window files are plain; without `last_window`; damaged, one kind of file at a time |
 | Types | all five that are learned: the four learners and `CentralizedData`, also with `{}`, `{"unifiedIndicators":null}` and without states; `ScannersDetector` and an unknown type |
 | Names | assets with `/`, `+`, `%2F`, `#`, `&`; values that differ only in white space, listed in both orders; keys ending in `.html` and `.#base64`; spaces, Unicode, bytes that are no text; paths that are never learned |
-| Settings | `learn_all_paths` |
+| Settings | `learn_all_paths`, always with a path that is never learned in a window |
 
 With `--faults`, one sequence in ten has one `fault` at a random place. These kinds need a fault and are counted only then, each at least 10 times: a file that is gone after the list, all files gone, a state or a window of the scanners that cannot be read, a failed write, a failed list.
 

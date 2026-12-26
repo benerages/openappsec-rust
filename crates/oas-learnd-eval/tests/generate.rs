@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
+use oas_learn_core::never_learned;
 use oas_learnd_eval::generate::{
     Action, Content, Fault, FaultKind, On, Options, Step, Steps, generate,
 };
@@ -784,11 +785,6 @@ const PLAYABLE_KINDS: &[&str] = &[
     "central without states",
     "type ScannersDetector",
     "unknown type",
-    "asset with /",
-    "asset with +",
-    "asset with %2F",
-    "asset with #",
-    "asset with &",
     "key with .html",
     "key with .#base64",
     "spaces",
@@ -798,6 +794,11 @@ const PLAYABLE_KINDS: &[&str] = &[
 ];
 
 const OTHER_KINDS: &[&str] = &[
+    "asset with /",
+    "asset with +",
+    "asset with %2F",
+    "asset with #",
+    "asset with &",
     "window again after the lock",
     "delete",
     "white space group",
@@ -1140,6 +1141,43 @@ fn a_playable_sequence_has_only_put_and_sync() {
         playable: true,
     };
     assert!(generate(&both, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn a_playable_sequence_has_the_asset_a() {
+    for sequence in sequences(1, 1000, false, true) {
+        for step in &sequence {
+            if let Action::Sync(sync) = &step.action {
+                assert_eq!(sync.asset, "A", "sequence {}", step.id);
+            }
+        }
+        for (path, _) in files(&sequence) {
+            assert!(path.starts_with("T/A/"), "{path}");
+        }
+    }
+}
+
+#[test]
+fn learn_all_paths_has_a_never_learned_path_to_learn() {
+    for (seed, with_faults) in [(1, false), (1, true), (2, false), (3, false)] {
+        let mut all = 0;
+        for sequence in sequences(seed, 1000, with_faults, false) {
+            let Action::Start(start) = &sequence[0].action else {
+                continue;
+            };
+            if !start.learn_all_paths {
+                continue;
+            }
+            all += 1;
+            let reported = files(&sequence).iter().any(|(path, bytes)| {
+                let file = parse(bytes);
+                let groups = file.iter().flat_map(groups);
+                path.contains("/agent-") && groups.into_iter().any(|(key, ..)| never_learned(&key))
+            });
+            assert!(reported, "seed {seed} sequence {}", sequence[0].id);
+        }
+        assert!(all >= 20, "seed {seed}: {all}");
+    }
 }
 
 #[test]
