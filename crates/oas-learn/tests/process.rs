@@ -269,5 +269,8 @@ fn the_event_of_a_blocked_request_does_not_say_clean() {
         let last = run.processed.last.as_ref();
         let last = last.unwrap_or(&run.processed.after_head);
         assert_eq!(last.block, legit < 2);
+        // The clean head before a limit in the body counts the same if nothing is blocked.
+        let reported = self::run(limits, WhenIncomplete::Report, uri, body);
+        assert_eq!(reported.legit(), legit);
     }
 }

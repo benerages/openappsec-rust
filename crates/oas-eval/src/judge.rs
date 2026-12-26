@@ -146,6 +146,8 @@ pub struct Options<'a> {
     pub model: &'a Model,
     /// Without and with the switch.
     pub switches: [Switches; 2],
+    /// `Rules::incomplete`, which is no field of `Switches`, also without and with the switch.
+    pub incomplete: [WhenIncomplete; 2],
     pub confidence: Confidence,
     pub state: StateMode,
 }
@@ -177,15 +179,20 @@ pub fn judge(cases: impl BufRead, options: &Options<'_>) -> Result<Judgement, St
             return Ok(judgement);
         }
         let mut blocks = [Vec::new(), Vec::new()];
-        let runs = options.switches.iter().zip(&mut states).zip(&mut blocks);
+        let settings = options.switches.into_iter().zip(options.incomplete);
+        let runs = settings.zip(&mut states).zip(&mut blocks);
         let totals = judgement
             .cpu_time
             .iter_mut()
             .zip(&mut judgement.over_a_limit);
-        for (((switches, state), blocks), (total, over_a_limit)) in runs.zip(totals) {
+        for ((((switches, incomplete), state), blocks), (total, over_a_limit)) in runs.zip(totals) {
+            let rules = Rules {
+                incomplete,
+                ..rules(options.confidence)
+            };
             let start = cpu_time();
             for case in &batch {
-                let (block, is_complete) = judge_one(case, options, *switches, state);
+                let (block, is_complete) = judge_one(case, options, switches, &rules, state);
                 blocks.push(block);
                 if !is_complete {
                     increase(over_a_limit);
@@ -215,6 +222,7 @@ fn judge_one(
     case: &Case,
     options: &Options<'_>,
     switches: Switches,
+    rules: &Rules,
     state: &mut AssetState,
 ) -> (bool, bool) {
     let engine = Engine {
@@ -249,7 +257,7 @@ fn judge_one(
         &client,
         &head,
         &case.body,
-        &rules(options.confidence),
+        rules,
         &mut |_| RequestExceptions::default(),
         CommitMode::Twice,
         &mut NoTrace,
@@ -259,7 +267,7 @@ fn judge_one(
     (block, processed.report.is_complete())
 }
 
-/// Blocks from this confidence on.
+/// Blocks from this confidence on. A limit is only reported.
 pub(crate) fn rules(confidence: Confidence) -> Rules {
     Rules {
         enabled: true,

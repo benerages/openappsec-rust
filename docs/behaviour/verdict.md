@@ -130,7 +130,7 @@ If one exception rejects and another accepts, step 2 is left out and the request
 
 ### Requests over a limit
 
-`Rules::incomplete` is a switch. C++ has no common budget, so only `Report` can be compared with it.
+`Rules::incomplete` is a switch. C++ has no common budget, so only `Report` can be compared with it. `judge` in `oas-eval` measures `Block` with `--incomplete block`.
 
 | `WhenIncomplete` | With `prevent` | Without `prevent` |
 |---|---|---|
@@ -141,6 +141,7 @@ If one exception rejects and another accepts, step 2 is left out and the request
 - An exception that accepts wins over the limit. One that rejects gives `Cause::Rejected`.
 - The limit itself teaches nothing. A verdict has the same events with both values: `Observed` if there are no keywords, and `LearnScore` only as in step 3. So a block because of a limit in the head has no `LearnScore`.
 - A limit in the head blocks after the headers, and the body is not read. A limit in the body blocks at the end.
+- With `CommitMode::Twice` a clean head before a limit in the body still counts as one clean request, with both values: its `Clean` was applied after the headers.
 - A skipped file and sensor data are no limit. Such a request is complete.
 
 ## Twice or once

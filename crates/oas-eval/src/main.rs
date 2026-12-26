@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use flate2::read::GzDecoder;
-use oas_engine::{Confidence, Learned, Model, NothingLearned, Switches};
+use oas_engine::{Confidence, Learned, Model, NothingLearned, Switches, WhenIncomplete};
 use oas_eval::compare::{Allowed, compare};
 use oas_eval::compare_requests::{
     Level, Setup, Summary, compare_all, compare_request_with, open_consents, replay_request,
@@ -40,8 +40,10 @@ usage:
                   --model WAAP.DATA [--policy FILE] [--learned FILE] [--classes CASES.jsonl]
                   [--stage all|values|scans|scores|stage2] [--replay scans|scores]
   oas-eval apply-cases ANSWERS.jsonl OUT.jsonl
-  oas-eval judge --cases CASES.jsonl --model WAAP.DATA --switch NAME=VALUE
+  oas-eval judge --cases CASES.jsonl --model WAAP.DATA
+                  [--switch NAME=VALUE] [--incomplete report|block]
                   --confidence critical|high|medium --state fresh|sequence
+                  (at least one of --switch and --incomplete)
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed,
@@ -483,11 +485,31 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
 }
 
 fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
-    let known = ["cases", "model", "switch", "confidence", "state"];
+    let known = [
+        "cases",
+        "model",
+        "switch",
+        "incomplete",
+        "confidence",
+        "state",
+    ];
     let mut arguments = Arguments::parse(arguments, &known)?;
     let cases = arguments.required("cases")?;
     let model = arguments.required("model")?;
-    let switched = parse_switch(&arguments.required("switch")?, Switches::ACCEPTED)?;
+    let switch = arguments.options.remove("switch");
+    let switched = match &switch {
+        Some(switch) => parse_switch(switch, Switches::ACCEPTED)?,
+        None => Switches::ACCEPTED,
+    };
+    let values = [
+        ("report", WhenIncomplete::Report),
+        ("block", WhenIncomplete::Block),
+    ];
+    let incomplete = arguments.choice("incomplete", &values)?;
+    if switch.is_none() && incomplete.is_none() {
+        return Err("--switch or --incomplete is missing".into());
+    }
+    let incomplete = incomplete.unwrap_or(WhenIncomplete::Report);
     let confidences = [
         ("critical", Confidence::Critical),
         ("high", Confidence::High),
@@ -508,6 +530,7 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let options = judge::Options {
         model: &model,
         switches: [Switches::ACCEPTED, switched],
+        incomplete: [WhenIncomplete::Report, incomplete],
         confidence,
         state,
     };
@@ -515,7 +538,16 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     if judgement.counts.classes.is_empty() {
         return Err(NO_INPUTS.into());
     }
-    write!(io::stdout(), "{judgement}")?;
+    let mut out = io::stdout().lock();
+    if let Some(switch) = switch {
+        writeln!(out, "switch: {switch}")?;
+    }
+    let incomplete = match incomplete {
+        WhenIncomplete::Report => "report",
+        WhenIncomplete::Block => "block",
+    };
+    writeln!(out, "incomplete: report, with the switch: {incomplete}")?;
+    write!(out, "{judgement}")?;
     Ok(ExitCode::SUCCESS)
 }
 
