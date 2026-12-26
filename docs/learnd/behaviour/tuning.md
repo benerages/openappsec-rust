@@ -27,7 +27,7 @@ The source is the Go service `openappsec-smartsync-tuning` at `v1.1.38-3`. A lin
 |---|---|
 | `place` | `.` is the event itself. `log`, `log.eventSource`, `log.eventData` are the objects inside of it. `agentLog` has exactly the same fields as `log`; they are not listed twice |
 | `name` | the name in the JSON |
-| `kind` | `text`, `number`, `list` (of texts), `object`, `any` (every JSON value) |
+| `kind` | `text`, `number`, `list` (of texts), `object`, `any` (every JSON value whose numbers fit into 64 bits of floating point: `1e999` is a wrong kind) |
 | `column` | the name in `columns.tsv`, or `-` if the value is only checked and not stored |
 
 Rules for reading:
@@ -979,7 +979,7 @@ These are limits of our code. A limit is an error, never a shorter result.
 
 | What | Limit | Then |
 |---|---|---|
-| body of an event or bulk, events in it, length of one text | 16 MiB, 1000, 1 MiB | 413 |
+| body of an event or bulk, events in it, length of one text of a known field | 16 MiB, 1000, 1 MiB | 413 |
 | body of a decision or a run, entries in it | 8 MiB, 1000 | 413 |
 | rows of one query, numbers of logs in one run | 100,000, 5 million | the run ends, as with an error of this query |
 | one query, one run by schedule, one run by request | 5 min, 30 min, 60 s | the same |
