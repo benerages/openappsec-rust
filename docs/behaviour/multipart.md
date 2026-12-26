@@ -49,6 +49,42 @@ A byte in a state causes an action and leads to the next state. "Again" means th
 - If a part has several of these headers, the last one counts, also if it has no name.
 - A part without this header has an empty name.
 
+## File names and headers
+
+The switch `PartHeaders` says what becomes of the other headers of a part.
+
+- `Ignored`: they give no fields, as in C++. The states and the examples below are for this value.
+- `Examined`: file names and unusual headers are fields too, as this section says. Names, data and outcome are the same with both values, as long as no limit is hit.
+
+| Field | Value |
+|---|---|
+| `<name of the part>.filename` | each parameter `filename` or `filename*` of a header `Content-Disposition`, also an empty one |
+| `<name of the part>.header` | `<header name>: <value>` of each unusual header. Nothing in it is decoded, and spaces before the value are left out |
+
+- `filename` is read like `name`: in any case, with the quotes and escapes of `header.md`.
+- `filename*` is also in any case. If its value has the form `charset'language'text`, the field is the text after the second quote with its escapes decoded, also `+`. The charset has only letters, digits and `-_.:`, the language only letters, digits and `-`, and both can be empty. The bytes are not converted from the charset. A value of another form stays as it is, with its escapes.
+- A header is usual, and gives no field `.header`, in two cases:
+  - It is the only `Content-Disposition` of the part and has nothing but `form-data` and the parameters `name`, `filename` and `filename*`. An empty parameter, as after a `;` at the end, and spaces after a closing quote do not count.
+  - It is a `Content-Type` with a value that matches `\A[\w.+-]+/[\w.+-]+(?:; ?charset="?[\w-]+"?)?\z`.
+- If a part has several headers `Content-Disposition`, each of them is unusual, and the file names of all of them are fields. The last one gives the name of the part, as before.
+- Text between a closing quote and the next `;` is in no parameter. So the whole header is a field then.
+- The fields are reported when the headers of the part are complete, in the order of the headers and before the data. Within one header the file names come first. They stay if the input has an error or ends after that.
+- Each field counts for `fields`. A file name counts for `output_bytes` and `ratio`. The value of a field `.header` and the path of each field count only for `output_bytes`, because they repeat bytes that can be in other fields too.
+- All paths of these fields in one body together have at most 1 MiB. With a longer path the body ends as `Incomplete(Output)`, before the field is reported. This bounds the work for a long name of a part with many headers.
+- For `Deep` the value is a value inside the body with the own name `<name of the part>.filename` or `.header`. It goes through the usual steps of `deep.md`, and the choice of `select.md` holds with one difference to the data of a part: a file name or a header is never the content of a file. So it is no top data, and rows 13 to 15 do not hold for it. The data of a part keeps these rows, also if its own name ends with `.filename` or `.header`.
+
+Examples with `Examined`, in the notation of the next section:
+
+```text
+"--B\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b.txt\"\r\nContent-Type: text/plain\r\n\r\nx\r\n--B--" => "a.filename" "b.txt", "a" "x"
+"--B\r\nContent-Disposition: form-data; name=a; filename=b; filename*=UTF-8''c%20d\r\n\r\nx\r\n--B--" => "a.filename" "b", "a.filename" "c d", "a" "x"
+"--B\r\nContent-Disposition: form-data; name=a; filename*=b%20c\r\n\r\nx\r\n--B--" => "a.filename" "b%20c", "a" "x"
+"--B\r\nContent-Disposition: form-data; name=a\r\nX-A: b\r\n\r\nx\r\n--B--" => "a.header" "X-A: b", "a" "x"
+"--B\r\nContent-Disposition: form-data; name=a; c=d\r\n\r\nx\r\n--B--" => "a.header" "Content-Disposition: form-data; name=a; c=d", "a" "x"
+"--B\r\nContent-Type: text/plain; a=b\r\n\r\nx\r\n--B--" => ".header" "Content-Type: text/plain; a=b", "" "x"
+"--B\r\nContent-Disposition: form-data; filename=b\r\n\r\nx" => "part-1.filename" "b"; Malformed
+```
+
 ## Examples
 
 The boundary is `B`. Notation: `"a" "b"` is a field with the path `a` and the value `b`. In strings, `\xNN` is one byte, `\n`, `\r` and `\t` are line feed, carriage return and tab, `\\` is a backslash and `\"` a quote. A line ends with `Malformed` if the decoder reports that, else it is `Complete`. `[id]` names the entry in `docs/differences` if C++ gives another result.

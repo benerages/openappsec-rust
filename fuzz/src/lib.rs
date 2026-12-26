@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use libfuzzer_sys::arbitrary::{self, Arbitrary};
 use oas_decode::{
     Budget, ContentType, Context, Decoder, Deep, Leaf, LeafSink, LearnedTypes, LimitKind, Limits,
-    Location, LongValues, Note, Outcome, Samples, Sink, Skipped, TypeSet, ValueKind,
+    Location, LongValues, Note, Outcome, PartHeaders, Samples, Sink, Skipped, TypeSet, ValueKind,
 };
 use oas_engine::{
     Engine, Inspection, Model, NoExceptions, NoTrace, NothingLearned, Report, RequestHead,
@@ -184,6 +184,7 @@ pub fn check_deep(input: &Input) {
         samples: &NoTypes,
         learned: &NoTypes,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
     };
     let decode = |pieces: Vec<&[u8]>| {
         let mut budget = Budget::new(limits);

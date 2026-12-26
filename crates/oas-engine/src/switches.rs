@@ -1,6 +1,6 @@
 //! Behaviour that can differ from the C++ agent. Each improvement can be measured on its own.
 
-use oas_decode::LongValues;
+use oas_decode::{LongValues, PartHeaders};
 
 /// There is no default: each caller chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,7 @@ pub struct Switches {
     pub header_values: HeaderValues,
     pub clean_headers: CleanHeaders,
     pub long_values: LongValues,
+    pub part_headers: PartHeaders,
     pub value_work: ValueWork,
 }
 
@@ -17,6 +18,7 @@ impl Switches {
         header_values: HeaderValues::Last,
         clean_headers: CleanHeaders::Model,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
         value_work: ValueWork::Unbounded,
     };
 

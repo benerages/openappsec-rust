@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
 use oas_decode::{
-    Budget, FileType, Leaf, LimitKind, Limits, Location, Outcome, SampleType, Skipped, TypeSet,
+    Budget, FileType, Leaf, LimitKind, Limits, Location, Outcome, PartHeaders, SampleType, Skipped, TypeSet,
 };
 use oas_engine::{
     Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
@@ -1301,6 +1301,117 @@ fn only_name_and_data_of_a_part_are_values() {
     let of_body = values.iter().filter(|row| row.0 == "body");
     assert!(of_body.eq([&row("body", "a", "1")]));
     assert_eq!(report.gaps, []);
+}
+
+fn examining_part_headers<'a>() -> Engine<'a> {
+    let mut engine = engine();
+    engine.switches.part_headers = PartHeaders::Examined;
+    engine
+}
+
+#[test]
+fn a_finding_in_a_file_name_has_the_name_of_its_field() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let start = "--B\r\nContent-Disposition: form-data; name=\"a\"";
+    let end = "Content-Type: text/plain\r\n\r\n1\r\n--B--\r\n";
+    for (body, field) in [
+        (
+            format!("{start}; filename=\"<script>.txt\"\r\n{end}"),
+            "a.filename",
+        ),
+        (
+            format!("{start}; filename*=UTF-8''%3Cscript%3E.txt\r\n{end}"),
+            "a.filename",
+        ),
+        (format!("{start}\r\nX-B: <script>\r\n{end}"), "a.header"),
+    ] {
+        let body = body.as_bytes();
+        let (values, report) = trace(&examining_part_headers(), &head, &[body]);
+        let best = report.best.clone().unwrap();
+        assert_eq!(best.location, Location::Body);
+        assert_eq!(best.name, field.as_bytes());
+        assert!(best.score.keywords.contains(&b"<script".to_vec()));
+        assert_eq!(report.gaps, []);
+        // It comes before the data.
+        let of_body = values
+            .iter()
+            .filter(|value| value.location == Location::Body);
+        let names: Vec<_> = of_body.map(|value| &*value.name).collect();
+        assert_eq!(names, [field.as_bytes(), b"a"]);
+        let pieces: Vec<_> = body.chunks(3).collect();
+        assert_eq!(trace(&examining_part_headers(), &head, &pieces).1, report);
+        assert_eq!(trace(&engine(), &head, &[body]).1.best, None);
+    }
+}
+
+#[test]
+fn a_file_name_is_taken_apart_like_the_data_of_a_part() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let of_body = |body: String| -> Vec<_> {
+        let (values, _) = trace(&examining_part_headers(), &head, &[body.as_bytes()]);
+        let of_body = rows(&values).into_iter().filter(|row| row.0 == "body");
+        of_body.map(|(_, name, value)| (name, value)).collect()
+    };
+    for text in ["b.txt", "{'c':1}", "c=1&d=2", "b%2525", "aGVsbG8gd29ybGQ="] {
+        let name = format!("filename*={text}");
+        let of_name = of_body(format!(
+            "--B\r\nContent-Disposition: form-data; name=a; {name}\r\n\r\n1\r\n--B--"
+        ));
+        let of_data = of_body(format!(
+            "--B\r\nContent-Disposition: form-data; name=a.filename\r\n\r\n{text}\r\n--B--"
+        ));
+        let (last, of_name) = of_name.split_last().unwrap();
+        assert_eq!(*last, ("a".to_owned(), "1".to_owned()));
+        assert_eq!(of_name, of_data, "{text}");
+    }
+}
+
+#[test]
+fn a_file_name_is_never_taken_for_a_file() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let png = [&PNG[..24], b"<script>", &PNG[24..]].concat();
+    let png: String = png.iter().map(|byte| format!("%{byte:02X}")).collect();
+    for file_name in ["%PDF-1.4 <script> %%EOF", &png] {
+        let header = format!("Content-Disposition: form-data; name=a; filename=\"{file_name}\"");
+        let body = format!("--B\r\n{header}\r\n\r\n1\r\n--B--\r\n");
+        let (_, report) = trace(&examining_part_headers(), &head, &[body.as_bytes()]);
+        assert_eq!(report.gaps, [], "{header}");
+        let best = report.best.clone().unwrap();
+        assert_eq!(best.name, b"a.filename", "{header}");
+        assert!(best.score.keywords.contains(&b"<script".to_vec()));
+        let pieces: Vec<_> = body.as_bytes().chunks(3).collect();
+        assert_eq!(trace(&examining_part_headers(), &head, &pieces).1, report);
+    }
+}
+
+#[test]
+fn a_file_with_the_name_of_a_new_field_is_skipped_as_before() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    for name in ["a", "a.filename", "a.header"] {
+        // Fields of the headers stand before the data and between two files.
+        let start = format!(
+            "--B\r\nContent-Disposition: form-data; name={name}; filename=b\r\nX: c\r\n\r\n"
+        );
+        let part = [start.as_bytes(), PNG, b"\r\n"].concat();
+        let body = [&*part, &*part, b"--B--"].concat();
+        let skipped = |engine: &Engine<'_>, pieces: &[&[u8]]| {
+            let (values, _) = trace(engine, &head, pieces);
+            let files = values.into_iter().filter(|value| value.content.is_some());
+            files
+                .map(|value| (value.name, value.content))
+                .collect::<Vec<_>>()
+        };
+        let png = Some(Skipped::File(FileType::Png));
+        let expected = vec![(name.as_bytes().to_vec(), png); 2];
+        assert_eq!(skipped(&engine(), &[&body]), expected);
+        assert_eq!(skipped(&examining_part_headers(), &[&body]), expected);
+        let pieces: Vec<_> = body.chunks(3).collect();
+        assert_eq!(skipped(&examining_part_headers(), &pieces), expected);
+    }
 }
 
 #[test]

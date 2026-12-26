@@ -6,7 +6,7 @@ use std::fs;
 use std::io::BufRead;
 use std::time::Duration;
 
-use oas_decode::{Limits, LongValues};
+use oas_decode::{Limits, LongValues, PartHeaders};
 use oas_engine::{
     CleanHeaders, Confidence, Engine, HeaderValues, Model, NoExceptions, NoTrace, NothingLearned,
     RequestExceptions, RequestHead, Rules, Switches, ValueWork, WhenIncomplete,
@@ -108,10 +108,17 @@ pub fn parse_switch(text: &str, switches: Switches) -> Result<Switches, String> 
             ];
             set(&mut changed.value_work, value, &known)
         }
+        "part-headers" => {
+            let known = [
+                ("ignored", PartHeaders::Ignored),
+                ("examined", PartHeaders::Examined),
+            ];
+            set(&mut changed.part_headers, value, &known)
+        }
         _ => {
             return Err(format!(
                 "no switch has the name {name:?}. Known: header-values, clean-headers, \
-                 long-values, value-work"
+                 long-values, value-work, part-headers"
             ));
         }
     };

@@ -147,6 +147,15 @@ pub enum LongValues {
     Overlapping { bytes: usize },
 }
 
+/// What becomes of the headers of the parts in a multipart body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartHeaders {
+    /// They give only the name of the part.
+    Ignored,
+    /// File names and unusual headers are fields too.
+    Examined,
+}
+
 /// What is known about a value before it is decoded.
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
@@ -156,4 +165,5 @@ pub struct Context<'a> {
     pub samples: &'a dyn Samples,
     pub learned: &'a dyn LearnedTypes,
     pub long_values: LongValues,
+    pub part_headers: PartHeaders,
 }

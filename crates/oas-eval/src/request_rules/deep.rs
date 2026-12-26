@@ -16,8 +16,8 @@ use oas_decode::base64::{self, Finding};
 use oas_decode::{
     BinaryText, Budget, Confluence, ContentType, Context, Decoder, Delimited, Endian, FileTail,
     Format, GraphQl, Gzip, Html, Json, LearnedTypes, LimitKind, Limits, Location, LongValues,
-    Multipart, Outcome, Pairs, PdfTail, Percent, Php, Place, Samples, ScreenedJson, SensorData,
-    Sink, Skipped, Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
+    Multipart, Outcome, Pairs, PartHeaders, PdfTail, Percent, Php, Place, Samples, ScreenedJson,
+    SensorData, Sink, Skipped, Split, Stats, UrlEncoded, ValueKind, Xml, detect, select,
 };
 
 use crate::compare::{without_open_end, without_trailing_byte};
@@ -799,6 +799,7 @@ impl<'a> Walk<'a> {
             samples: self.about.samples,
             learned: self.about.learned,
             long_values: LongValues::Parts,
+            part_headers: PartHeaders::Ignored,
         }
     }
 

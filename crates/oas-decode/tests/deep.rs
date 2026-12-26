@@ -13,8 +13,8 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use oas_decode::{
     Budget, ContentType, Context, Deep, FileType, Format, Leaf, LeafSink, LearnedTypes, LimitKind,
-    Limits, Location, LongValues, Note, Outcome, SampleType, Samples, Skipped, Split, TypeSet,
-    Window,
+    Limits, Location, LongValues, Note, Outcome, PartHeaders, SampleType, Samples, Skipped, Split,
+    TypeSet, Window,
 };
 use oas_decode::{Location::*, Outcome::*};
 
@@ -174,6 +174,7 @@ impl At {
             samples: types,
             learned: types,
             long_values: LongValues::Parts,
+            part_headers: PartHeaders::Ignored,
         };
         let mut items = Items::default();
         let mut deep = Deep::new(self.name.as_bytes());
@@ -1058,6 +1059,7 @@ fn a_long_value_is_cut_into_windows_of_65536_bytes() {
         samples: &types,
         learned: &types,
         long_values: LongValues::Parts,
+        part_headers: PartHeaders::Ignored,
     };
     let (mut budget, mut items) = (Budget::new(Limits::default()), Items::default());
     let mut deep = Deep::new(b"");
