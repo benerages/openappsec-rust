@@ -18,6 +18,9 @@ use std::error::Error;
 use std::fmt;
 use std::io::{self, Write};
 
+pub(crate) use files::gzip;
+pub(crate) use steps::Lines;
+
 pub use answers::{Answer, AnswerLine, AnswerLines, Written};
 pub use steps::{
     Action, Content, Delete, Fault, FaultKind, LINE_BYTES, LineError, On, Put, Read, ReadKind,
