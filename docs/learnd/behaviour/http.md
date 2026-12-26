@@ -495,7 +495,7 @@ A value of exactly the limit is still allowed (`limits`).
 | `/api/sync`, `asset_data` | 64 KiB | 413 |
 | events | 16 MiB, 1000 events, 1 MiB for one text, 10,000 elements for one list | 413 |
 | `POST tuning`, `process-table` | 8 MiB, 1000 entries | 413 |
-| list | 100,000 entries | 500 |
+| list | 100,000 entries, 64 MiB of paths | 500 |
 | CSV | 100,000 rows, 64 MiB | 500 |
 | connections | 256 | more wait in the operating system |
 | time for the head | 10 s | connection closed |

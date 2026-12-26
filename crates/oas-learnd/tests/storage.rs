@@ -392,6 +392,32 @@ fn an_unreadable_directory_is_no_empty_list() {
     mode(0);
     if fs::read_dir(&directory).is_ok() {
         println!("not tested: this user can read every directory");
+#[test]
+fn a_list_has_at_most_64_mib_of_paths() {
+    let place = Temporary::new();
+    let (storage, root) = prepared(&place, LIFE);
+    let directory = vec!["d".repeat(250); 14].join("/");
+    fs::create_dir_all(root.join(&directory)).unwrap();
+    let create = |number: usize| {
+        let name = format!("{directory}/{number:0>250}");
+        File::create(root.join(&name)).unwrap();
+        name.len()
+    };
+    let most = (64 << 20) / create(0);
+    for number in 1..most {
+        create(number);
+    }
+    let prefix = format!("{directory}/");
+    assert_eq!(storage.list(prefix.as_bytes()).unwrap().len(), most);
+    // the paths of the directories count too
+    assert_eq!(storage.list(b"").unwrap_err(), StoreError::Limit);
+    create(most);
+    let over = storage.list(prefix.as_bytes()).unwrap_err();
+    assert_eq!(over, StoreError::Limit);
+    // only names with the prefix count
+    assert_eq!(list(&storage, format!("{directory}/{:0>250}", 7)).len(), 1);
+}
+
         return;
     }
     assert!(is_io(storage.list(b"T/A/w/")));

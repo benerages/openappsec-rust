@@ -20,6 +20,8 @@ use super::{Entry, Storage, StoreError, StorePath};
 
 /// The most entries of a list.
 const ENTRIES: usize = 100_000;
+/// The most bytes of all paths of a list, with those of the directories in it.
+const LIST_BYTES: usize = 64 << 20;
 const BUFFER: usize = 64 * 1024;
 
 /// Files in a directory. The temporary ones are removed after some time.
@@ -132,13 +134,13 @@ impl Local {
         })
     }
 
-    /// The names in `directory` that begin with `start`, sorted by their bytes. `files` counts the
-    /// files of the whole list.
+    /// The names in `directory` that begin with `start`, sorted by their bytes. `total` counts for the
+    /// whole list.
     fn names(
         &self,
         directory: &[u8],
         start: &[u8],
-        files: &mut usize,
+        total: &mut Total,
     ) -> Result<Vec<Found>, ListError> {
         let mut directories = 0_usize;
         let mut found = Vec::new();
@@ -156,16 +158,15 @@ impl Local {
             let count = if is_directory {
                 &mut directories
             } else {
-                &mut *files
+                &mut total.files
             };
             *count = count.saturating_add(1);
-            if *count > ENTRIES {
+            let path = join(directory, name);
+            total.bytes = total.bytes.saturating_add(path.len());
+            if *count > ENTRIES || total.bytes > LIST_BYTES {
                 return Err(ListError::Limit);
             }
-            found.push(Found {
-                path: join(directory, name),
-                is_directory,
-            });
+            found.push(Found { path, is_directory });
         }
         found.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
@@ -199,8 +200,8 @@ impl Storage for Local {
     fn list(&self, prefix: &[u8]) -> Result<Vec<Entry>, StoreError> {
         let prefix = StorePath::new(prefix).ok_or(StoreError::Io(ErrorKind::InvalidInput))?;
         let (directory, start) = split(&prefix);
-        let mut files = 0;
-        let mut waiting = match self.names(directory, start, &mut files) {
+        let mut total = Total::default();
+        let mut waiting = match self.names(directory, start, &mut total) {
             Err(ListError::Io(error)) if is_gone(&error) => return Ok(Vec::new()),
             result => result?,
         };
@@ -208,7 +209,7 @@ impl Storage for Local {
         let mut entries = Vec::new();
         while let Some(found) = waiting.pop() {
             if found.is_directory {
-                match self.names(&found.path, b"", &mut files) {
+                match self.names(&found.path, b"", &mut total) {
                     Ok(names) => waiting.extend(names.into_iter().rev()),
                     Err(ListError::Io(error)) if is_gone(&error) => {}
                     // only below what was asked for
@@ -248,6 +249,13 @@ enum ListError {
 
 impl From<io::Error> for ListError {
     fn from(error: io::Error) -> Self {
+/// What a list has found.
+#[derive(Default)]
+struct Total {
+    files: usize,
+    bytes: usize,
+}
+
         Self::Io(error)
     }
 }
