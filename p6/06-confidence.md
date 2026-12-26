@@ -1,12 +1,12 @@
 Task 6: learn the levels of a window. Branch p6/06-confidence.
-Start when phase-6 has no `Stub: learnd 04` and no `Stub: learnd 05` in crates/oas-learn-core, and has the recorded sequences in crates/oas-learnd-eval/tests/golden. If one of them is missing, say so and stop.
+Start when phase-6 has no `Stub: learnd 04` and no `Stub: learnd 05` in crates/oas-learn-core, and has crates/oas-learnd-eval/tests/golden/README.md. If one of them is missing, say so and stop.
 Files: crates/oas-learn-core/src/{window,confidence}.rs, with modules below confidence.rs if you like; new crates/oas-learn-core/tests/{window,confidence,golden_learning}.rs; fuzz-learnd/fuzz_targets/learn.rs.
 Read: docs/learnd/behaviour/learning.md, "Windows", "Levels", "Paths that are never learned" and "The tests of Go"; for the test with recorded sequences also "Order for a type of its own", "First sync" and "Gzip or plain"; steps.md "Answers" and "Runs"; differences.md.
-Task 7 runs at the same time in the same crate: trust.rs, scanners.rs, central.rs and their tests. Tasks 9 and 14 work elsewhere. Do not change learning.md, tests/common or any file of task 7. Corrections of a text go into the pull request.
+Task 7 runs at the same time in the same crate: trust.rs, scanners.rs, central.rs and their tests. Task 9 works in crates/oas-learnd. Task 14 is merged. Do not change learning.md, tests/common or any file of task 7. Corrections of a text go into the pull request.
 
 What you get
 - From task 4: `ln`, `trim_space`, `equal_fold`, `parse_int`, `never_learned`.
-- From task 5: `Texts`, `Groups::merge`, `read` and `write` for `Log`, `CarryOn`, `StateFile`, `State` and `Decisions`, and tests/common with `sequences`, `canonical` and `bytes`. The numbers of a `TextId` belong to one `Texts`. The log, the waiting data and the state have one each, so their numbers have to be translated.
+- From task 5: `Texts`, `Groups::merge`, `read` and `write` for `Log`, `CarryOn`, `StateFile`, `State` and `Decisions`, and tests/common. That module has `sequences`, `canonical` and `bytes`, and also `written` (the bytes of a value with an `Encoding`), `again` and `kept` (a value as Go keeps it). tests/golden_files.rs shows how they are used; it already reads and writes every file of the golden sequences. `canonical` sorts every list except `LastMonitors`: compare the `value` of `never`, `ln` and `ln_sum` as it is. The numbers of a `TextId` belong to one `Texts`. The log, the waiting data and the state have one each, so their numbers have to be translated.
 - From task 7: nothing. `ScannerState::suspects` can still be a stub. The tests build `Suspects(BTreeSet<String>)` by hand.
 - From the golden files: the answers of Go. If a text and a recorded answer disagree, the answer is right.
 
@@ -16,7 +16,7 @@ Interfaces, as in the code:
 - `step(count: u64, total: u64, benign: bool, params: &Params) -> f64`, before it is doubled for a benign key. `count` and `total` have their weights already.
 - `learn(input: Input<'_>, budget: &mut Budget) -> Result<Output, LimitKind>`.
 - `INDICATORS` (3 sources, null value `""`, scanners) and `TYPES` (10 sources, null value `unknown`, no scanners) are finished.
-`learn` has no way to stop early and gets none here: its work is bounded by the budget of the job. What it keeps on its own counts in the budget before it is used.
+`learn` has no way to stop early and gets none here: its work is bounded by the budget of the job. The job looks at its time before and after this call. What `learn` keeps on its own counts in the budget before it is used. The files that were read are in the same budget already; `Budget::used` shows how much.
 `Report`: `keys` in the log after the removal of never learned keys; `raised` and `lowered` levels that are higher or lower than before; `learned` values that are new in the set; `waiting` keys in the data that waits. Write this into the docs of the fields.
 
 Rules that are easy to miss
@@ -57,17 +57,21 @@ tests/confidence.rs:
 - a_state_is_read_with_joined_keys: repeated keys, the last level of a repeated value counts, `version` 0 or missing must rebase.
 - the_other_rows of "More examples", one case each.
 Step 2: see them fail with `cargo test --locked --release -p oas-learn-core --test window --test confidence`, then implement. Sources are sorted lists of numbers. One fixed order of the keys.
-Step 3, tests/golden_learning.rs: all_golden_sequences_are_equal. Take tools/learnd-oracle/small, texts/07-learning and all `*.steps.jsonl.gz` with their `*.answers.jsonl.gz` in crates/oas-learnd-eval/tests/golden. If the names there are different, use those in phase-6.
+Step 3, tests/golden_learning.rs: all_golden_sequences_are_equal. Take tools/learnd-oracle/small, texts/07-learning and the golden sequences. The files in crates/oas-learnd-eval/tests/golden are
+- `01-operations`: 108 sequences from the 28 tests of Go,
+- `02-mixed`: 500 generated ones, 120 of them with an asset that has other characters, 12 with several answers to a step,
+- `03-faults`: 100 generated ones, each with one `fault`,
+each as `NAME.steps.jsonl.gz` and `NAME.answers.jsonl.gz`. The README there describes them. `04-tuning` and `05-http` have another form and are not for this task, so name the three files in the test and do not search for `*.jsonl.gz`.
 - A small player in the test does what "Order for a type of its own" says, for `Indicators/Confidence` and `Type/Confidence`: files in a map, locks with `wait` and `delete`, rebase, the first sync, the waiting data, and which files are gzip. It uses our own results for the next step.
 - The scanners: take the state of the scanners that Go has written in the same step, read it, and find the scanners with a plain version of the rule in the test. The file itself is not compared here: task 7 does that.
 - The answers of a sequence have to be those of one run of Go in all steps (field `in`). Then it is equal or order-dependent.
 - Listed: `empty-list` for a key without values in data that waits; `trim-order` if only the level of a value differs that has a partner with white space in the state that was read, and ours is higher; `window-overflow` if Go has stored one more file of waiting data after such a window. Nothing else in the step may differ.
-- Left out and counted: a sequence with a `fault`; one with an asset that has other characters than letters, digits, `-`, `_`, `.` and `/`; and a sequence from its first `CentralizedData` on. Steps of other types change nothing here. These sequences are compared as a whole by `oas-learnd-eval compare` when the role `sync` is there.
+- Left out and counted, each sequence once and for the first reason that fits: a sequence with a `fault`, so all of `03-faults`; one with an asset that has other characters than letters, digits, `-`, `_`, `.` and `/`; and a sequence from its first `CentralizedData` on. Steps of other types change nothing here. These sequences are compared as a whole by `oas-learnd-eval compare` when the role `sync` is there.
 - The test has the exact numbers: sequences and steps, equal, order-dependent, each entry, left out for each reason. Expected: 0 unexplained.
 Step 4, properties over random sequences with an own small generator of numbers in the test:
 - The order of the files and the order inside of them change nothing. The memory stays in the budget. A small budget ends with `LimitKind::Memory` and never with a wrong state.
 - For keys that are learned and have no ending, values that are not empty and have no white space at their ends, and states with levels from 0: no level is below 0, the set loses nothing, and `learn` with an empty log and no waiting data changes no level.
 Step 5: fuzz target `learn`, 900 seconds: short sequences of windows from the input, with states and waiting data that go through `write` and `read`. The same input gives the same bytes twice, and the properties hold. Remove the stub mark.
-Speed: 1 key with 100,000 values, 100,000 keys with 1 value, 1 value with 100,000 sources, many keys with endings, many decisions. Name the slowest with its time per MiB of the log. Decisions must not be searched from the beginning for each source.
+Speed: `Groups::merge` for 10,000 files whose sources come in rising and in falling order, 1 key with 100,000 values, 100,000 keys with 1 value, 1 value with 100,000 sources, many keys with endings, many decisions. Name the slowest with its time per MiB of the log. Decisions must not be searched from the beginning for each source.
 Not part of the task: reading and writing files, locks, which file is read when, trusted sources, centralised data, the switches.
 One commit: "Learn from a window like SmartSync". The pull request says the numbers of step 3, the slowest input, the memory of `learn` beside the counted one, the fuzz runs, and everything that a text says differently from a recorded answer.
