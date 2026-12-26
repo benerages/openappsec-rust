@@ -88,3 +88,8 @@ Not part of this task: files, routes, runs, the schedule and the CSV (15).
 
 The pull request also says: the numbers of compared events and rows for each query and time zone, the time of an insert and of a package of 100 next to the Go service in the same run, what happens to a connection when a call is dropped, and which statements the pool sends that Go does not.
 One commit: "Store events and ask for suggestions".
+
+Notes from the review of task 13
+- Tasks 8 and 13 are in phase-6. Use `super::texts::log_column(kind)` and `super::texts::capital(severity)` for Q8.
+- `partition_time` is `Some("")` if there is a `log` without `eventTime`. This ends like a time without the right form.
+- The repository is github.com/oas-waf/openappsec-rust. The Go services and their images stay under benerages.
