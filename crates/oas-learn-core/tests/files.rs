@@ -973,6 +973,60 @@ fn a_file_that_unpacks_to_a_lot_ends_early() {
 }
 
 #[test]
+fn many_small_gzip_members_end_early() {
+    let empty = gzip("");
+    let members = |count| [gzip("{}"), empty.repeat(count)].concat();
+    assert_eq!(error::<Log>(members(10_000)), None);
+    let file = members(200_000);
+    let mut from = Counted {
+        from: &*file,
+        bytes: 0,
+    };
+    let result = read::<Log>(&mut from, &mut budget()).err();
+    assert_eq!(result, Some(ReadError::Limit(LimitKind::Unpacked)));
+    // Each of them counts 4 KiB.
+    let most = u64::try_from(empty.len()).unwrap() * ((256 << 8) + 2);
+    assert!(from.bytes <= most, "{} bytes", from.bytes);
+}
+
+#[test]
+fn packed_data_without_content_ends_early() {
+    // Blocks without content, and one with a value at the end.
+    let file = |blocks: usize| {
+        let whole = gzip("{}");
+        let mut file = whole[..10].to_vec();
+        file.extend([0, 0, 0, 0xff, 0xff].repeat(blocks));
+        file.extend([1, 2, 0, 0xfd, 0xff, b'{', b'}']);
+        file.extend(&whole[whole.len() - 8..]);
+        file
+    };
+    let bytes = |file: &[u8]| u64::try_from(file.len()).unwrap();
+    let small = file(210_000);
+    let large = file(1_000_000);
+    let limits = |unpacked_bytes| Limits {
+        unpacked_bytes,
+        ..Limits::DEFAULT
+    };
+    let limit = bytes(&small) - (1 << 20);
+    let over = Some(ReadError::Limit(LimitKind::Unpacked));
+    for (file, limit, expected) in [
+        (&small, limit, None),
+        (&small, limit - 1, over),
+        (&large, limit, over),
+    ] {
+        for size in [4096, 7, usize::MAX] {
+            let mut from = Counted {
+                from: Pieces::new(file, vec![size]),
+                bytes: 0,
+            };
+            let result = read::<Log>(&mut from, &mut with(limits(limit))).err();
+            assert_eq!(result, expected, "{size}");
+            assert_eq!(from.bytes, bytes(file).min(limit + (1 << 20)));
+        }
+    }
+}
+
+#[test]
 fn the_budget_covers_all_files_of_a_job() {
     let file = some_log(100);
     let mut one = budget();

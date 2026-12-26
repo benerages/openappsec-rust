@@ -20,6 +20,12 @@ const HAS_COMMENT: u8 = 16;
 /// The longest name or comment with its zero byte.
 const NAME: usize = 512;
 
+/// What each member after the first one counts for besides its content, as the decoder starts again.
+const MEMBER: u64 = 4 << 10;
+
+/// A packed file can be larger than its content by this: headers, and what does not get smaller.
+const PACKED: u64 = 1 << 20;
+
 enum Stage {
     Plain,
     /// Within the packed data of a member.
@@ -40,6 +46,8 @@ pub(super) struct Unpack<'a> {
     end: usize,
     /// How much may still be unpacked.
     left: u64,
+    /// How much of a packed file may still be read.
+    packed: u64,
     /// What comes after the piece.
     failed: Option<ReadError>,
 }
@@ -68,6 +76,7 @@ impl<'a> Unpack<'a> {
             at: 0,
             end: 0,
             left: limit,
+            packed: limit.saturating_add(PACKED),
             failed: None,
         };
         // No JSON begins with the first byte of gzip.
@@ -129,7 +138,7 @@ impl<'a> Unpack<'a> {
                 Stage::End => return Ok(false),
             }
             // What is within the limit is read first, so the result does not depend on the pieces.
-            let size = u64::try_from(self.end).unwrap_or(u64::MAX);
+            let size = length(self.end);
             if size > self.left {
                 self.end = usize::try_from(self.left).unwrap_or(self.end);
                 self.failed = Some(ReadError::Limit(LimitKind::Unpacked));
@@ -162,15 +171,18 @@ impl<'a> Unpack<'a> {
         let window = usize::try_from(before).unwrap_or(0) % PIECE;
         let room = self.piece.get_mut(..PIECE.saturating_sub(window));
         let room = room.unwrap_or_default();
+        let packed = self.packed;
         // Without input too: the decoder can have more to give when the file is at its end.
-        let (cut, consumed, status) = feed(self.from, |input| {
+        let (cut, consumed, status) = feed(self.from, |all| {
+            let input = first(all, packed);
             let start = decoder.total_in();
             let status = decoder.decompress(input, room, FlushDecompress::None);
             let consumed = decoder.total_in().saturating_sub(start);
             let consumed = usize::try_from(consumed).unwrap_or(usize::MAX);
             let consumed = consumed.min(input.len());
-            (consumed, (input.is_empty(), consumed, status))
+            (consumed, (all.is_empty(), consumed, status))
         })?;
+        self.packed = packed.saturating_sub(length(consumed));
         let count = decoder.total_out().saturating_sub(before);
         self.end = usize::try_from(count).unwrap_or(usize::MAX).min(PIECE);
         self.crc
@@ -179,6 +191,7 @@ impl<'a> Unpack<'a> {
             Ok(Status::StreamEnd) => self.stage = Stage::Checksum,
             Ok(_) if self.end > 0 || consumed > 0 => {}
             Ok(_) if cut => self.stage = Stage::End,
+            Ok(_) if self.packed == 0 => self.failed = Some(LimitKind::Unpacked.into()),
             _ => self.failed = Some(ReadError::Damaged),
         }
         Ok(())
@@ -193,6 +206,8 @@ impl<'a> Unpack<'a> {
             return Err(ReadError::Damaged.into());
         }
         self.header()?;
+        let left = self.left.checked_sub(MEMBER);
+        self.left = left.ok_or(ReadError::Limit(LimitKind::Unpacked))?;
         self.crc.reset();
         if let Some(decoder) = &mut self.decoder {
             decoder.reset(false);
@@ -245,20 +260,36 @@ impl<'a> Unpack<'a> {
         let mut bytes = [0; N];
         let mut rest = bytes.as_mut_slice();
         while !rest.is_empty() {
-            let count = feed(self.from, |input| {
+            let packed = self.packed;
+            let (cut, count) = feed(self.from, |all| {
+                let input = first(all, packed);
                 let count = input.len().min(rest.len());
                 if let (Some(to), Some(from)) = (rest.get_mut(..count), input.get(..count)) {
                     to.copy_from_slice(from);
                 }
-                (count, count)
+                (count, (all.is_empty(), count))
             })?;
-            if count == 0 {
+            if cut {
                 return Err(Stop::Cut);
             }
+            if count == 0 {
+                return Err(ReadError::Limit(LimitKind::Unpacked).into());
+            }
+            self.packed = packed.saturating_sub(length(count));
             rest = rest.get_mut(count..).unwrap_or_default();
         }
         Ok(bytes)
     }
+}
+
+/// The first `count` bytes, or all if there are fewer.
+fn first(bytes: &[u8], count: u64) -> &[u8] {
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    bytes.get(..count).unwrap_or(bytes)
+}
+
+fn length(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 /// Gives the next bytes to `take`, or none at the end of the file. It says how many of them are done.
