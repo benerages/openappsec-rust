@@ -943,6 +943,27 @@ fn a_package_has_at_most_1000_events() {
 }
 
 #[test]
+fn a_list_has_at_most_10000_elements() {
+    let body = |place: &str, tags: usize, ids: usize| {
+        let list = |count: usize| vec!["null"; count].join(",");
+        let (tags, ids) = (list(tags), list(ids));
+        format!(
+            r#"{{"{place}":{{"eventTags":[{tags}],"eventSource":{{"exceptionIdList":[{ids}]}}}}}}"#
+        )
+    };
+    for place in ["log", "agentLog"] {
+        // each list counts for itself
+        assert_eq!(error(body(place, 10_000, 10_000), Form::One), None);
+        for (tags, ids) in [(10_001, 0), (0, 10_001)] {
+            let over = error(body(place, tags, ids), Form::One);
+            assert_eq!(over, Some(EventError::Limit), "{place} {tags} {ids}");
+        }
+    }
+    let unknown = format!(r#"{{"log":{{}},"x":[{}]}}"#, vec!["1"; 10_001].join(","));
+    assert_eq!(error(unknown, Form::One), None);
+}
+
+#[test]
 fn ten_thousand_open_arrays_are_read() {
     // The object around it is open too.
     for (open, close) in [("[", "]"), ("{\"a\":", "}")] {

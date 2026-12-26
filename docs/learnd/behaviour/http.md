@@ -493,7 +493,7 @@ A value of exactly the limit is still allowed (`limits`).
 | `PUT` to the storage | 64 MiB | 413. Up to 8 MiB of the rest are read, then the connection is closed |
 | body of `GET` | 1 MiB | connection closed after the answer |
 | `/api/sync`, `asset_data` | 64 KiB | 413 |
-| events | 16 MiB, 1000 events, 1 MiB for one text | 413 |
+| events | 16 MiB, 1000 events, 1 MiB for one text, 10,000 elements for one list | 413 |
 | `POST tuning`, `process-table` | 8 MiB, 1000 entries | 413 |
 | list | 100,000 entries | 500 |
 | CSV | 100,000 rows, 64 MiB | 500 |

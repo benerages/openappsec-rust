@@ -54,12 +54,15 @@ pub struct EventLimits {
     pub logs: u32,
     /// One text of a known field after decoding, in bytes of UTF-8.
     pub text_bytes: u32,
+    /// Texts in one list of a known field.
+    pub elements: u32,
 }
 
 impl EventLimits {
     pub const DEFAULT: Self = Self {
         logs: 1000,
         text_bytes: 1 << 20,
+        elements: 10_000,
     };
 }
 
@@ -767,7 +770,11 @@ impl Reader<'_> {
         if self.next_is(b']') {
             places.texts.clear();
         } else {
+            let limit = usize::try_from(self.limits.elements).unwrap_or(usize::MAX);
             loop {
+                if places.count >= limit {
+                    return Err(EventError::Limit);
+                }
                 if places.texts.len() <= places.count {
                     places.texts.push(String::new());
                 }

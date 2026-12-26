@@ -980,6 +980,7 @@ These are limits of our code. A limit is an error, never a shorter result.
 | What | Limit | Then |
 |---|---|---|
 | body of an event or bulk, events in it, length of one text of a known field | 16 MiB, 1000, 1 MiB | 413 |
+| elements of one list of a known field in an event | 10,000 | 413 |
 | body of a decision or a run, entries in it | 8 MiB, 1000 | 413 |
 | rows of one query, numbers of logs in one run | 100,000, 5 million | the run ends, as with an error of this query |
 | one query, one run by schedule, one run by request | 5 min, 30 min, 60 s | the same |
