@@ -28,7 +28,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use self::read::{
     Body, BodyReader, Buffer, Decoded, End, Head, Length, PART, Part, Refused, Shared,
@@ -205,7 +205,7 @@ pub struct Server {
     panics: AtomicU64,
 }
 
-/// The connections that wait for their next request, and who wants their places.
+/// The connections that wait for a request, also for their first one, and who wants their places.
 #[derive(Default)]
 struct Idle {
     /// The one that waits longest is the first.
@@ -446,8 +446,8 @@ impl Server {
                     let server = Arc::clone(&self);
                     let running = running.clone();
                     tokio::spawn(async move {
-                        if let Ok(stream) = prepared(stream) {
-                            server.answer_all(stream, place).await;
+                        if let Ok((stream, silent)) = prepared(stream) {
+                            server.answer_all(stream, place, silent).await;
                         }
                         drop(running);
                     });
@@ -470,7 +470,7 @@ impl Server {
         }
     }
 
-    /// Waits for a place. If all are taken, a connection that waits for its next request is closed.
+    /// Waits for a place. If all are taken, a connection that waits for a request is closed.
     async fn place(&self) -> Option<OwnedSemaphorePermit> {
         if let Ok(place) = Arc::clone(&self.places).try_acquire_owned() {
             return Some(place);
@@ -500,22 +500,32 @@ impl Server {
 
     /// Answers the requests of one connection until it ends.
     pub async fn connection(&self, stream: impl AsyncRead + AsyncWrite + Unpin) {
-        self.answer_all(stream, None).await;
+        self.answer_all(stream, None, true).await;
     }
 
+    /// A new connection that is not `silent` has sent something already.
     async fn answer_all(
         &self,
         mut stream: impl AsyncRead + AsyncWrite + Unpin,
         place: Option<OwnedSemaphorePermit>,
+        silent: bool,
     ) {
         let place = Arc::new(place);
         let mut stop = self.stop.clone();
         let mut buffer = Buffer::default();
+        // The first head has its time from here on, and any other one from its first byte.
+        let accepted = Instant::now();
         let mut first = true;
         loop {
-            if !first && buffer.rest().is_empty() {
+            if buffer.rest().is_empty() && (silent || !first) {
                 buffer.shrink();
-                match self.next_begins(&mut stream, &mut buffer, &mut stop).await {
+                let time = if first {
+                    self.limits.head_time
+                } else {
+                    self.limits.idle_time
+                };
+                let next = self.next_begins(&mut stream, &mut buffer, &mut stop, time);
+                match next.await {
                     Next::Begins => {}
                     Next::Ends => return,
                     Next::PlaceIsWanted => {
@@ -528,9 +538,13 @@ impl Server {
                     }
                 }
             }
+            let mut time = self.limits.head_time;
+            if first {
+                time = time.saturating_sub(accepted.elapsed());
+            }
             first = false;
             let head = either(
-                timeout(self.limits.head_time, self.head(&mut stream, &mut buffer)),
+                timeout(time, self.head(&mut stream, &mut buffer)),
                 stopped(&mut stop),
             );
             let head = match head.await {
@@ -550,12 +564,13 @@ impl Server {
         }
     }
 
-    /// Waits until the first bytes of the next request come.
+    /// Waits at most for `time` until the first bytes of the next request come.
     async fn next_begins(
         &self,
         stream: &mut (impl AsyncRead + Unpin),
         buffer: &mut Buffer,
         stop: &mut watch::Receiver<bool>,
+        time: Duration,
     ) -> Next {
         /// The entry in the list. It is taken out also if the task ends.
         struct Entry<'a>(&'a Server, u64);
@@ -576,10 +591,7 @@ impl Server {
             idle.waiting.insert(number, Arc::clone(&wanted));
             Entry(self, number)
         };
-        let read = timeout(
-            self.limits.idle_time,
-            stream.read_buf(buffer.space_for_head()),
-        );
+        let read = timeout(time, stream.read_buf(buffer.space_for_head()));
         let next = either(read, either(wanted.notified(), stopped(stop))).await;
         // Whoever has taken the entry out waits for this place, whatever else has happened.
         if self.idle().waiting.remove(&entry.1).is_none() {
@@ -877,10 +889,12 @@ enum Next {
     PlaceIsWanted,
 }
 
-fn prepared(stream: std::net::TcpStream) -> io::Result<TcpStream> {
+/// Tells also whether nothing has come yet.
+fn prepared(stream: std::net::TcpStream) -> io::Result<(TcpStream, bool)> {
     stream.set_nonblocking(true)?;
     stream.set_nodelay(true)?;
-    TcpStream::from_std(stream)
+    let silent = !matches!(stream.peek(&mut [0]), Ok(1..));
+    Ok((TcpStream::from_std(stream)?, silent))
 }
 
 /// Ends the sending side, and waits a short time until the other side has read the answer.

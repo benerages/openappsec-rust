@@ -1556,6 +1556,49 @@ fn a_connection_with_a_request_keeps_its_place() {
 }
 
 #[test]
+fn silent_connections_give_their_places_to_others() {
+    let limits = HttpLimits {
+        connections: 4,
+        // Far above the time that the test waits.
+        head_time: 10 * LONG,
+        ..LIMITS
+    };
+    let running = run(vec![Arc::new(HealthRole::new())], limits);
+    let silent: Vec<_> = (0..100).map(|_| connect(running.address)).collect();
+    let mut stream = connect(running.address);
+    stream.write_all(HEALTH).unwrap();
+    assert_eq!(read_answer(&stream).status, 200);
+    // The first ones have waited longest.
+    assert!(silent[..90].iter().all(is_closed));
+}
+
+#[test]
+fn a_new_connection_with_a_request_is_not_silent() {
+    let (role, begins, release) = hanging();
+    let limits = HttpLimits {
+        connections: 1,
+        ..LIMITS
+    };
+    let running = run(vec![role], limits);
+    let mut first = connect(running.address);
+    first.write_all(HANG).unwrap();
+    begins.recv_timeout(LONG).unwrap();
+    // They wait in the operating system with their requests, and each of them gets its answer.
+    let others: Vec<_> = (0..20)
+        .map(|_| {
+            let mut stream = connect(running.address);
+            stream.write_all(&request("GET", "/skip", "", b"")).unwrap();
+            stream
+        })
+        .collect();
+    drop(release);
+    assert_eq!(read_answer(&first).text(), "released");
+    for stream in &others {
+        assert_eq!(read_answer(stream).text(), "skipped");
+    }
+}
+
+#[test]
 fn a_stop_ends_when_the_running_requests_are_answered() {
     let (role, begins, release) = hanging();
     let running = run(vec![Arc::new(HealthRole::new()), role], LIMITS);
