@@ -36,4 +36,12 @@ go_build learning cmd/learning-oracle/main.go \
   build -trimpath -overlay /overlay/overlay.json -o /out/learning-oracle ./cmd/learning-oracle
 go_build tuning internal/app/tuningdomain/v2/oracle_test.go \
   test -c -vet=off -trimpath -overlay /overlay/overlay.json -o /out/tuning-oracle ./internal/app/tuningdomain/v2
-docker run --rm "$GO" go version
+
+# for comparison: the compiler here, and the one of the released images
+docker run --rm --memory 1g "$GO" go version
+for image in openappsec-smartsync:1.1.38-5 openappsec-smartsync-tuning:1.1.38-3; do
+  container=$(docker create "ghcr.io/benerages/$image")
+  docker cp -q "$container:/go/bin/app" "$work/app"
+  docker rm "$container" > /dev/null
+  docker run --rm --memory 1g -v "$work/app:/app:ro" "$GO" go version -m /app | grep -E '^/app|vcs.revision'
+done

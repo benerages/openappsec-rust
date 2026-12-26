@@ -22,8 +22,9 @@ def canonical(value, name=""):
 
 def comparable(answer, ordered):
     answer = {name: value for name, value in answer.items() if name != "in"}
-    if "error" in answer:
-        answer["error"] = answer["error"] != ""
+    for part in answer, answer.get("value"):  # of errors only empty or not counts
+        if isinstance(part, dict) and "error" in part:
+            part["error"] = part["error"] != ""
     return json.dumps(answer, sort_keys=True) if ordered else canonical(answer)
 
 
