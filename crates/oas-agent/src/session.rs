@@ -1,11 +1,12 @@
 //! Judges the requests of one connection and compares the verdicts.
 //!
 //! The steps and all limits are in `docs/behaviour/observer.md`. There is no clock here: the time
-//! always comes from the caller.
+//! always comes from the caller. It is the value of `CLOCK_MONOTONIC`, because `Message::Answer` has
+//! one too.
 
 use std::marker::PhantomData;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oas_engine::{Engine, Gap, Rules, Verdict};
 use oas_learn::CommitMode;
@@ -70,13 +71,13 @@ impl Default for SessionLimits {
 /// How the messages of a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The end of the request came.
+    /// `Done` came after the end of the request.
     Complete,
     /// `Done` came without the end of the request, for example because it was blocked before.
     Cut,
-    /// The connection was closed, or another session with the same number began.
+    /// Without `Done`: the connection was closed, or another session with the same number began.
     Aborted,
-    /// `Done` did not come in time.
+    /// Without `Done`, which did not come in time.
     Expired,
 }
 
@@ -87,14 +88,14 @@ pub struct Seen {
     /// Empty if there was no `Start`.
     pub client_ip: Vec<u8>,
     pub client_port: u16,
-    /// Only if digests are wanted and all of the request came.
+    /// Only if digests are wanted and the end of the request came.
     pub digest: Option<[u8; 16]>,
     /// Bytes of the body that came, also those that nobody examined.
     pub body_bytes: u64,
     pub end: End,
     /// The final answer, or else the last one.
     pub cpp: Option<CppVerdict>,
-    /// The sum over all answers.
+    /// The sum over all answers, at most `u32::MAX`.
     pub wait_us: u32,
     pub uuid: Vec<u8>,
     /// This one and the next two come from `Done`.
@@ -103,11 +104,11 @@ pub struct Seen {
     pub blocked_response: bool,
     /// The time from the final answer of the C++ agent until Rust has read it.
     pub ring_us: Option<u32>,
-    /// The verdict after the headers.
+    /// The verdict after the headers. `None` if Rust gave the session up before or after it.
     pub head: Option<Verdict>,
-    /// The verdict at the end. `None` if Rust blocks after the headers.
+    /// The verdict at the end. `None` also if Rust blocks after the headers or the end did not come.
     pub last: Option<Verdict>,
-    /// The score of the best finding before the state of the asset changes it, or 0.
+    /// The score of the best finding, before the state of the asset has an influence. 0 without one.
     pub raw_score: f64,
     pub gaps: Vec<Gap>,
     pub class: Class,
@@ -137,12 +138,12 @@ impl<'a> Sessions<'a> {
 
     /// Takes the next message. `out` gets every session that is over because of it.
     // Stub: task 10
-    pub fn take(&mut self, _now: Instant, _message: &Message<'_>, _out: &mut Vec<Seen>) {}
+    pub fn take(&mut self, _now: Duration, _message: &Message<'_>, _out: &mut Vec<Seen>) {}
 
     /// Ends the sessions that took too long. Call it only when the ring was read to its end, so that
     /// a pause of this process does not count as their age.
     // Stub: task 10
-    pub fn expire(&mut self, _now: Instant, _out: &mut Vec<Seen>) {}
+    pub fn expire(&mut self, _now: Duration, _out: &mut Vec<Seen>) {}
 
     /// Ends all sessions. Call it when the connection is gone and the ring was read to its end.
     // Stub: task 10

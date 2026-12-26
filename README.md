@@ -149,6 +149,12 @@ It prints the blocked requests of each class, the ids whose verdict the switch c
 
 `--from cpp` starts with the behaviour of C++. Without `--switch` it then measures all accepted improvements together. By default both runs have the accepted ones, and the second one has the switches in addition. The output begins with the settings of both runs.
 
+## Run beside the C++ agent
+
+`oas-agent` will judge copies of the requests that the C++ agent examines, and count where the two differ. It decides nothing, and nginx does not wait for it. The program does nothing yet. [observer.md](docs/behaviour/observer.md) describes what it computes, [ring.md](docs/behaviour/ring.md) and [messages.md](docs/behaviour/messages.md) how it gets the requests.
+
+Only `crates/oas-ipc/src/region.rs`, which maps the shared memory, may use `unsafe`.
+
 ## Fuzz the decoders
 
 The targets of the decoders cut an input into pieces and check that nothing crashes, that the result is the same as in one piece, and that the output stays within the limits. They need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
