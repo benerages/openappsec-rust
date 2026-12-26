@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,6 +54,15 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// A directory on the small file system, which only one test uses at a time.
+fn small_disk() -> (MutexGuard<'static, ()>, Temporary) {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let alone = ALONE.lock().unwrap();
+    let disk = env::var_os("OAS_LEARND_SMALL_DISK")
+        .expect("OAS_LEARND_SMALL_DISK has to name a directory on a file system of 256 KiB");
+    (alone, Temporary::below(Path::new(&disk)))
 }
 
 fn path(text: impl AsRef<[u8]>) -> StorePath {
@@ -383,16 +393,6 @@ fn a_list_over_its_limit_is_an_error() {
 }
 
 #[test]
-fn an_unreadable_directory_is_no_empty_list() {
-    let place = Temporary::new();
-    let (storage, root) = prepared(&place, LIFE);
-    put(&storage, "T/A/w/data", b"1").unwrap();
-    let directory = root.join("T/A/w");
-    let mode = |mode| fs::set_permissions(&directory, Permissions::from_mode(mode)).unwrap();
-    mode(0);
-    if fs::read_dir(&directory).is_ok() {
-        println!("not tested: this user can read every directory");
-#[test]
 fn a_list_has_at_most_64_mib_of_paths() {
     let place = Temporary::new();
     let (storage, root) = prepared(&place, LIFE);
@@ -418,6 +418,16 @@ fn a_list_has_at_most_64_mib_of_paths() {
     assert_eq!(list(&storage, format!("{directory}/{:0>250}", 7)).len(), 1);
 }
 
+#[test]
+fn an_unreadable_directory_is_no_empty_list() {
+    let place = Temporary::new();
+    let (storage, root) = prepared(&place, LIFE);
+    put(&storage, "T/A/w/data", b"1").unwrap();
+    let directory = root.join("T/A/w");
+    let mode = |mode| fs::set_permissions(&directory, Permissions::from_mode(mode)).unwrap();
+    mode(0);
+    if fs::read_dir(&directory).is_ok() {
+        println!("not tested: this user can read every directory");
         return;
     }
     assert!(is_io(storage.list(b"T/A/w/")));
@@ -557,9 +567,7 @@ fn an_upload_does_not_hold_up_the_others() {
 #[test]
 #[ignore = "needs a file system of 256 KiB in OAS_LEARND_SMALL_DISK"]
 fn a_full_disk_keeps_the_old_file() {
-    let disk = env::var_os("OAS_LEARND_SMALL_DISK")
-        .expect("OAS_LEARND_SMALL_DISK has to name a directory on a file system of 256 KiB");
-    let place = Temporary::below(Path::new(&disk));
+    let (_alone, place) = small_disk();
     let (storage, root) = prepared(&place, LIFE);
     let old = vec![b'a'; 100 << 10];
     put(&storage, "T/A/x", &old).unwrap();
@@ -576,6 +584,44 @@ fn a_full_disk_keeps_the_old_file() {
     let new = vec![b'c'; 120 << 10];
     put(&storage, "T/A/x", &new).unwrap();
     assert_eq!(get(&storage, "T/A/x").unwrap(), new);
+}
+
+#[test]
+#[ignore = "needs a file system of 256 KiB in OAS_LEARND_SMALL_DISK"]
+fn a_start_with_a_full_disk_goes_on() {
+    let (_alone, place) = small_disk();
+    let (storage, root) = prepared(&place, LIFE);
+    put(&storage, DATA, &vec![b'a'; 100 << 10]).unwrap();
+    drop(storage);
+    let full = fs::write(root.join("T/remote"), vec![b'b'; 400 << 10]);
+    assert_eq!(full.unwrap_err().kind(), ErrorKind::StorageFull);
+
+    let (storage, _) = prepared(&place, LIFE);
+    let result = put(&storage, "T/A/x", &[b'c'; 10 << 10]);
+    assert_eq!(result.unwrap_err(), StoreError::Io(ErrorKind::StorageFull));
+    let mut unfinished = fs::read_dir(root.join(".unfinished")).unwrap();
+    assert!(unfinished.next().is_none());
+
+    // one life later there is space again
+    let now = Now::read();
+    storage.expiry().walk(now);
+    storage.expiry().run(later(now, LIFE));
+    assert!(!exists(&root.join(DATA)));
+    put(&storage, "T/A/x", &[b'c'; 10 << 10]).unwrap();
+}
+
+#[test]
+fn a_start_needs_the_right_to_write() {
+    let place = Temporary::new();
+    let root = place.root();
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, Permissions::from_mode(0o555)).unwrap();
+    if fs::write(root.join("x"), b"1").is_ok() {
+        println!("not tested: this user can write in every directory");
+        return;
+    }
+    let error = Local::prepare(&root, LIFE).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
 }
 
 #[test]

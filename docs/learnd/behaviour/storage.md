@@ -20,6 +20,8 @@ The behaviour is that of the Go service, tag `v1.1.38-4` of its [public reposito
 
 Below the root lies `.unfinished`, the directory for uploads in progress. It is created with mode 0750 when it is needed.
 
+**Rust:** The start writes a small file there. If this fails, it ends with code 78 (`start-checks`). If only the disk is full, there is a warning and the service starts, so that files expire and make space.
+
 ## Paths
 
 A path is a text of bytes with `/` between the names. It is relative to the root.

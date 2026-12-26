@@ -481,7 +481,7 @@ Where: process
 
 Go: The service also starts with only one of its two ports, with other values of `sslmode`, and in Kubernetes.
 
-Rust: The start ends with code 78 and a line in the log if a port is in use, if `QUERY_DB_SSLMODE` is not `disable`, if `K8S_NAMESPACE` is set for the role `tuning`, if `APPSEC_MODE` names another mode, or if nobody can write in the directory of the storage. The image runs as the user 10003.
+Rust: The start ends with code 78 and a line in the log if a port is in use, if `QUERY_DB_SSLMODE` is not `disable`, if `K8S_NAMESPACE` is set for the role `tuning`, if `APPSEC_MODE` names another mode, or if the process cannot write in the directory of the storage. If only the disk is full, there is a warning and it starts, as in Go. The image runs as the user 10003.
 
 Reason: A wrong setup is seen at the start.
 

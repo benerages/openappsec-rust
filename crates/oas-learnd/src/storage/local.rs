@@ -38,7 +38,8 @@ impl Local {
     ///
     /// # Errors
     ///
-    /// The error of the file system, also if nobody can write in `root`.
+    /// The error of the file system, also if this user cannot write in `root`. If only the space is used
+    /// up, there is a warning in the log and no error.
     pub fn new(root: &Path, life: Duration) -> io::Result<Self> {
         let mut storage = Self::prepare(root, life)?;
         let expiry = Arc::clone(&storage.expiry);
@@ -61,10 +62,21 @@ impl Local {
             thread: None,
             root,
         };
-        let (file, unfinished) = storage.create()?;
-        storage.disk.write(&file, &mut |out| out.write_all(b"1"))?;
-        unfinished.remove()?;
+        match storage.try_to_write() {
+            // Files that expire make space again.
+            Err(error) if error.kind() == ErrorKind::StorageFull => {
+                let root = storage.root.as_os_str().as_bytes();
+                warn("nothing can be written until files expire in", root, &error);
+            }
+            result => result?,
+        }
         Ok(storage)
+    }
+
+    fn try_to_write(&self) -> io::Result<()> {
+        let (file, unfinished) = self.create()?;
+        self.disk.write(&file, &mut |out| out.write_all(b"1"))?;
+        unfinished.remove()
     }
 
     /// The queue of the files that are removed later.
@@ -237,6 +249,13 @@ impl Storage for Local {
     }
 }
 
+/// What a list has found.
+#[derive(Default)]
+struct Total {
+    files: usize,
+    bytes: usize,
+}
+
 struct Found {
     path: Vec<u8>,
     is_directory: bool,
@@ -249,13 +268,6 @@ enum ListError {
 
 impl From<io::Error> for ListError {
     fn from(error: io::Error) -> Self {
-/// What a list has found.
-#[derive(Default)]
-struct Total {
-    files: usize,
-    bytes: usize,
-}
-
         Self::Io(error)
     }
 }
