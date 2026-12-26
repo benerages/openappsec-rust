@@ -9,7 +9,8 @@ pub struct Trust {
 }
 
 impl Trust {
-    // Stub: learnd 07
-    /// Adds all that is in `other`.
-    pub fn merge(&mut self, _other: Self) {}
+    /// Adds all that is in `other`. A key without values and a value without sources stay.
+    pub fn merge(&mut self, other: Self) {
+        self.groups.merge(other.groups);
+    }
 }
