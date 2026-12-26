@@ -509,6 +509,24 @@ fn an_upload_that_ends_early_changes_nothing() {
     );
 }
 
+#[test]
+fn an_upload_does_not_hold_up_the_others() {
+    let place = Temporary::new();
+    let (storage, root) = prepared(&place, LIFE);
+    put(&storage, "T/old", b"1").unwrap();
+    let result = storage.put(&path("T/slow"), &mut |out| {
+        out.write_all(b"2")?;
+        // this ends only if the lock is free while a body arrives
+        put(&storage, "T/fast", b"3").unwrap();
+        storage.expiry().run(later(Now::read(), LIFE));
+        assert!(!exists(&root.join("T")));
+        out.write_all(b"2")
+    });
+    result.unwrap();
+    assert_eq!(list(&storage, ""), ["T/slow"]);
+    assert_eq!(get(&storage, "T/slow").unwrap(), b"22");
+}
+
 /// `.github/scripts/learnd/10-storage.sh` gives a small file system.
 #[test]
 #[ignore = "needs a file system of 256 KiB in OAS_LEARND_SMALL_DISK"]
@@ -816,6 +834,18 @@ fn the_thread_removes_files_by_itself() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(list(&storage, ""), [kept]);
+
+    // now the queue is empty, and an upload wakes the thread
+    while !storage.expiry().is_empty() {
+        assert!(Instant::now() < end, "the queue is not empty");
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(100));
+    put(&storage, "V/x", b"1").unwrap();
+    while exists(&root.join("V")) {
+        assert!(Instant::now() < end, "a later file stays");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
