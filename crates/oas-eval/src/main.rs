@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use flate2::read::GzDecoder;
-use oas_engine::{Confidence, Learned, Model, NothingLearned, WhenIncomplete};
+use oas_engine::{Confidence, Learned, Model, NothingLearned};
 use oas_eval::compare::{Allowed, compare};
 use oas_eval::compare_requests::{
     Level, Sequence, Setup, Summary, compare_all, compare_request_with, open_consents,
@@ -42,11 +42,11 @@ usage:
                   [--stage all|values|scans|scores|stage2] [--replay scans|scores] [--sequence]
   oas-eval apply-cases ANSWERS.jsonl OUT.jsonl
   oas-eval judge --cases CASES.jsonl --model WAAP.DATA
-                  [--switch NAME=VALUE] [--incomplete report|block]
+                  [--from cpp|accepted] [--switch NAME=VALUE,...]
                   --confidence critical|high|medium --state fresh|sequence
-                  (at least one of --switch and --incomplete; several switches: A=B,C=D)
-                  (--switch commit=twice|once: change the state after each verdict, or once
-                  for each request; an unknown NAME or VALUE lists the known ones)
+                  (compares the settings of --from, by default accepted, with those that
+                  --switch makes of them; --from cpp alone compares with all that is accepted;
+                  an unknown NAME or VALUE lists the known ones)
 
 exit codes: 0 complete, 1 could not start or convert, 2 incomplete run,
             3 a difference that is not listed,
@@ -514,32 +514,24 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
 }
 
 fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
-    let known = [
-        "cases",
-        "model",
-        "switch",
-        "incomplete",
-        "confidence",
-        "state",
-    ];
+    let known = ["cases", "model", "switch", "from", "confidence", "state"];
     let mut arguments = Arguments::parse(arguments, &known)?;
     let cases = arguments.required("cases")?;
     let model = arguments.required("model")?;
-    let switch = arguments.options.remove("switch");
-    let mut switched = Settings::ACCEPTED;
-    for switch in switch.iter().flat_map(|switches| switches.split(',')) {
-        switched = parse_switch(switch, switched)?;
+    let known = [("cpp", Settings::CPP), ("accepted", Settings::ACCEPTED)];
+    let from = arguments.choice("from", &known)?;
+    let before = from.unwrap_or(Settings::ACCEPTED);
+    let switches = arguments.options.remove("switch");
+    let has_switch = switches.is_some();
+    let after = match switches {
+        Some(switches) => switches
+            .split(',')
+            .try_fold(before, |settings, switch| parse_switch(switch, settings))?,
+        None => Settings::ACCEPTED,
+    };
+    if before == after && !has_switch {
+        return Err("--switch or --from cpp is missing".into());
     }
-    let values = [
-        ("report", WhenIncomplete::Report),
-        ("block", WhenIncomplete::Block),
-    ];
-    let incomplete = arguments.choice("incomplete", &values)?;
-    if switch.is_none() && incomplete.is_none() {
-        return Err("--switch or --incomplete is missing".into());
-    }
-    let incomplete = incomplete.unwrap_or(WhenIncomplete::Report);
-    switched.incomplete = incomplete;
     let confidences = [
         ("critical", Confidence::Critical),
         ("high", Confidence::High),
@@ -559,7 +551,7 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     let model = load_model(&model, &read_model(&model)?)?;
     let options = judge::Options {
         model: &model,
-        settings: [Settings::ACCEPTED, switched],
+        settings: [before, after],
         confidence,
         state,
     };
@@ -568,14 +560,7 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
         return Err(NO_INPUTS.into());
     }
     let mut out = io::stdout().lock();
-    if let Some(switch) = switch {
-        writeln!(out, "switch: {switch}")?;
-    }
-    let incomplete = match incomplete {
-        WhenIncomplete::Report => "report",
-        WhenIncomplete::Block => "block",
-    };
-    writeln!(out, "incomplete: report, with the switch: {incomplete}")?;
+    writeln!(out, "before: {before:?}\nafter: {after:?}")?;
     write!(out, "{judgement}")?;
     Ok(ExitCode::SUCCESS)
 }

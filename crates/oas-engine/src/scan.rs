@@ -1325,4 +1325,72 @@ mod tests {
             assert_eq!(run.found.patterns, found);
         });
     }
+
+    /// Values whose patterns match long texts.
+    fn long_matches(bytes: usize) -> Vec<Vec<u8>> {
+        let units: [&[u8]; 6] = [b"a", b" ", b"{a", b"a{b:c}", b"(select a from b)", b"<a "];
+        let starts: [&[u8]; 4] = [
+            b"",
+            b"{a $b ",
+            b"1 union select a /* ",
+            b"<script {{ ${ <% #{ http:// ;/bin/sh -c ' \" ( $( ` = file:// url( eval( ",
+        ];
+        let ends: [&[u8]; 2] = [
+            b" $a . b }} } %> ' \" ) ` from a.b where c=d -- \n",
+            b"/etc/passwd . php \r\n select from into outfile union all .exe </script>}",
+        ];
+        let mut values = Vec::new();
+        for unit in units {
+            for start in starts {
+                for end in ends {
+                    let middle = unit.iter().cycle().take(bytes);
+                    let text = start.iter().chain(middle).chain(end);
+                    values.push(text.copied().collect());
+                }
+            }
+        }
+        values
+    }
+
+    #[test]
+    fn kept_texts_are_bounded() {
+        let sigs = signatures();
+        let mut stopped = 0;
+        for value in long_matches(100_000) {
+            let most = 4 * u64::try_from(value.len()).unwrap() + 65_536;
+            for stage in [Stage::Url, Stage::Other] {
+                let sample = sample(&value, stage);
+                let (all, all_used) = scanned(&sample, &sigs, Some(EVERYTHING));
+                let usage = Usage {
+                    texts: most,
+                    ..EVERYTHING
+                };
+                let (ours, used) = scanned(&sample, &sigs, Some(usage));
+                let start = value[..60].escape_ascii();
+                // Of a long text that does not fit, 64 bytes and a space stay.
+                let kept = |texts: &dyn Fn(&&Vec<u8>) -> bool| {
+                    let texts = ours.findings.iter().flat_map(|findings| {
+                        let patterns = findings.patterns.values().flatten();
+                        let lists = findings.keywords.iter().chain(&findings.regexes);
+                        lists.chain(patterns).filter(|text| texts(text))
+                    });
+                    u64::try_from(texts.map(Vec::len).sum::<usize>()).unwrap()
+                };
+                assert!(
+                    kept(&|text| text.len() > SHORT_BYTES + 1) <= most,
+                    "{start}"
+                );
+                assert!(used.texts <= most, "{start}");
+                if ours.outcome != Outcome::Incomplete(LimitKind::Output) {
+                    assert_eq!(ours, all, "{start}");
+                    continue;
+                }
+                assert!(all_used.texts > most, "{start}");
+                stopped += 1;
+                // The matches still count: as many keywords, regexes and texts of each pattern.
+                assert_eq!(counts(&ours), counts(&all), "{start}");
+            }
+        }
+        assert!(stopped > 5, "{stopped}");
+    }
 }

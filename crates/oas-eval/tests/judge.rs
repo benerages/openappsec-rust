@@ -11,7 +11,9 @@ use std::process::Output;
 use common::{case_line, oas_eval, scratch};
 use flate2::read::GzDecoder;
 use oas_decode::{Limits, LongValues, PartHeaders};
-use oas_engine::{CleanHeaders, Confidence, HeaderValues, Model, Switches, ValueWork};
+use oas_engine::{
+    CleanHeaders, Confidence, HeaderValues, Model, Switches, ValueWork, WhenIncomplete,
+};
 use oas_eval::judge::{
     ClassCount, Judged, Options, Settings, StateMode, count, judge, parse_switch,
 };
@@ -111,7 +113,7 @@ fn a_switch_changes_only_its_field() {
 }
 
 #[test]
-fn the_switch_commit_changes_only_its_field() {
+fn a_switch_outside_the_engine_changes_only_its_field() {
     let once = Settings {
         commit: CommitMode::Once,
         ..Settings::CPP
@@ -120,8 +122,17 @@ fn the_switch_commit_changes_only_its_field() {
         assert_eq!(parse_switch("commit=twice", settings), Ok(Settings::CPP));
         assert_eq!(parse_switch("commit=once", settings), Ok(once));
     }
-    // Nothing is switched on before the maintainer measured it.
-    assert_eq!(Settings::ACCEPTED.commit, CommitMode::Twice);
+    let block = Settings {
+        incomplete: WhenIncomplete::Block,
+        ..Settings::CPP
+    };
+    for settings in [Settings::CPP, block] {
+        assert_eq!(parse_switch("incomplete=block", settings), Ok(block));
+        assert_eq!(
+            parse_switch("incomplete=report", settings),
+            Ok(Settings::CPP)
+        );
+    }
 }
 
 /// With `twice` the first event of the last request makes its second verdict stricter.
@@ -167,6 +178,7 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
                 "value-work",
                 "part-headers",
                 "commit",
+                "incomplete",
             ][..],
         ),
         ("header-values", &["last", "every"]),
@@ -176,6 +188,7 @@ fn an_unknown_switch_or_value_lists_the_known_ones() {
         ("long-values=overlapping:x", &["parts", "overlapping:BYTES"]),
         ("long-values=parts:1", &["parts", "overlapping:BYTES"]),
         ("commit=1", &["twice", "once"]),
+        ("incomplete=", &["report", "block"]),
         ("value-work=1", &["unbounded", "bounded"]),
         ("part-headers=", &["ignored", "examined"]),
     ] {
@@ -235,69 +248,105 @@ fn judge_over_a_limit(name: &str, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn the_command_blocks_a_request_over_a_limit_only_with_the_option() {
-    let switch = ["--switch", "value-work=unbounded"];
-    for (name, options, value, blocked, changed) in [
+fn the_command_starts_from_cpp_or_from_what_is_accepted() {
+    for (name, options, blocked, over_a_limit) in [
         (
-            "block",
-            &["--incomplete", "block"][..],
-            "block",
-            1,
-            "1\nid 2\n",
+            "to-block",
+            &["--from", "cpp", "--switch", "incomplete=block"][..],
+            (0, 1),
+            (1, 1),
         ),
-        ("report", &["--incomplete", "report"], "report", 0, "0\n"),
-        ("switch", &switch, "report", 0, "0\n"),
+        ("to-accepted", &["--from", "cpp"], (0, 1), (1, 1)),
         (
-            "both",
-            &["--incomplete", "block", switch[0], switch[1]],
-            "block",
-            1,
-            "1\nid 2\n",
+            "to-report",
+            &["--switch", "incomplete=report"],
+            (1, 0),
+            (1, 1),
+        ),
+        (
+            "same",
+            &["--from", "cpp", "--switch", "commit=twice"],
+            (0, 0),
+            (1, 1),
         ),
     ] {
-        let output = judge_over_a_limit(&format!("judge-incomplete-{name}"), options);
+        let output = judge_over_a_limit(&format!("judge-{name}"), options);
         let error = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(0), "{name}: {error}");
         let text = String::from_utf8(output.stdout).unwrap();
         for expected in [
-            format!("incomplete: report, with the switch: {value}\n"),
-            format!("a: 2 requests, blocked: 0, with the switch: {blocked}\n"),
-            "over a limit: 1, with the switch: 1\n".to_owned(),
-            format!("changed by the switch: {changed}"),
+            format!(
+                "a: 2 requests, blocked: {}, with the switch: {}\n",
+                blocked.0, blocked.1
+            ),
+            format!(
+                "over a limit: {}, with the switch: {}\n",
+                over_a_limit.0, over_a_limit.1
+            ),
         ] {
             assert!(text.contains(&expected), "{name}: {text}");
         }
-        let has_switch = text.contains("switch: value-work=unbounded\n");
-        assert_eq!(has_switch, options.contains(&"--switch"), "{name}: {text}");
+        let changed = text.contains("changed by the switch: 1\nid 2\n");
+        assert_eq!(changed, blocked.0 != blocked.1, "{name}: {text}");
     }
+}
+
+/// The output names both settings, so a result can be read without its command.
+#[test]
+fn the_output_begins_with_the_settings() {
+    let output = judge_over_a_limit("judge-head", &["--from", "cpp", "--switch", "commit=once"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let once = Settings {
+        commit: CommitMode::Once,
+        ..Settings::CPP
+    };
+    let expected = format!("before: {:?}\nafter: {once:?}\n", Settings::CPP);
+    assert!(text.starts_with(&expected), "{text}");
 }
 
 #[test]
 fn several_switches_are_set_together() {
     for (switches, code) in [
-        ("commit=once,value-work=bounded", 0),
+        ("commit=once,value-work=unbounded", 0),
         ("commit=once,value-work", 1),
         ("commit=once,", 1),
     ] {
         let output = judge_over_a_limit("judge-several", &["--switch", switches]);
         assert_eq!(output.status.code(), Some(code), "{switches}");
         let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text.contains(&format!("switch: {switches}\n")), code == 0);
+        assert_eq!(text.contains("after: Settings"), code == 0);
+        assert_eq!(text.contains("commit: Once"), code == 0);
     }
 }
 
 #[test]
 fn the_command_needs_something_to_switch() {
     for (extra, expected) in [
-        (&[][..], "--switch or --incomplete is missing"),
-        (
-            &["--incomplete", "pass"],
-            "--incomplete pass is not one of: report, block",
-        ),
+        (&[][..], "--switch or --from cpp is missing"),
+        (&["--from", "accepted"], "--switch or --from cpp is missing"),
+        (&["--from", "c"], "--from c is not one of: cpp, accepted"),
     ] {
         let output = judge_over_a_limit("judge-nothing", extra);
         assert_eq!(output.status.code(), Some(1));
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+/// Each of these was measured with recorded requests: no kind of attack is blocked less often, and
+/// no normal request more often.
+#[test]
+fn the_accepted_settings_are_these() {
+    let accepted = Settings {
+        switches: Switches {
+            header_values: HeaderValues::Every,
+            clean_headers: CleanHeaders::Strict,
+            long_values: LongValues::Overlapping { bytes: 1024 },
+            value_work: ValueWork::Bounded,
+            ..Switches::CPP
+        },
+        incomplete: WhenIncomplete::Block,
+        ..Settings::CPP
+    };
+    assert_eq!(Settings::ACCEPTED, accepted);
 }

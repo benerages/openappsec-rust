@@ -130,7 +130,7 @@ If one exception rejects and another accepts, step 2 is left out and the request
 
 ### Requests over a limit
 
-`Rules::incomplete` is a switch. C++ has no common budget, so only `Report` can be compared with it. `judge` in `oas-eval` measures `Block` with `--incomplete block`.
+`Rules::incomplete` is a switch. C++ has no common budget, so only `Report` can be compared with it. `judge` in `oas-eval` measures it with `--switch incomplete=report` or `incomplete=block`.
 
 | `WhenIncomplete` | With `prevent` | Without `prevent` |
 |---|---|---|
