@@ -79,7 +79,7 @@ If a step fails, the unfinished file is removed, the old file stays as it was, a
 
 The body is not looked at. An empty body makes an empty file.
 
-Writing to the root, to a path that ends in `/`, to a directory, or below a file is an error (the exact cases: **To be recorded**).
+Writing to the root, to a path that ends in `/`, to a directory, or below a file is an error (the exact cases: **To be recorded**). With a `/` at the end, all directories of the path are created before the error, also the last one. They stay until they are removed as empty directories, see [Expiry](#expiry).
 
 The lock covers step 6 and the removal of files and directories. So a directory is not removed between its creation and the rename.
 
@@ -113,7 +113,7 @@ Two places ask this question with a slightly different text:
 | writing | the path as it was sent, before cleaning, without the part `/api/` |
 | start of the service | `/` and the cleaned path below the root |
 
-This only matters for a first name: `remote/x` is temporary when it is written, and permanent after a restart. The paths of the agent always begin with tenant and asset.
+This matters in two cases. For a first name: `remote/x` is temporary when it is written, and permanent after a restart. And for a path that cleaning changes: `T/A/remote/../x` is permanent when it is written, and temporary after a restart. The paths of the agent begin with tenant and asset and have no `..`.
 
 ## Expiry
 
@@ -129,8 +129,8 @@ A temporary file is removed as soon as its age is at least its life. The rules i
 
 - Writing the file again starts the time again. The modification time is read again right before the removal.
 - After the file, the empty directories above it are removed, from the inner one to the outer one. It stops at the first directory that is not empty.
-- The root, `.unfinished` and `lost+found` are never removed.
-- A modification time in the future: the file waits for one full life from the moment it is seen. If its time is still the same then, it is removed. If the time has changed, the rule starts again. The modification time itself is not altered.
+- The root is never removed, nor are `.unfinished` and `lost+found` directly below it.
+- A modification time in the future: the file waits for one full life from the moment it is seen. If its time is then the same and still in the future, it is removed. If it is no longer in the future, the ordinary rule for the age holds: with 4 h, a file dated 1 h ahead is removed after 5 h. If the time has changed and is in the future, the rule starts again. The modification time itself is not altered.
 
 After a start:
 
@@ -168,6 +168,7 @@ The argument is a prefix.
 | `T/../`, `T/..` | yes | the root |
 | `T/x` | no | no such name |
 | `./.unf` | nothing | `.unfinished` is never listed |
+| `.unfinished`, `.unfinished/x` | error | the directory is an invalid path |
 
 `T/A/remote` finds `T/A/remote/x` and also `T/A/remote2/x`.
 
