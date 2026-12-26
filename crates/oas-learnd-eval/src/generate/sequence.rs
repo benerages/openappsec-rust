@@ -3,14 +3,14 @@
 //! What a sequence is about depends on its number, so that each rare kind occurs often enough and no
 //! two of them get into each other's way:
 //!
-//! | Number | Sequence |
-//! |---|---|
-//! | 5 of 36 | a group of values that differ only in white space |
-//! | 25 of 36 | a group of keys with two endings |
-//! | 4 of 10 | a fault, if they are asked for |
-//! | 3 of 5 | a damaged file |
-//! | 2 of 25 | a window whose number does not fit into 64 bits, at the end |
-//! | 7 of 40 | 100 sources |
+//! | Divided by | Rest | Sequence |
+//! |---|---|---|
+//! | 36 | 5 | a group of values that differ only in white space |
+//! | 36 | 25 | a group of keys with two endings |
+//! | 10 | 4 | a fault, if they are asked for |
+//! | 5 | 3 | a damaged file |
+//! | 25 | 2 | a window whose number does not fit into 64 bits, at the end |
+//! | 40 | 7 | 100 sources |
 //!
 //! The first two cannot be played, as they need many runs. All else is random.
 
