@@ -269,7 +269,7 @@ The order of keywords does not reach the score. Lists are compared as sets.
 
 ## Clean headers
 
-`header_is_clean(name, value)` decides whether a header value needs no scan. `headers_re` has patterns for these names:
+`header_is_clean(name, value, rules)` decides whether a header value needs no scan. `headers_re` has patterns for these names:
 
 `accept` `accept-charset` `accept-encoding` `accept-language` `cache-control` `content-type` `forwarded` `from` `host` `if-match` `if-modified-since` `if-none-match` `if-range` `if-unmodified-since` `intervention` `last-modified` `origin` `range` `referer` `sec-ch-ua` `sec-ch-ua-full-version` `singularityheader` `surrogate-capability` `te` `unless-modified-since` `user-agent` `via` `x-fb-flow-capture` `x-forwarded-for` `x-logsourceip` `x-operamini-features` `x-operamini-phone` `x-operamini-phone-ua` `x-ucbrowser-ua`
 
@@ -277,6 +277,22 @@ The order of keywords does not reach the score. Lists are compared as sets.
 - The name is in the list and there is no match: not clean.
 - The name is not in the list: no answer. `request.md` has the rule for two more names.
 - A value counts as clean only up to 200 bytes. Entry `clean-header-length`.
+
+`rules` is the switch `CleanHeaders`:
+
+| Value | Rule |
+|---|---|
+| `Model` | the patterns of the model, as in C++ |
+| `Strict` | the patterns below for three headers, those of the model for all others |
+| `None` | no value is clean. A name that is not in the list still has no answer |
+
+In the model, the patterns of these three headers accept every text without LF. The strict patterns are compiled when the model is loaded. With `Strict`, `P` is `\w[\w.-]*/\d[\d.]*`:
+
+| Header | Pattern | Clean | Not clean |
+|---|---|---|---|
+| `forwarded` | `(?-u)\A[\w-]+=(?:"[\w.:\[\]-]*"\|[\w.:\[\]-]+)(?:\s*[;,]\s*[\w-]+=(?:"[\w.:\[\]-]*"\|[\w.:\[\]-]+))*\z` | `for=192.0.2.1;proto=https` | `for=1;x`, `for=../x` |
+| `surrogate-capability` | `(?-u)\A\w[\w.-]*=(?:"P(?: P)*"\|P)(?:\s*,\s*\w[\w.-]*=(?:"P(?: P)*"\|P))*\z` | `abc="ESI/1.0"` | `abc=../1.0`, `...=ESI/1.0` |
+| `x-operamini-phone` | `(?-u)\A[\w?.+-]*(?: [\w?.+-]+)? ?# ?[\w?.+-]*(?: [\w?.+-]+)*\z` | `Sony Ericsson # W810i` | more than two words before the `#` |
 
 `name_is_harmless(name)` is `good_header_name_re`. `without_agent_prefix` removes the match of `user_agent_prefix_re` once from the start of the value: for `pip/21.0.1 x` the rest is `x`.
 
