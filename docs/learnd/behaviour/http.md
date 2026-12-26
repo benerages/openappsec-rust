@@ -1,0 +1,605 @@
+# HTTP of the learning services
+
+This text describes the requests and answers of the three Go services, their environment, and what the agent sends. [storage.md](storage.md) has the rules for files. The work behind `/api/sync` is in `learning.md`, that behind the routes of `tuning` in `tuning.md`.
+
+It was read from the source, not measured. The states read are:
+
+| Name here | Repository | Tag |
+|---|---|---|
+| `storage` | openappsec-smartsync-shared-files | `v1.1.38-4` |
+| `sync` | openappsec-smartsync | `v1.1.38-5` |
+| `tuning` | openappsec-smartsync-tuning | `v1.1.38-3` |
+| the agent | openappsec-agent | `v1.1.38-8` |
+
+The router is chi 4.1.2, and the server is `net/http` of Go 1.27.
+
+**Rust:** marks what `oas-learnd` does differently on purpose. A name such as `late-put` is an entry in the list of differences. **To be recorded** marks what step 5 of task 2 has to confirm with the released images.
+
+`T` is a tenant, `A` an asset and `storage.example.com` a host in all examples.
+
+## Ports and roles
+
+| Service | `SERVER_PORT` | `SERVER_ALTERNATIVE_PORT` |
+|---|---|---|
+| `storage`, `sync` | 80 | 8080 |
+| `tuning` | 80 | not known |
+
+Both ports have the same routes.
+
+**Rust:** One process has one or more roles, set with `OAS_LEARND_ROLES`. All roles share the ports. `tuning` alone opens 8080 only if `SERVER_ALTERNATIVE_PORT` is set. The exact routes of `sync` and `tuning`, method and path together, are looked up first. All other paths below `/api` belong to `storage`:
+
+| Request | Role |
+|---|---|
+| `POST /api/sync` | `sync` |
+| `GET /api/sync` | `storage`: the file `sync` |
+| `POST /api/v1/agents/events` | `tuning` |
+| `GET /api/v2/assets/A/statistics` | `tuning` |
+| `GET /api/T/A/remote/x` | `storage` |
+
+If a role is not active, its routes are not known.
+
+## Environment
+
+The name of a variable is the key of the setting in capitals, with `_` for `.`.
+
+- An empty variable counts as not set. **To be recorded** for each service, as they use different versions of viper.
+- A duration has the form of Go: `4h`, `1h30m`, `5s`, `1.5s`, `100ms`. A number without a unit is an error.
+- **Rust:** a value that cannot be read ends the process with 78.
+
+### All services
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SERVER_PORT` | `80` | port. Go takes 80 for 0 and negative numbers (**To be recorded**) |
+| `SERVER_ALTERNATIVE_PORT` | `8080` | second port, not for `tuning` |
+| `SERVER_TIMEOUT` | `15s`, `tuning` `60s` | time for one request |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `ERRORS_CODE` | see below | first part of the error numbers |
+| `ERRORS_FILEPATH` | file in the image | texts of the errors. **Rust:** they are in the code |
+| `TRACER_ENABLED`, `TRACER_HOST` | `false`, none | tracing. **Rust:** not available |
+
+`ERRORS_CODE` is `1111` for `storage` and `108` for `sync`. `tuning` always uses `116`. In `storage` it changes the number in the answers with status 500. The bodies for the time limit and the missing tenant are made while the service starts and keep `1111` (**To be recorded**).
+
+**Rust:** `SERVER_TIMEOUT` is for `storage` and `sync`. `tuning` has `OAS_LEARND_TUNING_TIMEOUT`, as its default is different.
+
+### `storage`
+
+| Variable | Default |
+|---|---|
+| `FILESYSTEM_DB_ROOT` | `/db/` |
+| `FILESYSTEM_DB_TTL` | `4h` |
+
+### `sync`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `APPSEC_MODE` | set in the image | `standalone` or `stand-alone`. **Rust:** any other value ends with 78 |
+| `SHARED_STORAGE_HOST` | none | host of the storage. The base address is `http://<host>/api` |
+| `RP_BASEURL` | none | complete base address, used if `SHARED_STORAGE_HOST` is not set |
+| `FLOCK_TTL` | `5m` | life of a lock |
+| `FLOCK_ROOT` | `/tmp/cp/` | directory of the locks. **Rust:** not used, the locks are in memory |
+| `LEARN_ALL_PATHS` | none | `true` in any case turns the list of never learned paths off, see `learning.md` |
+
+### `tuning`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHARED_STORAGE_HOST` | none | host of the storage, required |
+| `SCHEDULER_TUNINGINTERVAL` | `24h` | time between two runs |
+| `QUERY_DB_HOST` | `db` | database |
+| `QUERY_DB_PORT` | `5432` | |
+| `QUERY_DB_USER` | `postgres` | |
+| `QUERY_DB_PASSWORD` | none | as it is, not encoded for a URL |
+| `QUERY_DB_SSLMODE` | `disable` | |
+| `QUERY_TENANT` | a fixed id, see `tuning.md` | tenant for data of the storage |
+| `QUERY_WARNINGTHRESHOLD` | `5m` | a longer query is a warning in the log |
+| `TUNING_THRESHOLD_MINEVENTSCOUNT` | `50` | see `tuning.md` |
+| `TUNING_THRESHOLD_MINRATIO` | `10` | **Rust:** new as a variable |
+| `POLICY_PATH` | `/etc/cp/conf/local_policy.yaml` | local policy |
+| `K8S_NAMESPACE` | none | **Rust:** ends with 78 if it is set with this role |
+
+The database password is in no log line and in no answer.
+
+**Rust only:** `OAS_LEARND_ROLES`, `OAS_LEARND_TUNING_TIMEOUT`, `OAS_LEARND_LEGACY_ROUTES`, `OAS_LEARND_LIMIT_<NAME>`.
+
+If a role needs a storage and neither the role `storage` nor its variable is there, **Rust** ends with 78.
+
+## Start, end and log
+
+| Event | Go | Rust |
+|---|---|---|
+| start fails | exit code 1 | 78 for a wrong setting or a used port |
+| one of two ports cannot be opened | `storage` and `sync` go on with the other one | ends with 78 |
+| `SIGINT` | waits for open requests, at most 15 s | as `SIGTERM` |
+| `SIGTERM` | no handling of its own (**To be recorded**) | no new requests, running work ends, at most 10 s |
+
+The log has one JSON object per line on the standard output:
+
+| Field | Value |
+|---|---|
+| `eventTime` | UTC with milliseconds, `2026-01-02T03:04:05.678Z` |
+| `eventName`, `eventType` | `log`, `Code Related` |
+| `eventAudience` | `Internal` |
+| `eventAudienceTeam`, `eventFrequency` | fixed for each service |
+| `eventLogLevel` | `debug`, `info`, `warning`, `error` |
+| `eventPriority` | `Medium` |
+| `eventSeverity` | `Info`; `High` for warnings; `Critical` for errors |
+| `eventTags` | `[]` |
+| `eventSource` | object: `eventTraceId`, `tenantId`, `agentId`, `issuingFunction`, `issuingFile`, `issuingLine`, `codeLabel`, `eventSpanId`, `eventId`, `fogId`, `fogType` |
+| `eventData` | object: `eventMessage`, `messageData`, `stateKey` |
+
+**Rust:** `eventLogLevel`, `eventSource` and `eventData.eventMessage` keep their place. No level writes keys, values, sources, bodies or paths of learned data.
+
+## Health
+
+Both routes exist in all three services. They need no header.
+
+`GET /health/live`, status 200:
+
+```json
+{"up":true,"timestamp":"2026-01-02T03:04:05.123456789Z"}
+```
+
+`GET /health/ready`, status 200:
+
+```json
+{"ready":true,"uptime":"1m2.345678901s","checkResults":{},"timestamp":"2026-01-02T03:04:05.123456789Z"}
+```
+
+- `timestamp` is RFC 3339 with up to nine digits. Zeros at the end are left out.
+- `uptime` is a duration as Go writes it.
+- `checkResults` is an empty object, as no service registers a check. With a check that fails, `ready` would be `false` and the status 503.
+- `Content-Type` is `application/json; charset=UTF-8`.
+
+**Rust:** one answer for the process, with the same fields. `oas-learnd health` asks for it and ends with 0 or 1.
+
+## General answers
+
+| Case | Status | `Content-Type` | Body |
+|---|---|---|---|
+| unknown path | 404 | `text/plain; charset=utf-8` | `404 page not found` and LF. `X-Content-Type-Options: nosniff` is set |
+| known path, other method | 405 | none | empty, no `Allow` (**To be recorded**) |
+| `HEAD` on a route for `GET` | 405 | none | empty |
+
+The router uses the path as it was sent, before percent-decoding. It does not clean it and never redirects:
+
+| Path | Result |
+|---|---|
+| `/api%2Fx` | unknown path, 404 (**To be recorded**) |
+| `/api//T/A/x` | the file `T/A/x`, as the storage cleans the path (**To be recorded**) |
+| `/health/live/` | 404 |
+| `/` | 404 |
+
+The path in all tables below is without the query.
+
+## Routes of `storage`
+
+Every request below `/api` needs the header `X-Tenant-Id`. This is checked first, also before the method. Without it, or if it is empty, the answer is 400:
+
+```json
+{"messageId":"1111-005","message":"Please add header X-Tenant-Id to your request","referenceId":"","severity":"High"}
+```
+
+| Request | Work | Answer |
+|---|---|---|
+| `GET /api`, `GET /api/` | list | 200 with XML |
+| `GET /api/<path>` | read | 200 with the file, 404 with an empty body |
+| `PUT /api/<path>` | write | 200 with an empty body |
+| `PUT /api/` | write to the root | 500 (**To be recorded**) |
+| `PUT /api` | | 405 |
+| `DELETE`, `POST` and others | | 405 |
+
+All of these answers except 405 have `Content-Type: application/json; charset=UTF-8`, also the list, the files and the empty ones.
+
+The path of the file is what follows `/api/`. It is percent-decoded once:
+
+| Request path | File |
+|---|---|
+| `/api/T/A/x` | `T/A/x` |
+| `/api/T/a%20b` | `T/a b` |
+| `/api/T/a+b` | `T/a+b` |
+| `/api/T/a%2Fb` | `T/a/b` |
+| `/api/T/a%2520b` | `T/a%20b` |
+| `/api/T/a#b` | `T/a#b` |
+
+Status 500 has this body:
+
+```json
+{"messageId":"1111-001","message":"Internal Server Error","referenceId":"","severity":"High"}
+```
+
+`referenceId` is the first of these headers that is not empty: `X-Trace-Id`, `X-Correlation-Id`, `X-Request-Id`. Without one it is empty.
+
+### List
+
+`GET /api/?list-type=2&prefix=T/A/Indicators/Confidence/remote`
+
+- Only `prefix` is used. `list-type` and all other names are ignored. Without `prefix`, everything is listed.
+- If `prefix` appears more than once, the first counts.
+- Pairs are separated by `&`. A pair with a `;` or with a broken percent escape is left out.
+- `+` is a space, `%2B` is a plus.
+
+The answer has no XML header and no LF at the end. It is written here on several lines:
+
+```xml
+<ListBucketResult><KeyCount>1</KeyCount>
+<Contents><Key>T/A/Indicators/Confidence/remote/confidence.data</Key>
+<LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>
+```
+
+An empty list:
+
+```xml
+<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>
+```
+
+These characters are replaced in `Key`:
+
+| Character | Text |
+|---|---|
+| `"` | `&#34;` |
+| `'` | `&#39;` |
+| `&` | `&amp;` |
+| `<` | `&lt;` |
+| `>` | `&gt;` |
+| tab, LF, CR | `&#x9;`, `&#xA;`, `&#xD;` |
+| other control characters, U+FFFE, U+FFFF, each byte that is not UTF-8 | U+FFFD |
+
+All others are written as they are.
+
+### Time limit
+
+After `SERVER_TIMEOUT` the answer is 503:
+
+```json
+{"messageId":"1111-002","message":"Service unavailable - request timeout","referenceId":"","severity":"High"}
+```
+
+Its `Content-Type` is `text/plain; charset=utf-8` (**To be recorded**). In Go, an upload can still be stored after this answer. **Rust:** it is not stored (`late-put`).
+
+## Routes of `sync`
+
+| Request | `X-Tenant-Id` |
+|---|---|
+| `POST /api/sync` | needed |
+| `GET /learning/asset_data` | needed |
+| `GET /configuration`, `GET /configuration/<key>`, `POST /configuration` | not used |
+
+Below `/api` and `/learning` the header is checked before the route. Without it the answer is 400 with the body `missing tenant id`, as plain words, and `Content-Type: application/json; charset=UTF-8`. This holds for unknown paths there as well.
+
+**Rust:** if `sync` and `storage` are in one process, the words are those of the role that owns the route: plain for `POST /api/sync`, JSON for all else below `/api`.
+
+Errors have this body, with capitals in the names:
+
+```json
+{"Timestamp":"2026-01-02T03:04:05.678Z","Path":"/api/sync","Code":"500","Message":"Internal Server Error"}
+```
+
+`Code` is a text. For 400 the message is `Bad Request`.
+
+### `POST /api/sync`
+
+```json
+{"assetId":"A","type":"Indicators/Confidence","windowId":"window_20000_3"}
+```
+
+| Case | Answer |
+|---|---|
+| all three fields have a text | 200, empty body, at once. The work follows in the background |
+| a field is missing or empty | 400 |
+| the body is not JSON, or a field has another type | 500 |
+| the type is not known | 200, no work |
+
+The answer says nothing about the result of the work. The work gets a new random UUID as its trace id.
+
+**Rust:** two jobs run at a time and 256 wait. If the queue is full, the answer is 503.
+
+### `GET /learning/asset_data`
+
+The request has a JSON body with the same three names.
+
+| Field | Rule |
+|---|---|
+| `assetId` | needed |
+| `type` | may be missing: `^([A-Za-z]+(/[A-Za-z]+)?)$` |
+| `windowId` | may be missing: `^((window_[0-9]+(_[0-9]+)?)\|(remote)\|(processed))$`. Only used together with `type` |
+
+The service lists `T/A/`, `T/A/<type>/` or `T/A/<type>/<window>/`, reads all files, and answers 200:
+
+```json
+{"Files":[{"Filename":"T/A/Type/Trust/remote/data.data","Data":{}}]}
+```
+
+`Data` is the JSON of the file. A field that breaks its rule gives 400. No files, or any failure, gives 500.
+
+### `/configuration`
+
+`GET /configuration` answers with all settings as one JSON object. `GET /configuration/<key>` answers with one. An unknown key gives 404:
+
+```json
+{"messageId":"108-000","message":"Requested configuration key is not set","referenceId":"","severity":"High"}
+```
+
+**Rust:** these routes and `asset_data` only exist with `OAS_LEARND_LEGACY_ROUTES=on`, else 404. `POST /configuration` is then 405 (`read-only-configuration`). Values whose key contains `password` are shown as `***` in every role.
+
+### Requests of the learning service
+
+This is how `sync` uses a storage over HTTP. The headers are `X-Tenant-Id`, `X-Trace-Id` and `X-Correlation-Id`. One attempt may take 2 minutes.
+
+| Request | Attempts | Repeated after |
+|---|---|---|
+| `GET <base>/<path>` | 3 | a status from 500, a connection error. Not after a time-out |
+| `PUT <base>/<path>` | 3 | every status except 200, also 4xx. Not after a connection error |
+| `GET <base>/?list-type=2&prefix=T/A/<type>/<window>/` | 1 | none |
+
+- The waits for `GET` are 1 s and then 2 s, each with 0 to 999 ms added at random.
+- `404` for a file is "not found". Every other status from 400 to 499 is an error at once.
+- An empty body for a file counts as damaged data.
+
+**How an asset id gets into the path.** Go writes the id into the address without encoding it. The storage then decodes it like any other path:
+
+| In the id | File name |
+|---|---|
+| `+`, `&`, `#` | unchanged |
+| `%20` | a space, decoded once |
+| `?`, a broken percent escape, a control character | the job ends with an error |
+
+**Rust:** the local storage applies the same rule to the id, one decoding, so that both ways name the same file (`asset-path`). `remote` encodes the path and the prefix.
+
+## Routes of `tuning`
+
+| Request | Answer |
+|---|---|
+| `POST /api/v1/agents/events`, also with `/` at the end | 200 |
+| `POST /api/v1/agents/events/bulk` | 200 |
+| `GET /api/v2/assets/<asset>/statistics` | JSON |
+| `GET /api/v2/assets/<asset>/tuning` | JSON |
+| `POST /api/v2/assets/<asset>/tuning` | 200 |
+| `GET /api/v2/assets/<asset>/tuning/review` | JSON |
+| `GET /api/v2/assets/<asset>/logs` | CSV |
+| `POST /api/v2/process-table` | 200 after the run |
+| `POST /api/update-policy-crd`, also with `/` at the end | 200 |
+| `GET /configuration`, `GET /configuration/<key>`, `POST /configuration` | as in `sync`; values whose key contains `password` are `***` |
+
+`tuning.md` has the bodies. `X-Tenant-Id` may be missing. It is not used for events: their tenant is in the body, see below. Only `update-policy-crd` needs the header: without it the answer is 400 with `missing tenant ID`. The user of a decision is in `X-User-Id`.
+
+The tenant of an event is its field `tenantId`. If that is empty, it is `k8sClusterId` of its source. If that is empty too, it is `local` for a single event and stays empty in a package. The events of a package are handled in their order, and the first one that fails ends the work with an error.
+
+Errors have this body, with small letters in the names:
+
+```json
+{"timestamp":"2026-01-02T03:04:05.678Z","path":"/api/v2/assets/A/statistics","code":"404","message":"Statistics not found"}
+```
+
+| Route | Case | Status | `message` |
+|---|---|---|---|
+| events | body cannot be read | 500 | `unexpected error handling reading body` |
+| events | not JSON, or an empty package | 400 | `Failed to unmarshal log` |
+| events | cannot be stored | 500 | `failed to process log` |
+| assets | the id has a broken escape | 400 | `Bad Request` |
+| `statistics` | none | 404 | `Statistics not found` |
+| `tuning` | none | 404 | `Tuning events not found` |
+| `statistics`, `tuning` | asset not known to the policy | 400 | `MGMT asset not found` |
+| `statistics`, `tuning` | other failure | 500 | `unexpected error` |
+| `POST tuning` | not JSON | 500 | `unexpected error handling parse request body` |
+| `logs` | no id of a suggestion | 400 | `missing tuning id parameter` |
+| `logs` | id not known | 404 | `tuning id not found` |
+| `process-table` | not JSON | 500 | `unexpected error handling Unmarshal TuningTrigger body` |
+| `process-table` | no assets | 400 | `missing assets in request body` |
+| `process-table` | the run fails | 500 | `unexpected error while process table in TuningTrigger` |
+| `update-policy-crd` | failure | 500 | `failed to update crd policy` |
+
+**To be recorded:** the headers of the CSV answer.
+
+**The asset in the path.** `<asset>` is one segment. A `/` in the id is sent as `%2F`:
+
+| Segment | Asset |
+|---|---|
+| `app%2Fshop` | `app/shop` |
+| `a%20b` | `a b` |
+| `a+b` | `a b` |
+| `a%2Bb` | `a+b` |
+| `50%25` | `50%` |
+
+Go decodes some ids a second time, so it answers the last line with 400. **Rust:** always exactly once (`decode-once`). A broken escape gives one answer (`one-answer`).
+
+**Time limit.** After the limit of 60 s, Go cancels the work, and the handler answers. So `process-table` gives 500 with its message (**To be recorded**). A status 504 only appears if a handler writes nothing, and all handlers of `sync` and `tuning` write an answer.
+
+### Requests of the tuning service
+
+Every request to the storage is sent once. If the event has no tenant, `X-Tenant-Id` has the fixed value `tenant`. The asset is percent-encoded as one segment, but the storage decodes it, so `app/shop` is a directory `app` with `shop` in it.
+
+| Request | Path below `/api/` |
+|---|---|
+| `GET`, `PUT` | `<tenant>/<asset>/tuning/decisions.data` |
+| `GET` | `<tenant>/<asset>/Indicators/Confidence/processed/confidence.data` |
+| `GET`, `PUT` | `<tenant>/<asset>/Tokenizer/patterns.data` |
+| `GET`, `PUT` | `svc/<SHA-1 of the asset in hexadecimal digits>/attributes.data` |
+| list | `?list-type=2&prefix=svc/` |
+
+The first three have a second form with `.plain` at the end. Reading tries `.plain` first and then the name without it. Writing writes the name without it first and then, if that succeeded, `.plain`. Both have the same bytes, and only status 200 is a success.
+
+`tuning` also has a request with `DELETE`. The storage answers 405.
+
+## Frame
+
+**Rust** has its own frame for HTTP/1.1. The list says what `net/http` does and what the Rust frame does. Rust may be stricter, never more tolerant.
+
+| Topic | Go | Rust |
+|---|---|---|
+| request line | method, target, version, separated by one space each | same |
+| a space in the target | 400 | same |
+| control characters or a broken percent escape in the path | 400 | same |
+| `<`, `>`, `` ` ``, `#`, bytes from 0x80 in the path | kept as they are | same |
+| a broken escape in the query | the pair is left out | same |
+| target with `http://host` | accepted, the path counts | same |
+| `Host` | needed for HTTP/1.1, only once, else 400 | same |
+| size of the head | 431 | 400 above 64 KiB or 64 headers, connection closed |
+| two equal `Content-Length` | accepted | see the list of differences |
+| two different `Content-Length` | 400 | 400 |
+| `Content-Length` and `chunked` together | `chunked` counts | 400 |
+| `Transfer-Encoding` other than `chunked` | 501 | refused |
+| `Expect: 100-continue` | `100 Continue` when the body is read | same |
+| another `Expect` | 417 | refused |
+| body of a `GET` | accepted and ignored, except for `asset_data` | same, up to 1 MiB, then the connection is closed after the answer |
+| unread body | up to 256 KiB are discarded, else the connection is closed | see the limits |
+| HTTP/1.0 | the connection is closed, except with `Connection: keep-alive` | same |
+| LF or CRLF as the end of a line | both | see the list of differences |
+
+An error of the frame has a plain text such as `400 Bad Request` as its body, `Content-Type: text/plain; charset=utf-8` and `Connection: close`.
+
+Answers:
+
+- `Date` is always there.
+- Go sends `Content-Length` if the body has at most 2048 bytes. Longer ones are sent `chunked`. **Rust:** every answer has `Content-Length`, also an empty one, and none is `chunked`.
+- An empty answer has `Content-Length: 0`.
+- There is no compression and no `Content-Encoding`. A gzip file is sent as the bytes it has.
+- There is exactly one space after the `:` of each header. The agent needs it.
+
+### Limits of the Rust frame
+
+| Limit | Value | Answer |
+|---|---|---|
+| head | 64 KiB, 64 headers | 400, connection closed |
+| decoded path | 4 KiB, 32 names | as an invalid path: `GET` 404, `PUT` 500 |
+| `PUT` to the storage | 64 MiB | 413. Up to 8 MiB of the rest are read, then the connection is closed |
+| body of `GET` | 1 MiB | connection closed after the answer |
+| `/api/sync`, `asset_data` | 64 KiB | 413 |
+| events | 16 MiB, 1000 events, 1 MiB for one text | 413 |
+| `POST tuning`, `process-table` | 8 MiB, 1000 entries | 413 |
+| list | 100,000 entries | 500 |
+| CSV | 100,000 rows, 64 MiB | 500 |
+| connections | 256 | more wait in the operating system |
+| time for the head | 10 s | connection closed |
+| idle connection | 60 s | connection closed |
+
+`OAS_LEARND_LIMIT_<NAME>` changes them.
+
+## What the agent sends
+
+This is the agent with local management. It speaks HTTP without TLS to port 80.
+
+| Variable of the agent | Default | Used for |
+|---|---|---|
+| `SHARED_STORAGE_HOST` | `appsec-shared-storage-svc` | files |
+| `LEARNING_HOST` | `appsec-learning-svc` | `/api/sync` |
+| `TUNING_HOST` | `open-appsec-tuning-svc` | events |
+
+### Form of a request
+
+```text
+GET /api/T/A/Indicators/Confidence/remote/confidence.data HTTP/1.1
+Accept-Encoding: identity
+Connection: keep-alive
+Content-Length: 25
+Content-type: application/json
+Host: storage.example.com
+X-Tenant-Id: T
+
+```
+
+- The headers are sorted by name. `Content-Length` is always there. An `Authorization` header can be there and is ignored.
+- A `GET` for a file has a body too: a small gzip file. It has no meaning for the storage.
+- The path is written without any percent-encoding. The asset id can have any character. A path with a space is not a valid request line.
+- `Content-type` is `application/json` for all bodies, also for gzip.
+- For files and for `/api/sync` the agent uses a new connection for each request and closes it after the answer. Events use a connection that stays open.
+
+### What it needs in an answer
+
+- `HTTP/1.1`, a space and three digits.
+- One space after the `:` of a header.
+- `Content-Length` or `chunked`. An answer with status 204 has neither.
+- Only status 200 is a success. A 404 for a file means that there is no file.
+- It reads the lists by the names `Contents`, `Key` and `LastModified`.
+- Files with and without gzip. It looks at the first bytes, not at the headers.
+
+It waits up to 10 s for the connection. An answer ends if no data came for 10 s, and after 600 s in any case. Uploads, and the reading of files for its own calculation, are tried three times with 5 s between them. After more than 10 failures it pauses the connection for 300 s. Status 429 pauses it for the time in `Retry-After`, or 60 s.
+
+### Order of one learning window
+
+A window is two hours by default. `<path>` is `T/A/<type>`; a double `/` in it is made one. `<type>` is one of `Indicators/Confidence`, `Indicators/Trust`, `Type/Confidence`, `Type/Trust`, `ScannersDetector` and, if it is turned on, `CentralizedData`.
+
+The window is `window_<day>_<n>`: the days since 1970-01-01 and the number of the window within the day, both in UTC.
+
+1. Upload, if there is new data. The types that end in `Confidence` write one or more parts and add the number of the part to the name. The others write one file:
+
+   ```text
+   PUT /api/T/A/Indicators/Confidence/window_20000_3/<agent>/<instance>/data.data0
+   PUT /api/T/A/Indicators/Confidence/window_20000_3/<agent>/<instance>/data.data1
+   PUT /api/T/A/Type/Trust/window_20000_3/<agent>/<instance>/data.data
+   ```
+
+   `<instance>` can be missing.
+
+2. It waits for the other agents.
+
+3. Notice, if step 1 has sent something:
+
+   ```text
+   POST /api/sync
+   {"assetId":"A","type":"Indicators/Confidence","windowId":"window_20000_3"}
+   ```
+
+   The id in the notice has no `/`.
+
+4. It waits, and then asks up to 10 times, once every 60 s. The first question is
+
+   ```text
+   GET /api/<path>/internal/lastModified.data
+   ```
+
+   No service writes this file, so the answer is 404. All other questions are
+
+   ```text
+   GET /api/?list-type=2&prefix=<path>/remote
+   ```
+
+   It compares `LastModified` of the first entry with the last one it knows, as text.
+
+5. If the text is different, it reads the new state and is done:
+
+   ```text
+   GET /api/<path>/remote/confidence.data
+   GET /api/<path>/remote/data.data
+   ```
+
+   The first name is for the types that end in `Confidence`, the second for those that end in `Trust`. After 10 questions without a change it calculates a state of its own.
+
+For the services this means:
+
+- The state must be visible within about 10 minutes after the notice.
+- An unchanged state that is written again must get a new `LastModified`.
+- The first entry of the list has to be the state. The order in [storage.md](storage.md#listing) gives this.
+
+At its start the agent reads the state in `remote` directly. Types without such a file list `<path>/remote`, then `<path>/processed`, then `T/A/<instance>/<type>/processed`, until a list has an entry.
+
+With the setting `backupLocalSync`, which is off by default, an agent also lists `<path>/<window>/`, reads all files in it except its own, and writes `<path>/processed/confidence.data` or `<path>/processed/data.data`.
+
+### Other requests
+
+| Request | When |
+|---|---|
+| `GET /api/T/A/tuning/decisions.data` | at the start and every 30 minutes |
+| `POST /api/v1/agents/events` | one event |
+| `POST /api/v1/agents/events/bulk` | several events, also metrics |
+| `POST /api/update-policy-crd` | only in Kubernetes |
+
+## To be recorded
+
+All open points of this text and of [storage.md](storage.md) in one list:
+
+| Point | Expected from the source |
+|---|---|
+| wrong method on a known path | 405, empty body, no `Allow` |
+| `/api%2FT/A/x` | 404, plain text |
+| `/api//T/A/x`, `//api/T/A/x` | the file; 404 |
+| `PUT /api/` | 500 |
+| `PUT` to a path that ends in `/`, to a directory, below a file | 500 |
+| `Content-Type` of the answer 503 after the time limit | `text/plain; charset=utf-8` |
+| `ERRORS_CODE=2222` in `storage` | 500 has `2222-001`; 400 and 503 keep `1111` |
+| empty environment variables, each service | as not set |
+| `SERVER_PORT=0` | port 80 |
+| `TZ` and `LastModified` | `Z` without zone data in the image |
+| `SIGTERM` | ends at once |
+| `process-table` after 60 s | 500 with its message |
+| headers of the CSV answer | open |
