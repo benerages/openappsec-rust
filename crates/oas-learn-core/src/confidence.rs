@@ -1,8 +1,20 @@
 //! The levels of the values, and the values that are learned.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
-use crate::{Budget, Groups, LimitKind, Suspects, Switches, TextId, Texts, Window};
+use crate::read::cost;
+use crate::{
+    Budget, Groups, LimitKind, Suspects, Switches, TextId, Texts, Window, ln, never_learned,
+};
+
+mod carry;
+mod keys;
+mod state;
+mod weights;
+
+use keys::Keys;
+use weights::{Titles, Weights};
 
 /// What the agents saw in a window: key -> value -> sources.
 #[derive(Clone, Default)]
@@ -11,9 +23,10 @@ pub struct Log {
 }
 
 impl Log {
-    // Stub: learnd 06
     /// Adds the file of another agent.
-    pub fn merge(&mut self, _other: Self) {}
+    pub fn merge(&mut self, other: Self) {
+        self.groups.merge(other.groups);
+    }
 }
 
 /// Data that waits for the next window, because it had too few sources.
@@ -50,21 +63,6 @@ pub struct LevelsEntry {
     pub values: Option<Vec<(TextId, f64)>>,
 }
 
-impl StateFile {
-    // Stub: learnd 06
-    /// Whether the state of the agent goes before this one.
-    #[must_use]
-    pub fn must_rebase(&self) -> bool {
-        false
-    }
-
-    // Stub: learnd 06
-    #[must_use]
-    pub fn state(self) -> State {
-        State::empty()
-    }
-}
-
 /// What was learned about an asset.
 #[derive(Clone)]
 pub struct State {
@@ -87,11 +85,19 @@ impl State {
         }
     }
 
-    // Stub: learnd 06
     /// The window whose file with waiting data the window `now` uses.
     #[must_use]
-    pub fn carried_in(&self, _now: Option<Window>) -> Option<Window> {
-        None
+    pub fn carried_in(&self, now: Option<Window>) -> Option<Window> {
+        let now = now?;
+        match self.last_window {
+            Some(last) if last.number() != 0 => {
+                if last.too_old(now) || now.too_old(last) {
+                    return None;
+                }
+                last.next()
+            }
+            _ => Some(now),
+        }
     }
 }
 
@@ -162,31 +168,150 @@ pub struct Output {
 /// Numbers for the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Keys in the log, with those that waited and without those that are never learned.
     pub keys: u64,
+    /// Levels that are higher than before. A level that was not there counts as 0.
     pub raised: u64,
+    /// Levels that are lower than before. A level that was removed does not count.
     pub lowered: u64,
+    /// Values that are new in the set of their key, without the empty value, which is not written.
     pub learned: u64,
+    /// Keys in the data that waits.
     pub waiting: u64,
 }
 
-// Stub: learnd 06
 /// How much a window changes a level, before it is doubled for a benign parameter. `count` and
 /// `total` have their weights already.
+///
+/// The numbers of `params` have to be those of [`INDICATORS`] or [`TYPES`], or at least 2 sources and
+/// 1 window.
 #[must_use]
-pub fn step(_count: u64, _total: u64, _benign: bool, _params: &Params) -> f64 {
-    f64::NAN
+pub fn step(count: u64, total: u64, benign: bool, params: &Params) -> f64 {
+    /// With this share of the sources, the least windows are enough.
+    const SHARE: f64 = 0.8;
+    let whole = (100.0 / f64::from(params.min_intervals)).ceil();
+    if count == 0 {
+        return -whole;
+    }
+    let mut ratio = count as f64 / total as f64;
+    let mut count = count;
+    if benign {
+        ratio = ratio.max(0.25);
+        count = count.max(2);
+    }
+    (whole * (ratio / SHARE)) * (ln(count as f64) / ln(f64::from(params.min_sources)))
 }
 
-// Stub: learnd 06
 /// Learns from one window.
+///
+/// What it keeps next to its input is counted in the budget before it is used. Its work is bounded by
+/// what the budget has counted.
 ///
 /// # Errors
 ///
 /// The limit that the job is over.
-pub fn learn(input: Input<'_>, _budget: &mut Budget) -> Result<Output, LimitKind> {
+pub fn learn(input: Input<'_>, budget: &mut Budget) -> Result<Output, LimitKind> {
+    let Input {
+        window,
+        mut log,
+        carried,
+        mut state,
+        decisions,
+        scanners,
+        params,
+        // The default is the only behaviour yet.
+        switches: _,
+        learn_all_paths,
+    } = input;
+    let now = Window::parse(window);
+    // Without a last window its number is 0, and 0 is not kept.
+    let last = state.last_window.map_or(0, Window::number);
+    let last = Window::from_number(last);
+    let older = match (now, carried) {
+        (Some(now), Some(carried)) => carry::join(&mut log, carried, now, last, budget)?,
+        _ => carry::Older::new(),
+    };
+
+    let titles = Titles::new(decisions, budget)?;
+    let removed = |texts: &Texts, key: TextId| {
+        let key = texts.get(key).unwrap_or_default();
+        !learn_all_paths && never_learned(key) && !titles.has_key(key)
+    };
+    let Groups { texts, mut entries } = log.groups;
+    entries.retain(|key, _| !removed(&texts, *key));
+    state.levels.retain(|key, _| !removed(&state.texts, *key));
+    state.set.retain(|key, _| !removed(&state.texts, *key));
+
+    let mut report = Report {
+        keys: size(&entries),
+        ..Report::default()
+    };
+    let scanners = scanners.filter(|_| params.scanners);
+    let weights = Weights::new(&texts, decisions, scanners, params, budget)?;
+    let mut keys = Keys::new(&texts, &weights, params, &mut state);
+    let mut waiting = BTreeMap::new();
+    while let Some((key, mut values)) = entries.pop_first() {
+        let benign = titles.has_key(texts.get(key).unwrap_or_default());
+        if keys.learn(key, &mut values, benign, budget)? {
+            *place(&mut waiting, key, budget)? = values;
+        }
+    }
+    report.learned = keys.learned;
+    let mut changes = keys.changes;
+    state::finish(&mut state, &mut changes, budget)?;
+    (report.raised, report.lowered) = changes.count(&state);
+
+    let mut carry_on = None;
+    if let Some(now) = now {
+        let new = last.max(now);
+        state.last_window = Some(new).filter(|new| new.number() != 0);
+        let replaces = !waiting.is_empty() || now <= last;
+        if let Some(next) = new.next()
+            && replaces
+            && !now.too_old(new)
+        {
+            report.waiting = size(&waiting);
+            let older = carry::older(&waiting, &older, now, new, budget)?;
+            let groups = Groups {
+                texts,
+                entries: waiting,
+            };
+            let log = Log { groups };
+            carry_on = Some((next, CarryOn { log, older }));
+        }
+    }
     Ok(Output {
-        state: input.state,
-        carry_on: None,
-        report: Report::default(),
+        state,
+        carry_on,
+        report,
     })
+}
+
+fn size<K, V>(map: &BTreeMap<K, V>) -> u64 {
+    u64::try_from(map.len()).unwrap_or(u64::MAX)
+}
+
+/// The value of a key. A new one is empty, and is counted before it is there.
+fn place<'a, K: Ord, V: Default>(
+    map: &'a mut BTreeMap<K, V>,
+    key: K,
+    budget: &mut Budget,
+) -> Result<&'a mut V, LimitKind> {
+    if map.is_empty() {
+        budget.take(cost::node::<K, V>())?;
+    }
+    match map.entry(key) {
+        Entry::Occupied(place) => Ok(place.into_mut()),
+        Entry::Vacant(place) => {
+            budget.take(cost::entry::<K, V>())?;
+            Ok(place.insert(V::default()))
+        }
+    }
+}
+
+/// Adds an element, which is counted before.
+fn push<T>(list: &mut Vec<T>, element: T, budget: &mut Budget) -> Result<(), LimitKind> {
+    cost::grow(list, &mut |bytes| budget.take(bytes))?;
+    list.push(element);
+    Ok(())
 }
