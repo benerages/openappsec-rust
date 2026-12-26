@@ -327,12 +327,15 @@ mod tests {
 
     impl Eq for Counted<'_> {}
 
+    /// Its name, and the number that comes with each file.
+    type Shape = (&'static str, fn(u32) -> u32);
+
     #[test]
     fn a_short_list_does_not_go_through_a_long_one() {
         const LONG: u32 = 10_000;
         const FILES: u32 = 1_000;
         // One number comes with each file: before all others, in the middle, a known one, after all.
-        let shapes: [(&str, fn(u32) -> u32); 4] = [
+        let shapes: [Shape; 4] = [
             ("before", |file| FILES - file),
             ("middle", |file| 100_000 + 2 * file + 1),
             ("known", |file| 100_000 + 2 * file),
