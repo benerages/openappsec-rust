@@ -16,7 +16,7 @@ All data is made up.
 
 ## Where the answers come from
 
-The oracles are built from the unchanged code of the tags `v1.1.38-5` (SmartSync), `v1.1.38-4` (Shared Files) and `v1.1.38-3` (Tuning), see [build.sh](../../../../tools/learnd-oracle/build.sh). [services.py](../../../../tools/learnd-oracle/services.py) has the images with their digests.
+The oracles are built from the unchanged code of the tags `v1.1.38-5` (SmartSync), `v1.1.38-4` (Shared Files) and `v1.1.38-3` (Tuning), see [build.sh](../../../../tools/learnd-oracle/build.sh). [services.py](../../../../tools/learnd-oracle/services.py) names the images with their versions.
 
 | Files | Run on GitHub |
 |---|---|

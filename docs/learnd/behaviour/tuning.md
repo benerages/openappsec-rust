@@ -449,7 +449,7 @@ Each run goes up by one level at most, and never down. Hours are cut to whole on
 
 After a step `previous` is `requests`. Without a step `previous` stays.
 
-If the stored level is above 6 or is -1, it stays. A level below -1 becomes -1, and `previous` becomes `requests`. In all these cases the recommendation is -1 and the texts of level and recommendation are empty. The tooltip of the recommendation is empty too, but above 6 the first rule for it in part 7 goes first.
+If the stored level is above 6 or is -1, it stays. A level below -1 becomes -1, and `previous` becomes `requests`. In all these cases the texts of the level are empty. Below 0 the recommendation is -1 and its texts are empty. Above 6 it is 1, `Keep Learning`, with the tooltip as in part 7.
 
 ### Recovery
 
@@ -576,7 +576,7 @@ Numbers are written without separators.
 | Level | Suggestions | Recommendation | Name |
 |---|---|---|---|
 | 0 | any | 0 | `Send Traffic` |
-| 1, 2, 3 | any | 1 | `Keep Learning` |
+| 1, 2, 3, above 6 | any | 1 | `Keep Learning` |
 | 4, 5 | at least one `critical` | 2 | `Review Tuning Suggestions With Critical Severity` |
 | 4, 5 | none `critical` | 3 | `Prevent Critical Severity` |
 | 6 | at least one | 4 | `Review Tuning Suggestions` |

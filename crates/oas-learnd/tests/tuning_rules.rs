@@ -1187,11 +1187,17 @@ fn numbers_of_one_level_outside_the_table_stay() {
             name,
             tooltip,
         } = recommendation(step.level, &Missing::default(), 1, 1, &known);
-        assert_eq!((number, name, tooltip.as_str()), (-1, "", ""));
+        let wanted = if level > 6 {
+            let tooltip = "The learning mechanism requires additional time";
+            (1, "Keep Learning", tooltip)
+        } else {
+            (-1, "", "")
+        };
+        assert_eq!((number, name, tooltip.as_str()), wanted);
     }
     // Above 6 the rule for a missing policy goes first.
     let above = recommendation(7, &Missing::default(), 0, 0, &Practice::Missing);
-    assert_eq!((above.number, above.name), (-1, ""));
+    assert_eq!((above.number, above.name), (1, "Keep Learning"));
     assert!(above.tooltip.starts_with("Well done!"));
     let below = recommendation(-1, &Missing::default(), 0, 0, &Practice::Missing);
     assert_eq!(below.tooltip, "");
