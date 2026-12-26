@@ -321,11 +321,12 @@ A limit ends the reading with its own error; the file does not count as damaged.
 
 | Name | Default | Counts |
 |---|---|---|
-| `text_bytes` | 64 KiB | one key, value or source after decoding. Exactly this length is allowed |
+| `text_bytes` | 64 KiB | one key, value or source after decoding, in bytes of UTF-8. A U+FFFD that replaces something has three |
 | `unpacked_bytes` | 256 MiB | one file after unpacking |
 | `memory_bytes` | 160 MiB | what the job keeps in memory, over all of its files |
 | `files` | 10'000 | files of one window |
 
+- Exactly the limit is still allowed: a text of 65,536 bytes is read, one of 65,537 bytes ends the reading. It is the same for every limit of `oas-learnd`, so that a number in a table is the largest value that works.
 - One budget is made per job and is used for all of its files. After it has run out, every further request fails.
 - The memory that is counted is never smaller than what is really used, also for many very short texts.
 - A file is read as a stream. A gzip file that unpacks to 1 GiB ends after 256 MiB.

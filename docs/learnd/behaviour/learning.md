@@ -258,7 +258,7 @@ For each key with levels: if the key is in the log, is not benign and does not h
 ### The new state
 
 - `version` is 1. A key without values is left out, in the levels and in the set.
-- **Endings:** for each key with levels that ends in `.html`, else in `.#base64`, take the key without this one ending. All its levels are taken over: a value that is missing here is added, for others the higher level counts. The other key stays as it is. The set is not touched. A key of which no level is known does not get any. Keys are handled in the order of their bytes, so that `url#/a` comes before `url#/a.html` and this one before `url#/a.html.#base64`. Go has a random order; this is one of them.
+- **Endings:** for each key with levels that ends in `.html`, else in `.#base64`, take the key without this one ending. All its levels are taken over: a value that is missing here is added, for others the higher level counts. The other key stays as it is. The set is not touched. A key of which no level is known does not get any. Keys are handled in the order of their bytes, so that `url#/a` comes before `url#/a.html` and this one before `url#/a.html.#base64`. Go has a random order; this is one of them (`ending-order`).
 - **White space**, after the endings: a value with white space at its ends gets the level of the trimmed value of the same key if that is higher.
 - **Set:** `second` is 0. The empty value `""` is not written. A key whose set has only the empty value is written with `"first": []`.
 - `last_window`: the higher one of the number of this window and the old `last_window`. For a window with an unknown name, the old one. The number 0 is not written and means "none" when it is read again.
@@ -497,9 +497,9 @@ Each learner then works as for its own files. Without data in the files, all fou
 
 with the time in UTC and milliseconds, `Code` as text, and `Internal Server Error` for 500.
 
-Rust queues the work: 2 jobs at a time and at most 256 waiting. If the queue is full, the answer is 503 in the same form with `Service Unavailable`; no file changes and no lock is taken, so the same report can be sent again.
+Rust queues the work: 2 jobs at a time and at most 256 waiting (`queue-full`). If the queue is full, the answer is 503 in the same form with `Service Unavailable`; no file changes and no lock is taken, so the same report can be sent again.
 
-Jobs for the same tenant, asset and type run one after the other. `CentralizedData` writes the states of all types and does not run together with any other job of the same asset.
+In Rust, jobs for the same tenant, asset and type run one after the other (`window-order`). `CentralizedData` writes the states of all types and does not run together with any other job of the same asset.
 
 ### Types
 

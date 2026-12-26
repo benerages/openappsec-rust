@@ -136,11 +136,13 @@ The Rust code runs a sequence once. A sequence is
 
 If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete.
 
-Three entries matter here:
+These entries matter here; [differences](../differences.md) has all of them and says how a program reads that file:
 
 - `trim-order`: a file that lists `" a"` before `"a"`. Go then keeps the lower level of `"a"`, in every run. Rust takes the higher one.
 - `window-overflow`: a window such as `window_9223372036854775807_1`. For Go it has the number -11, for Rust its name is unknown. If the state has no `last_window`, Go stores data that waits, Rust does not.
 - `empty-list`: trusted sources have `"value": null` in files of Go where Rust writes `"value": []`. The same holds for a key without values in data that waits.
+- `asset-path`: an asset with a space, `+`, `#` or `%25`, for which Go lists other names. An asset with `&` can have the same result in both.
+- `limits`: a file or text over a limit. Go learns it, in Rust the job ends with an error.
 
 ## Playing the steps against services
 
@@ -165,7 +167,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 
 ## What `generate` mixes
 
-`oas-learnd-eval generate --seed N --sequences 1000` gives each of these at least 20 times. The same seed gives the same bytes.
+`oas-learnd-eval generate --seed N --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. The same seed gives the same bytes.
 
 | Group | Kinds |
 |---|---|
@@ -179,7 +181,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 | Names | assets with `/`, `+`, `%2F`, `#`, `&`; values that differ only in white space, listed in both orders; keys ending in `.html` and `.#base64`; spaces, Unicode, bytes that are no text; paths that are never learned |
 | Settings | `learn_all_paths` |
 
-With `--faults`, one sequence in ten has one `fault` at a random place.
+With `--faults`, one sequence in ten has one `fault` at a random place. These kinds need a fault and are counted only then, each at least 10 times: a file that is gone after the list, all files gone, a state or a window of the scanners that cannot be read, a failed write, a failed list.
 
 ## Small sequences
 

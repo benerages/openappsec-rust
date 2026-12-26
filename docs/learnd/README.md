@@ -10,4 +10,4 @@
 
 **Work in progress: use the services in Go until a release here says otherwise.**
 
-The texts in `behaviour` say what the services compute and how their files and answers look. [differences.md](differences.md) lists where the program differs from the services in Go on purpose.
+The texts in `behaviour` say what the services compute and how their files and answers look. [differences.md](differences.md) lists where the program differs from the services in Go on purpose. The comparison program reads that file too, so its entries have a fixed form.

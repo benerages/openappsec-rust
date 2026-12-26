@@ -49,7 +49,7 @@ An invalid path has these results:
 
 `[`, `]`, `*` and `\` are ordinary bytes of a name. Letters are not changed, and bytes that are not UTF-8 stay as they are.
 
-**Rust:** A path of more than 4 KiB after decoding, or with more than 32 names, is an invalid path.
+**Rust:** A path of more than 4 KiB after decoding, or with more than 32 names, is an invalid path (`limits`).
 
 ## Reading
 
@@ -189,7 +189,7 @@ Each entry has:
 - `Key`: the cleaned path below the root, without a leading `/`.
 - `LastModified`: the modification time as RFC 3339 with whole seconds, cut off, not rounded. Example: `2026-01-02T03:04:05Z`.
 
-Go writes the time in the local zone. The image has no zone data, so it is always `Z` there, also with `TZ` set, for example to `Asia/Tokyo`. **Rust:** always UTC with `Z`.
+Go writes the time in the local zone. The image has no zone data, so it is always `Z` there, also with `TZ` set, for example to `Asia/Tokyo`. **Rust:** always UTC with `Z` (`utc-time`).
 
 The agent compares `LastModified` as text, see [http.md](http.md#order-of-one-learning-window). So the format must stay the same for all answers of one installation.
 
