@@ -252,15 +252,16 @@ impl Expiry {
             }
             Err(error) => Err(error),
         };
-        if let Err(error) = result
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            warn("an old file stays", &path, &error);
-        }
         state.files.remove(&path);
         let mut directory = parent(&path);
         while may_go(directory) && fs::remove_dir(self.full(directory)).is_ok() {
             directory = parent(directory);
+        }
+        drop(state); // the log can be slow
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            warn("an old file stays", &path, &error);
         }
         true
     }
