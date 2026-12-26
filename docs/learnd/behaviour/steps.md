@@ -134,7 +134,21 @@ The Rust code runs a sequence once. A sequence is
 | listed | the difference belongs to an entry in `docs/learnd/differences.md` |
 | unexplained | anything else |
 
-If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete.
+If the answer to a step is missing or `runs` is smaller than the step 0 asks for, the comparison is incomplete. The same holds if the numbers in `in` are not all runs, each once, or if there are answers that belong to no step. A line with more than 10,000 runs is refused.
+
+Our answers come from our code, or with `--answers` from a file in the form of the oracle. If that file has several runs of a sequence, each of them needs a run of Go that gives the same in all steps. Both files can also be records of `play`, see below. The report names the sequence, the step, the file and the first place in its value that differs. Names that are data, such as sources, are only counted there.
+
+The exit code is 0 if everything is equal or explained, 1 if a file cannot be read or written, 2 if the comparison is incomplete, 3 if something is unexplained, and 4 if only a consent is missing. If several hold, it is the first one of 1, 2, 3, 4.
+
+An entry of the list of differences explains a step only if it is in the file, if its `Where:` has the word `files`, and if `compare` has a rule for it. Each rule changes the answer of Go as below. The result has to be equal to our answer, so the entry accounts for the whole difference of the step.
+
+| Entry | Rule |
+|---|---|
+| `empty-list` | in the state of the trusted sources and in data that waits, `null` as `value` of a key or of a value becomes `[]`. Nowhere else, also not in the answer of `read` |
+| `trim-order` | our level takes the place of a lower one of Go, for a value that is there with and without white space at its ends in the state that the step has read. That is the state of the agent if the own one is missing or has version 0 |
+| `ending-order` | the same for the values of a key with two endings |
+| `window-overflow` | the number of the window does not fit into 64 bits and the state has no `last_window`: one file with data that waits, which only Go has stored, is left out |
+| `asset-path` | the asset, decoded once, has a space or one of `+`, `&`, `#`, `%`. Our code gives the same answers for the whole sequence with the asset `A`, apart from the names of the files. With `--answers` this cannot be tested, so these sequences are counted under a heading of their own |
 
 These entries matter here; [differences](../differences.md) has all of them and says how a program reads that file:
 
@@ -146,14 +160,14 @@ These entries matter here; [differences](../differences.md) has all of them and 
 
 ## Playing the steps against services
 
-`oas-learnd-eval play` turns the steps into the requests that an agent sends. `T` in `X-Tenant-Id` is the first part of the path.
+`oas-learnd-eval play` turns the steps into the requests that an agent sends. A service has one storage for all sequences. So the tenant on the wire is the one of the step with the number of the sequence: `T` in sequence 17 is `T17`, in paths, prefixes and `X-Tenant-Id`. The record has `T` again, also in the keys of a list. An agent sends a small gzip file with each question for a file, and `play` does the same.
 
 | Step | Requests |
 |---|---|
 | `put` | `PUT /api/<path>` with the bytes as body |
 | `sync` | `POST /api/sync` with the body `{"assetId":"A","type":"Indicators/Confidence","windowId":"window_1_2"}`; then per learner `GET /api/T/A/Y/internal/lastModified.data`, which is answered with 404, then `GET /api/?list-type=2&prefix=T/A/Y/remote`, then `GET /api/T/A/Y/remote/confidence.data` (for trusted sources `remote/data.data`) |
 | `read`, `never`, `ln`, `ln_sum`, `start` | none |
-| `wait`, `delete`, `fault` | cannot be played; sequences for `play` do not have them |
+| `wait`, `delete`, `fault`, and a control character in a path or an asset | cannot be played: `play` ends with exit code 1 before the first request |
 
 A learner is one of the types `Indicators/Confidence`, `Indicators/Trust`, `Type/Confidence`, `Type/Trust`. After a `sync` of `CentralizedData`, all four ask. Paths go into the request without encoding, as the agent sends them; `%2F` in an asset is sent as `%2F`, and the name in the storage then has `/`.
 
@@ -163,7 +177,9 @@ A learner is one of the types `Indicators/Confidence`, `Indicators/Trust`, `Type
 {"id":1,"step":2,"request":"POST /api/sync","status":200,"content_type":"application/json; charset=UTF-8","body":""}
 ```
 
-With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` follows after each `sync` once its work is done. It has all files below `T/`, in the form of `written`.
+With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` follows after each `sync` once its work is done. It has all files below `T/`, in the form of `written`. A file that is no JSON has the value `{"base64":"..."}` with its bytes. Links are not followed. The work is done when the files have not changed for the time of `--settle`, 500 ms if it is not given, and after 30 s in any case. Without `--tree`, `play` waits for the time of `--settle` after each `sync`.
+
+`compare` takes two such records as `--oracle` and `--answers`. The requests have to be the same. Status, `Content-Type` and body are compared byte by byte, except the values of `LastModified`, `Timestamp`, `referenceId` and `uptime`. A `tree` is compared like `written`, by its meaning. Go writes the lists of a state in a random order, so the bodies of `GET .../remote/...` can differ between two records of Go as well.
 
 ## What `generate` mixes
 
