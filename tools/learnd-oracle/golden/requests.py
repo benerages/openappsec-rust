@@ -86,7 +86,7 @@ def storage():
             "/api/T/n/{a}|b^c", "/api/T/n/a\\b", "/api/T/n/grün", "/api/T/n/gr%C3%BCn", b"/api/T/n/\xff", "/api/T/n/%FE",
             "/api/T/n/%0A", "/api/T/n/a;b=1", "/api/T/n/[a]", "/api//T/n//double",
             "/api/T/n/./dot", "/api/T/n/c/../up", "/api/T/n/" + "l" * 200, "/api/T/n/" + "/".join("d" * 20), 
-            "/api/T/n/a%2fb%2Fc", "/api/T/remote/x", "/api/T/A/Indicators/Confidence/window_20000_3/agent/data.data0"):
+            "/api/T/n/e%2ff%2Fg", "/api/T/remote/x", "/api/T/A/Indicators/Confidence/window_20000_3/agent/data.data0"):
         both(path)
     get("/api/T/A/x?a=b")
     get("/api/T/A/x?")

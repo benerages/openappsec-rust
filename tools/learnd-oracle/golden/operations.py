@@ -16,7 +16,7 @@ DECISIONS = "T/A/tuning/decisions.data"
 NOTHING = '{"version":1,"confidence_set":[],"confidence_levels":[]}'
 THREE = ["1", "2", "3"]
 
-sequences = []  # name of the test, steps, wanted level of x
+sequences = []  # name of the test, steps, wanted level of x, file with the state
 
 
 def packed(value):
@@ -30,9 +30,10 @@ class Sequence:
         self.steps, self.kind = [], kind
         if start:
             self.steps.append({"start": start})
-        sequences.append((test, self.steps, want))
+        path = f"T/A/{kind}/remote/confidence.data"
+        sequences.append((test, self.steps, want, path))
         if state is not None:
-            self.put(f"T/A/{kind}/remote/confidence.data", state)
+            self.put(path, state)
 
     def put(self, path, text):
         self.steps.append({"put": {"path": path, "text": text}})
@@ -277,9 +278,9 @@ def check(path):
             for answer in line["answers"]:
                 errors[line["id"]] = answer["error"] != ""
                 for name, _, value in answer["written"]:
-                    if name.endswith("/remote/confidence.data"):
+                    if name == sequences[line["id"] - 1][3]:
                         states.setdefault(line["id"], {})[line["step"]] = value
-    for number, (test, steps, want) in enumerate(sequences, 1):
+    for number, (test, _, want, _) in enumerate(sequences, 1):
         value = max(states.get(number, {0: None}).items())[1]
         found = level(value) if value else None
         if want is None:
@@ -297,13 +298,13 @@ def check(path):
         if not good:
             wrong += 1
             print(f"sequence {number}, {test}: {found}")
-    print(f"{len({test for test, _, _ in sequences})} tests of Go, {len(sequences)} sequences, {wrong} with another result")
+    print(f"{len({test for test, *_ in sequences})} tests of Go, {len(sequences)} sequences, {wrong} with another result")
     return wrong == 0
 
 
 tests()
 if sys.argv[1:2] == ["check"]:
     sys.exit(0 if check(sys.argv[2]) else 1)
-for number, (_, steps, _) in enumerate(sequences, 1):
+for number, (_, steps, *_) in enumerate(sequences, 1):
     for place, step in enumerate(steps):
         print(packed({"id": number, "step": place, **step}))
