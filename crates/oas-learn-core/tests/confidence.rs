@@ -556,6 +556,24 @@ fn data_without_a_last_window_waits_in_the_folder_of_the_window() {
     }
 }
 
+#[test]
+fn a_late_window_measures_the_age_from_the_last_one() {
+    // The last window is 1213 and the late one 1205. The source 1 is from 1200 or from 1199.
+    for (first, level) in [(1200, Some(25.0)), (1199, None)] {
+        let mut asset = asset();
+        asset.state = br#"{"version":1,"last_window":1213}"#.to_vec();
+        let waiting = json!({
+            "window_logger": json_of(both("1").as_bytes())["window_logger"],
+            "older": {Q: {"": {"1": first}, "x": {"1": first}}},
+        });
+        let file = waiting.to_string().into_bytes();
+        asset.waiting.insert("window_101_2".to_owned(), file);
+        let asset = asset.window("window_100_5", &both("2 3"));
+        assert_eq!(asset.level(), level, "{first}");
+        assert_eq!(asset.last_window(), Some(1213));
+    }
+}
+
 const NEVER: &str = "url#/.env";
 
 fn never_asset() -> Asset {
