@@ -63,6 +63,8 @@ gzip("{\"a\":1") complete           => damaged
 gzip("")                            => damaged
 ```
 
+How far a file without its end can be unpacked differs a little. In a block with its own table of codes, Go reads the next code only if there are as many bits left as the code for the end of the block has, which are at most 15. Rust reads each code whose bits are all there. So the last characters can be missing in Go only.
+
 ### Depth
 
 At most 10'000 arrays and objects can be open at the same time, counted from the outermost one. A file with 10'001 is damaged. This also counts in fields that nobody reads. The reader must not use the stack of the thread for this.
