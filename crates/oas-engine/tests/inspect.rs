@@ -1070,6 +1070,51 @@ fn a_text_on_the_border_of_two_windows_is_found() {
     assert!(missing > 0);
 }
 
+/// 672 characters of Base64 without a padding.
+fn base64_text() -> String {
+    "c29tZSB3b3Jkcy4u".repeat(42)
+}
+
+#[test]
+fn a_text_on_the_border_is_found_before_a_part_that_is_taken_apart() {
+    let score = |engine: &Engine<'_>, body: &[u8]| {
+        let (_, report) = trace(engine, &head(b"/", &[]), &[body]);
+        assert!(report.is_complete());
+        report.best.map_or(0.0, |found| found.score.score)
+    };
+    let start = |at: usize| {
+        let mut value = with_border_text(at);
+        value.truncate(at + 1 + BORDER.len());
+        value
+    };
+    let alone = score(&engine(), &start(1_000));
+    let mut tails: Vec<String> = [" x|y", ";a;b", "=aGVsbG8gd29ybGQ=", r#"={"bcdef":"gh"}"#]
+        .map(str::to_owned)
+        .into();
+    tails.extend(["", "a", "ab", "abc"].map(|more| [more, &base64_text()].concat()));
+    for tail in &tails {
+        let mut missing = 0;
+        for at in 65_536 - 30..=65_536 + 8 {
+            let value = [&start(at), tail.as_bytes()].concat();
+            let text = std::str::from_utf8(&value).unwrap();
+            let inner = format!(r#"{{"a":"{}"}}"#, text.replace('"', "\\\""));
+            // Letters behind the text make another word of its end.
+            let expected = if tail.starts_with(|first: char| first.is_ascii_alphabetic()) {
+                let value = [&start(1_000), tail.as_bytes()].concat();
+                score(&engine(), &value).min(alone)
+            } else {
+                alone
+            };
+            for body in [&value, inner.as_bytes()] {
+                let found = score(&overlapping(1024), body);
+                assert!(found >= expected, "{at} {tail}: {found} {expected}");
+            }
+            missing += usize::from(score(&engine(), &value) < expected);
+        }
+        assert!(missing > 0, "{tail}");
+    }
+}
+
 #[test]
 fn a_find_in_the_overlap_counts_once() {
     // The text is whole at the end of the first part and in the overlap.

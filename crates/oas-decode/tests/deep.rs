@@ -1665,6 +1665,22 @@ fn without_overlap(mut found: Vec<Found>, bytes: usize) -> Vec<Found> {
     found
 }
 
+/// The leaves without an overlap of 1,024 bytes, and without the ones that are there only for a
+/// border. Also gives the number of these.
+fn without_borders(found: Vec<Found>, parts: &[Found]) -> (Vec<Found>, usize) {
+    let all = found.len();
+    let mut rest = Vec::new();
+    for (leaf, plain) in found.iter().zip(without_overlap(found.clone(), 1024)) {
+        let is_part = parts.get(rest.len()) == Some(&plain);
+        let is_border = leaf.window != Window::Only && leaf.value.len() <= 2 * 1024;
+        if is_part || !is_border {
+            rest.push(plain);
+        }
+    }
+    let borders = all - rest.len();
+    (rest, borders)
+}
+
 #[test]
 fn windows_overlap_by_1024_bytes() {
     use Window::{First, Last, Middle, Only};
@@ -1732,23 +1748,89 @@ fn the_overlap_of_a_decoded_part_is_the_raw_text() {
     let found = url.found(format!("{encoded}<a b>"));
     let expected = pairs(&[("q.#base64", &decoded), ("q", &format!("{raw}<a b>"))]);
     assert!(texts(&found) == expected);
-    // Before a decoded part.
+    // Before a decoded part. The raw text on the border is a leaf too.
     let plain = numbers(PART);
     let found = url.found(format!("{plain}aGVsbG8gd29ybGQ="));
-    let joined = format!("{}hello world", &plain[PART - 1024..]);
-    assert!(texts(&found) == pairs(&[("q", &plain), ("q.#base64", &joined)]));
+    let end = &plain[PART - 1024..];
+    let border = format!("{end}aGVsbG8gd29ybGQ=");
+    let joined = format!("{end}hello world");
+    assert!(texts(&found) == pairs(&[("q", &plain), ("q", &border), ("q.#base64", &joined)]));
+    assert_eq!(found[1].window, Window::Last);
 }
 
 #[test]
-fn what_is_taken_apart_has_no_overlap() {
-    // The last part is divided, or gives a value with a name.
+fn a_border_before_a_part_that_is_taken_apart_is_a_leaf() {
     let plain = numbers(PART);
-    for end in ["a;b;c", "k=aGVsbG8gd29ybGQ=", r#"a={"bcdef":"gh"}"#] {
+    let long = "x".repeat(2_000);
+    for end in [
+        "a;b;c",
+        "k=aGVsbG8gd29ybGQ=",
+        r#"a={"bcdef":"gh"}"#,
+        &format!("{long};b"),
+        &format!("{long}|b"),
+    ] {
         let value = format!("{plain}{end}");
-        let found = overlapping(param(), 1024).items(&value);
+        let mut found = overlapping(param(), 1024).items(&value);
+        let is_border =
+            |item: &Item| matches!(item, Item::Leaf(leaf) if leaf.window == Window::Last);
+        let at = found.iter().position(is_border).unwrap();
+        // It has at most 1,024 bytes of each part.
+        let border = &value[PART - 1024..value.len().min(PART + 1024)];
+        let expected = Found {
+            location: UrlParam,
+            name: b"q".to_vec(),
+            key: b"q".to_vec(),
+            value: border.into(),
+            depth: 0,
+            key_depth: 2,
+            split: None,
+            binary: false,
+            root: None,
+            window: Window::Last,
+        };
+        assert_eq!(found.remove(at), Item::Leaf(expected), "{end}");
+        // All else is as with `Parts`.
         assert!(found == param().items(&value), "{end}");
         assert!(leaves(found).len() > 1, "{end}");
     }
+}
+
+#[test]
+fn a_border_has_a_leaf_also_beside_a_decoder() {
+    // The decoder does not get the second part, which is a name and a decoded value.
+    let first = format!(r#"{{"a":"{}"#, numbers(PART - 6));
+    let value = format!("{first}k=aGVsbG8gd29ybGQ=");
+    let border = format!("{}k=aGVsbG8gd29ybGQ=", &first[PART - 1024..]);
+    let found = overlapping(BODY, 1024).texts(&value);
+    assert!(found.contains(&(String::new(), text(border.as_bytes()))));
+    // After an error the parts are leaves, also the raw start of a decoded one.
+    let value = format!(r#"{first}{}"#, "aGVsbG8gd29ybGQ=");
+    let border = format!("{}aGVsbG8gd29ybGQ=", &first[PART - 1024..]);
+    let found = overlapping(BODY, 1024).texts(&value);
+    assert!(found.contains(&(String::new(), text(border.as_bytes()))));
+}
+
+#[test]
+fn a_border_leaf_counts_as_work_and_output() {
+    let value = format!("{}{};b", numbers(PART), "x".repeat(2_000));
+    let counts = |at: At, limits| {
+        let mut budget = Budget::new(limits);
+        let (items, outcome) = at.pieces([value.as_bytes()], &mut budget);
+        let output = counted("output", &budget) + counted("repeated", &budget);
+        (items, outcome, counted("work", &budget), output)
+    };
+    let all = Limits::default();
+    let (_, _, work, output) = counts(param(), all);
+    let (_, outcome, more_work, more_output) = counts(overlapping(param(), 1024), all);
+    assert_eq!(outcome, Complete);
+    assert_eq!(more_work, work + 2 * 1024);
+    assert_eq!(more_output, output + 2 * 1024);
+    let limits = Limits {
+        work_bytes: more_work as u64 - 1,
+        ..all
+    };
+    let (_, outcome, ..) = counts(overlapping(param(), 1024), limits);
+    assert_eq!(outcome, Incomplete(LimitKind::Work));
 }
 
 #[test]
@@ -1765,7 +1847,7 @@ fn the_parts_without_their_overlap_are_the_value() {
         assert!(joined == value.as_bytes(), "{length} {bytes}");
     }
     // Also inside other values and after an error: all else is as with `Parts`.
-    let mut long = 0;
+    let (mut long, mut borders) = (0, 0);
     for _ in 0..5_000 {
         let (at, value) = (random_place(&mut random), random_value(&mut random));
         let budget = || Budget::new(Limits::default());
@@ -1775,13 +1857,12 @@ fn the_parts_without_their_overlap_are_the_value() {
         assert_eq!(other_notes(items.clone()), other_notes(parts.clone()));
         let (found, parts) = (leaves(items), leaves(parts));
         long += usize::from(found != parts);
-        assert!(
-            without_overlap(found, 1024) == parts,
-            "{}",
-            value.escape_ascii()
-        );
+        let (found, extra) = without_borders(found, &parts);
+        borders += extra;
+        assert!(found == parts, "{}", value.escape_ascii());
     }
     assert!(long > 300, "{long}");
+    assert!(borders > 10, "{borders}");
 }
 
 #[test]
