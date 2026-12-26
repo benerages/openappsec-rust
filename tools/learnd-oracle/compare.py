@@ -2,7 +2,10 @@
 """Compare two files with answers of an oracle, by the rules of docs/learnd/behaviour/steps.md.
 
 compare.py EXPECTED ACTUAL
+
+A file whose name ends in .gz is unpacked.
 """
+import gzip
 import json
 import struct
 import sys
@@ -38,7 +41,7 @@ def integer(text):
 
 
 def read(path):
-    with open(path, encoding="utf-8") as lines:
+    with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8") as lines:
         return [json.loads(line, parse_int=integer) for line in lines]
 
 

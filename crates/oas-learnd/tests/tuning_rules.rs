@@ -8,9 +8,12 @@
     clippy::arithmetic_side_effects
 )]
 
+mod cases;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use cases::{Counts, json_events};
 use oas_learnd::tuning::Criteria;
 use oas_learnd::tuning::collapse::{
     Finding, FindingKind, SeverityCounts, attack_types, collapse, enough,
@@ -160,202 +163,11 @@ fn decided(before: Names, wanted: &[(&str, &str, &str)], after: Option<Names>) {
     assert_eq!(result, after);
 }
 
-fn json_events(list: &[TuneEvent]) -> Json {
-    let list = list.iter().map(|e| serde_json::from_str(&e.write(true)));
-    Json::Array(list.collect::<Result<_, _>>().unwrap())
-}
-
 // ---- the recorded cases
 
-fn texts(value: &Json) -> Vec<String> {
-    let list = value.as_array().map(Vec::as_slice).unwrap_or_default();
-    list.iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect()
-}
-
-fn number(value: &Json) -> i64 {
-    value.as_i64().unwrap_or(0)
-}
-
-fn critical(severities: &[String]) -> u64 {
-    let critical = |s: &&String| s.eq_ignore_ascii_case("critical");
-    severities.iter().filter(critical).count() as u64
-}
-
-fn trusted(value: &Json) -> i64 {
-    trusted_sources(texts(value).iter().map(String::as_str))
-}
-
-fn case_collapse(case: &Json) -> Json {
-    let list = case.as_array().unwrap().iter().map(|f| Finding {
-        kind: FindingKind::from_name(f["kind"].as_str().unwrap()).unwrap(),
-        title: f["title"].as_str().unwrap().to_owned(),
-        severity: f["severity"].as_str().unwrap().to_owned(),
-        count: number(&f["count"]),
-        sources: number(&f["sources"]),
-        urls: number(&f["urls"]),
-        attack_types: texts(&f["attack_types"]),
-        log_ids: f["logs"].as_array().unwrap().iter().map(number).collect(),
-        asset_name: f["asset_name"].as_str().unwrap().to_owned(),
-    });
-    let list = collapse(list.collect());
-    let list = list.iter().map(|f| {
-        let types = Some(&f.attack_types).filter(|list| !list.is_empty());
-        json!({"kind": f.kind.name(), "title": f.title, "severity": f.severity, "count": f.count,
-            "sources": f.sources, "urls": f.urls, "attack_types": types, "logs": f.log_ids,
-            "asset_name": f.asset_name})
-    });
-    list.collect()
-}
-
-fn case_enough(case: &Json) -> Json {
-    let mut asked = finding(FindingKind::Url, "t", number(&case["count"]), vec![1]);
-    asked.severity = case["severity"].as_str().unwrap().to_owned();
-    let counts = case.get("requests").map(|r| SeverityCounts {
-        total: number(&r["total"]),
-        high: number(&r["high"]),
-        critical: number(&r["critical"]),
-    });
-    json!(enough(&asked, counts.as_ref(), &Criteria::DEFAULT))
-}
-
-fn case_level(case: &Json) -> Json {
-    let suggestions = texts(&case["suggestions"]);
-    let step = next_level(&LevelInput {
-        level: number(&case["level"]),
-        hours: case["hours"].as_f64().unwrap(),
-        requests: number(&case["requests"]),
-        previous: number(&case["previous"]),
-        web_requests_7d: number(&case["web"]),
-        learn_ratio: case["ratio"].as_f64().unwrap(),
-        critical_suggestions: critical(&suggestions),
-        suggestions: suggestions.len() as u64,
-        decisions: case["decisions"].as_u64().unwrap(),
-        trusted: trusted(&case["trusted"]),
-        trusted_wanted: number(&case["wanted"]),
-    });
-    json!({"level": step.level, "previous": step.previous})
-}
-
-fn case_tooltip(case: &Json) -> Json {
-    let level = number(&case["level"]);
-    let text = level_tooltip(
-        level,
-        case["hours"].as_f64().unwrap(),
-        number(&case["requests"]),
-        number(&case["previous"]),
-        trusted(&case["trusted"]),
-        number(&case["wanted"]),
-    );
-    json!({"name": level_name(level), "text": text})
-}
-
-fn case_recommendation(case: &Json) -> Json {
-    let policy: Option<Json> = case
-        .get("policy")
-        .map(|text| serde_json::from_str(text.as_str().unwrap()).unwrap());
-    let entry = policy
-        .as_ref()
-        .map(|policy| &policy["waap"]["WAAP"]["WebApplicationSecurity"][0]);
-    let level = number(&case["level"]);
-    let mode = case["mode"].as_str().unwrap();
-    // The policy is only asked if there is no mode yet.
-    let practice = match entry {
-        _ if !mode.is_empty() || level < 4 => Practice::Known {
-            mode,
-            level: case["mitigation"].as_str().unwrap(),
-        },
-        Some(entry) => Practice::Known {
-            mode: entry["webAttackMitigationMode"].as_str().unwrap(),
-            level: entry["webAttackMitigationSeverity"].as_str().unwrap(),
-        },
-        None => Practice::Missing,
-    };
-    let missing = Missing {
-        requests: i64::from(case["missing_requests"] == true),
-        hours: i64::from(case["missing_hours"] == true),
-        sources: 0,
-    };
-    let suggestions = texts(&case["suggestions"]);
-    let count = suggestions.len() as u64;
-    let result = recommendation(level, &missing, count, critical(&suggestions), &practice);
-    json!({"number": result.number, "name": result.name, "text": result.tooltip})
-}
-
-/// What a decision writes, with the files as the service in Go names them.
-fn case_decide(case: &Json) -> Json {
-    let files = case["files"].as_object().unwrap();
-    let (attributes_name, attributes) = files
-        .iter()
-        .find(|(name, _)| name.ends_with("/attributes.data"))
-        .unwrap();
-    let mut attributes: Json = serde_json::from_str(attributes.as_str().unwrap()).unwrap();
-    let read = |list: &Json| -> Vec<TuneEvent> {
-        let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
-        list.iter().map(|e| TuneEvent::read(e).unwrap()).collect()
-    };
-    let decisions = files
-        .iter()
-        .find(|(name, _)| name.ends_with("/decisions.data.plain"));
-    let for_agent = decisions.map_or(Vec::new(), |(_, text)| {
-        read(&serde_json::from_str::<Json>(text.as_str().unwrap()).unwrap()["decisions"])
-    });
-    let lists = Lists {
-        for_agent,
-        open: read(&attributes["tuningEvents"]),
-        decided: read(&attributes["tuningEventsDecided"]),
-    };
-    let mut written = json!({});
-    if let Some(lists) = decide(&read(&case["request"]), lists) {
-        let asset = case["asset"].as_str().unwrap().replace("//", "/");
-        let name = format!("T/{asset}/tuning/decisions.data");
-        let decisions = json!({"decisions": json_events(&lists.for_agent)});
-        written[format!("{name}.plain")] = decisions.clone();
-        written[name] = decisions;
-        attributes["tuningEvents"] = json_events(&lists.open);
-        attributes["tuningEventsDecided"] = json_events(&lists.decided);
-        written[attributes_name] = attributes;
-    }
-    json!({"error": "", "written": written})
-}
-
-/// Gives our answer for a case.
-type Answer = fn(&Json) -> Json;
-
 fn recorded_cases_are_equal() {
-    let mut counts = BTreeMap::new();
-    let (mut left, mut unexplained) = (0, Vec::new());
-    assert_eq!(CASES.lines().count(), ANSWERS.lines().count());
-    for (case, answer) in CASES.lines().zip(ANSWERS.lines()) {
-        let case: Json = serde_json::from_str(case).unwrap();
-        let answer: Json = serde_json::from_str(answer).unwrap();
-        assert_eq!(case["id"], answer["id"]);
-        let functions: [(&str, Answer); 7] = [
-            ("collapse", case_collapse),
-            ("enough", case_enough),
-            ("level", case_level),
-            ("trusted", |case| json!(trusted(case))),
-            ("tooltip", case_tooltip),
-            ("recommendation", case_recommendation),
-            ("decide", case_decide),
-        ];
-        let mut found = functions
-            .iter()
-            .filter(|(kind, _)| case.get(kind).is_some());
-        // Case 101 is about a missing file.
-        let Some((kind, call)) = found.next().filter(|_| case["id"] != 101) else {
-            left += 1;
-            continue;
-        };
-        let ours = call(&case[kind]);
-        *counts.entry(*kind).or_insert(0) += 1;
-        let answers = answer["answers"].as_array().unwrap();
-        if !answers.iter().any(|a| a["value"] == ours) {
-            unexplained.push(format!("{}: {ours}", case["id"]));
-        }
-    }
-    assert_eq!(unexplained, Vec::<String>::new());
+    let counts = Counts::of(CASES.lines(), ANSWERS.lines());
+    assert_eq!(counts.unexplained, Vec::<String>::new());
     let wanted = [
         ("collapse", 7),
         ("decide", 8),
@@ -365,10 +177,10 @@ fn recorded_cases_are_equal() {
         ("tooltip", 11),
         ("trusted", 9),
     ];
-    assert_eq!(counts, BTreeMap::from(wanted));
-    assert_eq!(counts.values().sum::<i32>(), 101);
+    assert_eq!(counts.compared, BTreeMap::from(wanted));
+    assert_eq!(counts.compared.values().sum::<usize>(), 101);
     // `show`, `run` and case 101 need the files, so they are part of task 15.
-    assert_eq!(left, 24);
+    assert_eq!(counts.left.values().sum::<usize>(), 24);
 }
 
 fn tables_of_the_text_are_equal() {

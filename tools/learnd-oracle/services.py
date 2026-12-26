@@ -349,20 +349,26 @@ def start_database():
     sys.exit("the database does not answer")
 
 
-docker("network", "create", NETWORK)
-try:
-    for part in (storage, storage_settings, restart, sync, tuning):
-        part()
-except subprocess.CalledProcessError as problem:
-    sys.exit(f"{problem}: {problem.stderr}")
-finally:
+def remove():
+    """Remove all containers and the network."""
     for container in started:
         docker("rm", "-f", container, check=False)
-    docker("volume", "rm", "learnd-restart", check=False)
     docker("network", "rm", NETWORK, check=False)
-    if len(sys.argv) > 1:
-        with open(os.path.join(sys.argv[1], "services.json"), "w", encoding="utf-8") as out:
-            json.dump(facts, out, indent=1)
-different = sum(not entry["same"] for entry in facts)
-print(f"{len(facts)} facts, {different} different")
-sys.exit(1 if different else 0)
+
+
+if __name__ == "__main__":
+    docker("network", "create", NETWORK)
+    try:
+        for part in (storage, storage_settings, restart, sync, tuning):
+            part()
+    except subprocess.CalledProcessError as problem:
+        sys.exit(f"{problem}: {problem.stderr}")
+    finally:
+        remove()
+        docker("volume", "rm", "learnd-restart", check=False)
+        if len(sys.argv) > 1:
+            with open(os.path.join(sys.argv[1], "services.json"), "w", encoding="utf-8") as out:
+                json.dump(facts, out, indent=1)
+    different = sum(not entry["same"] for entry in facts)
+    print(f"{len(facts)} facts, {different} different")
+    sys.exit(1 if different else 0)

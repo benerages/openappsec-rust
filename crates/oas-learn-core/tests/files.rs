@@ -13,7 +13,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::thread;
 
-use common::{again, bytes, canonical, kept, sequences, written};
+use common::{Reading, again, canonical, sequences, written};
 use flate2::write::GzEncoder;
 use flate2::{Compression, GzBuilder};
 use oas_learn_core::{
@@ -129,52 +129,10 @@ impl BufRead for Pieces<'_> {
 fn every_example_of_the_text_reads_and_writes_the_same_meaning() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let texts = root.join("tools/learnd-oracle/texts");
-    let (mut equal, mut listed, mut unexplained) = (0, 0, Vec::new());
-    let mut places = common::Places::new();
-    let mut compare = |name: String, kind: &str, go: &Value, ours: &Value| {
-        if canonical(go) == canonical(ours) {
-            equal += 1;
-            return;
-        }
-        let (expected, found) = kept(kind, go);
-        if canonical(&expected) != canonical(ours) {
-            unexplained.push(format!("{name}: {go} but {ours}"));
-            return;
-        }
-        listed += 1;
-        for (place, count) in found {
-            *places.entry(place).or_default() += count;
-        }
-    };
-
+    let mut reading = Reading::default();
     let steps = texts.join("05-files.steps.jsonl");
-    let mut damaged = 0;
     for sequence in sequences(&steps, &texts.join("05-files.answers.jsonl")) {
-        for line in &sequence.steps {
-            let Some(step) = line.get("read") else {
-                continue;
-            };
-            let name = format!("{} {}", sequence.id, line["step"]);
-            let kind = step["kind"].as_str().unwrap();
-            let answers = &sequence.answers[&line["step"].as_u64().unwrap()];
-            assert_eq!(answers.len(), 1, "{name}");
-            let answer = &answers[0];
-            let file = bytes(step);
-            let result = again(kind, &mut &*file, &mut budget(), Encoding::Plain);
-            if answer["error"] != "" {
-                assert_eq!(result.err(), Some(ReadError::Damaged), "{name}");
-                damaged += 1;
-                continue;
-            }
-            let (file, encoding) = result.unwrap_or_else(|error| panic!("{name}: {error}"));
-            let expected = match answer["encoding"].as_str().unwrap() {
-                "plain" => Encoding::Plain,
-                _ => Encoding::Gzip,
-            };
-            assert_eq!(encoding, expected, "{name}");
-            let ours = serde_json::from_slice(&file).unwrap();
-            compare(name, kind, &answer["value"], &ours);
-        }
+        reading.steps(&sequence);
     }
 
     // The files in the text itself. Go gives `monitor` its own name.
@@ -188,19 +146,20 @@ fn every_example_of_the_text_reads_and_writes_the_same_meaning() {
         let example = example.replace("\"monitor\"", "\"Monitor\"");
         let go = serde_json::from_str(&example).unwrap();
         let ours = value(kind, &example).unwrap();
-        compare(format!("text {kind}"), kind, &go, &ours);
+        reading.compare(&format!("text {kind}"), kind, &go, &ours);
     }
 
-    assert_eq!(unexplained, Vec::<String>::new());
+    assert_eq!(reading.unexplained, Vec::<String>::new());
     // 124 answers and 7 examples
-    assert_eq!((damaged, equal, listed), (56, 37, 38));
+    let counts = (reading.damaged, reading.equal, reading.listed);
+    assert_eq!(counts, (56, 37, 38));
     let expected = [
         ("false indicator", 2),
         ("no unifiedIndicators", 3),
         ("null for an empty list", 34),
         ("null for an empty map", 2),
     ];
-    assert_eq!(places, expected.into());
+    assert_eq!(reading.places, expected.into());
 }
 
 #[test]
