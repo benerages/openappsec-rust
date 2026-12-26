@@ -1509,11 +1509,34 @@ fn memory(name: &str) -> u64 {
 fn large_rows_after_small_ones_need_little_memory() {
     run(async {
         let (database, client) = open_table(UTC).await;
-        // 2008 small rows, so that the parts are as large as they get, and then 600 rows of 1 MiB
-        let fill = "INSERT INTO appsec (eventtime, eventseverity, httpsourceid, matchedsample) \
-             SELECT to_char(now() - interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS.000'), 'High', '192.0.2.1', \
-               repeat('x', CASE WHEN n > 2008 THEN 1048576 ELSE 1 END) FROM generate_series(1, 2608) n";
-        client.batch_execute(fill).await.unwrap();
+        // 1968 small rows, so that the parts are as large as they get, and then 100 rows with 1 MiB in each of
+        // 15 columns, which is about the largest event
+        let large = [
+            "matchedsample",
+            "matchedparameter",
+            "matchedlocation",
+            "httphostname",
+            "httpmethod",
+            "httpuripath",
+            "httpuriquery",
+            "waapincidenttype",
+            "waapuserreputation",
+            "waapfoundindicators",
+            "waapoverride",
+            "securityaction",
+            "rulename",
+            "practicename",
+            "assetname",
+        ];
+        let text = "repeat('x', CASE WHEN n > 1968 THEN 1048576 ELSE 1 END)";
+        let fill = format!(
+            "INSERT INTO appsec (eventtime, eventseverity, httpsourceid, {}) \
+             SELECT to_char(now() - interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS.000'), 'High', '192.0.2.1', {} \
+             FROM generate_series(1, 2068) n",
+            large.join(", "),
+            [text; 15].join(", ")
+        );
+        client.batch_execute(&fill).await.unwrap();
         // The most until now begins again.
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = memory("VmRSS");
@@ -1524,9 +1547,9 @@ fn large_rows_after_small_ones_need_little_memory() {
         };
         let logs = database.logs("", FindingKind::Source, "192.0.2.1", "high", &mut each);
         assert_eq!(logs.await, Ok(()));
-        assert!(bytes > 600 << 20);
+        assert!(bytes > 1500 << 20);
         let more = memory("VmHWM").saturating_sub(before);
-        println!("600 rows of 1 MiB: {more} MiB of memory");
+        println!("100 rows of 15 MiB: {more} MiB of memory");
         assert!(more < 256, "{more} MiB");
     });
 }

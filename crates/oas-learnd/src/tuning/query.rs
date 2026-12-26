@@ -24,10 +24,9 @@ use crate::log::{self, Level};
 /// more if something else gets in between.
 const REPAIRS: u32 = 4;
 
-/// The rows of the first part of a result, and the most of any part. A whole part is in memory, and its rows
-/// can be much larger than those before.
-const FIRST_ROWS: usize = 16;
-const PART_ROWS: usize = 64;
+/// The most rows of a part of a result. A whole part is in memory, and an event can have 16 MiB, also after many
+/// small ones.
+const PART_ROWS: usize = 4;
 
 /// A part with more bytes than this makes the next one smaller.
 const PART_BYTES: usize = 1 << 20;
@@ -640,7 +639,7 @@ async fn read(
     let result: Result<(), Failure> = async {
         let portal = transaction.bind(sql, values).await?;
         let mut left = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut size = FIRST_ROWS;
+        let mut size = PART_ROWS;
         loop {
             // One more than allowed shows that there are too many.
             let wanted = size.min(left.saturating_add(1));
