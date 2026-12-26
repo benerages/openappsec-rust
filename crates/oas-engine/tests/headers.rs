@@ -403,7 +403,6 @@ fn a_finding_in_any_value_is_the_one_it_gives_alone() {
 
 /// Here the finding is in the base and not in a parameter.
 #[test]
-#[ignore = "needs a change in inspect.rs: the segments of a clean referer drop it"]
 fn a_clean_referer_keeps_the_finding_in_the_base_of_an_earlier_one() {
     let found: Header<'_> = (b"referer", b"https://a.example/<script>alert(1)</script>");
     let alone = run(&[found], EVERY).1.best;
@@ -411,6 +410,140 @@ fn a_clean_referer_keeps_the_finding_in_the_base_of_an_earlier_one() {
     let clean: Header<'_> = (b"referer", b"https://a.example/b");
     assert_eq!(run(&[clean, found], EVERY).1.best, alone);
     assert_eq!(run(&[found, clean], EVERY).1.best, alone);
+}
+
+/// The best score of the referers with the switch, and of each one alone.
+fn scores(cookie: &str, referers: &[&str]) -> (f64, Vec<f64>) {
+    let score = |referers: &[&str]| {
+        let mut headers: Vec<Header<'_>> = vec![(b"cookie", cookie.as_bytes())];
+        let referers = referers.iter();
+        headers.extend(referers.map(|value| (&b"referer"[..], value.as_bytes())));
+        let best = run(&headers, EVERY).1.best;
+        best.map_or(0.0, |best| best.score.score)
+    };
+    let alone = referers.iter().map(|referer| score(&[referer]));
+    (score(referers), alone.collect())
+}
+
+#[test]
+fn a_later_referer_keeps_the_finding_in_a_parameter_of_an_earlier_one() {
+    let found = "https://a.example/?select%27";
+    let base = "https://a.example/1(a=1alert(cat)--";
+    let clean = "https://a.example/;or";
+    let (every, alone) = scores("", &[found, base, clean]);
+    assert!(alone[0] > 0.0);
+    assert_eq!((every, &alone[1..]), (alone[0], &[0.0, 0.0][..]));
+}
+
+#[test]
+fn a_later_referer_keeps_the_finding_of_a_cookie() {
+    let (every, alone) = scores("a=cat", &["https://a.example/or(|/", "https://a.example/"]);
+    assert!(alone[1] > 0.0);
+    assert!(every >= alone[1], "{every} {alone:?}");
+}
+
+#[test]
+fn the_best_of_many_referers_is_the_best_that_one_has_alone() {
+    const PIECES: [&str; 14] = [
+        "/",
+        "union",
+        "'",
+        "1",
+        "or",
+        "(",
+        "|",
+        "?",
+        "select%27",
+        ";",
+        "cat",
+        "=",
+        "a",
+        "--",
+    ];
+    let mut random = Random(30);
+    let mut lists_with_a_finding = 0;
+    for _ in 0..3000 {
+        let referers: Vec<String> = (0..2 + random.below(3))
+            .map(|_| {
+                let pieces = (0..random.below(6)).map(|_| PIECES[random.below(PIECES.len())]);
+                format!("https://a.example/{}", pieces.collect::<String>())
+            })
+            .collect();
+        let referers: Vec<&str> = referers.iter().map(String::as_str).collect();
+        let (every, alone) = scores("", &referers);
+        let highest = alone.into_iter().fold(0.0, f64::max);
+        assert_eq!(every, highest, "{referers:?}");
+        lists_with_a_finding += usize::from(highest > 0.0);
+        // With a finding before them it is at least that.
+        let (every, alone) = scores("a=cat", &referers);
+        let highest = alone.into_iter().fold(0.0, f64::max);
+        assert!(every >= highest, "{referers:?}");
+    }
+    assert!(lists_with_a_finding > 300, "{lists_with_a_finding}");
+}
+
+#[test]
+fn the_best_of_two_authorization_values_counts_in_both_orders() {
+    let token = token(b"Bearer ", b"{\"alg\":\"none\"}");
+    let token: Header<'_> = (b"authorization", &token);
+    let alone = run(&[token], EVERY).1.best;
+    for low in ["Negotiate =.", "Negotiate cat", "Negotiate or(=="] {
+        let low: Header<'_> = (b"Authorization", low.as_bytes());
+        let best = run(&[low], EVERY).1.best.unwrap();
+        assert!(best.score.score < 9.0);
+        assert_eq!(run(&[low, token], EVERY).1.best, alone);
+        assert_eq!(run(&[token, low], EVERY).1.best, alone);
+    }
+}
+
+/// The finding of another header takes in the token, as it does without a repeated header.
+#[test]
+fn a_repeated_authorization_is_merged_into_another_finding() {
+    let token = token(b"Bearer ", b"{\"alg\":\"none\"}");
+    let other: Header<'_> = (b"accept", b"<script>");
+    let token: Header<'_> = (b"authorization", &token);
+    let usual: Header<'_> = (b"authorization", b"Basic YQ==");
+    let expected = run(&[other, token], Switches::CPP).1.best;
+    for headers in [[other, token, usual], [other, usual, token]] {
+        assert_eq!(run(&headers, EVERY).1.best, expected);
+    }
+}
+
+#[test]
+fn the_search_for_equal_values_counts_as_work() {
+    let limits = Limits {
+        work_bytes: 1 << 16,
+        ..Limits::default()
+    };
+    let run = |values: &[&str]| {
+        let engine = engine(EVERY, limits);
+        let headers: Vec<Header<'_>> = values
+            .iter()
+            .map(|value| (&b"x-note"[..], value.as_bytes()))
+            .collect();
+        let head = RequestHead {
+            method: b"GET",
+            uri: b"/<script>",
+            headers: &headers,
+        };
+        let mut seen = Seen::default();
+        let report = Inspection::head(&engine, &head, &mut seen).finish();
+        // What comes before the headers is examined in any case.
+        assert_eq!(seen.0[0].value, "/<script>");
+        assert!(report.best.is_some());
+        report
+    };
+    assert!(run(&["1", "2"].repeat(100)).is_complete());
+    let report = run(&["1", "2"].repeat(5000));
+    assert_eq!(report.gaps.len(), 1);
+    let gap = &report.gaps[0];
+    assert_eq!(
+        (gap.location, &*gap.name),
+        (Location::Header, &b"x-note"[..])
+    );
+    // Values that repeat the one before them need no search.
+    assert!(run(&["1"; 5000]).is_complete());
+    assert!(run(&[&[""; 5000][..], &["1", ""], &["1"; 5000]].concat()).is_complete());
 }
 
 #[test]
@@ -603,14 +736,18 @@ fn every_different_value_is_examined_once() {
     let mut random = Random(29);
     for _ in 0..500 {
         let names = ["x-a", "X-A", "x-b"];
-        let headers: Vec<_> = (0..random.below(9))
-            .map(|_| (names[random.below(3)], ["1", "2", "3"][random.below(3)]))
+        // Some differ only after eight bytes or in their length.
+        let values = ["", "1", "2", "12", "12345678", "123456781", "123456782"];
+        let headers: Vec<_> = (0..random.below(20))
+            .map(|_| (names[random.below(3)], values[random.below(values.len())]))
             .collect();
         let mut expected = Vec::new();
         for name in ["x-a", "x-b"] {
             for (other, value) in &headers {
                 let row = (name.to_owned(), (*value).to_owned());
-                if other.eq_ignore_ascii_case(name) && !expected.contains(&row) {
+                // An empty value is not examined.
+                let is_there = other.eq_ignore_ascii_case(name) && !value.is_empty();
+                if is_there && !expected.contains(&row) {
                     expected.push(row);
                 }
             }
@@ -684,7 +821,6 @@ fn a_header_with_a_strict_pattern_is_scanned_if_it_does_not_match() {
 }
 
 #[test]
-#[ignore = "needs a change in inspect.rs: it leaves out the host before the rules are asked"]
 fn host_is_scanned_with_none() {
     let headers: [Header<'_>; 1] = [(b"Host", b"shop.example")];
     let (found, _) = run(&headers, with_rules(CleanHeaders::None));

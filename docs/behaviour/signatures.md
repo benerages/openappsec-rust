@@ -286,12 +286,12 @@ The order of keywords does not reach the score. Lists are compared as sets.
 | `Strict` | the patterns below for three headers, those of the model for all others |
 | `None` | no value is clean. A name that is not in the list still has no answer |
 
-In the model, the patterns of these three headers accept every text without LF. With `Strict`, `P` is `\w[\w.-]*/\d[\d.]*`:
+In the model, the patterns of these three headers accept every text without LF. The strict patterns are compiled when the model is loaded. With `Strict`, `P` is `\w[\w.-]*/\d[\d.]*`:
 
 | Header | Pattern | Clean | Not clean |
 |---|---|---|---|
 | `forwarded` | `(?-u)\A[\w-]+=(?:"[\w.:\[\]-]*"\|[\w.:\[\]-]+)(?:\s*[;,]\s*[\w-]+=(?:"[\w.:\[\]-]*"\|[\w.:\[\]-]+))*\z` | `for=192.0.2.1;proto=https` | `for=1;x`, `for=../x` |
-| `surrogate-capability` | `(?-u)\A[\w.-]+=(?:"P(?: P)*"\|P)(?:\s*,\s*[\w.-]+=(?:"P(?: P)*"\|P))*\z` | `abc="ESI/1.0"` | `abc=../1.0` |
+| `surrogate-capability` | `(?-u)\A\w[\w.-]*=(?:"P(?: P)*"\|P)(?:\s*,\s*\w[\w.-]*=(?:"P(?: P)*"\|P))*\z` | `abc="ESI/1.0"` | `abc=../1.0`, `...=ESI/1.0` |
 | `x-operamini-phone` | `(?-u)\A[\w?.+-]*(?: [\w?.+-]+)? ?# ?[\w?.+-]*(?: [\w?.+-]+)*\z` | `Sony Ericsson # W810i` | more than two words before the `#` |
 
 `name_is_harmless(name)` is `good_header_name_re`. `without_agent_prefix` removes the match of `user_agent_prefix_re` once from the start of the value: for `pip/21.0.1 x` the rest is `x`.

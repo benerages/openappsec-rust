@@ -2,6 +2,7 @@
 //!
 //! The order of the values and all rules are in `docs/behaviour/request.md`.
 
+use std::collections::HashSet;
 use std::mem;
 use std::ops::Range;
 
@@ -11,14 +12,18 @@ use oas_decode::{
 };
 
 use crate::best::{Fixed, merge};
-use crate::headers::{Headers, Token, is_clean};
+use crate::headers::{Headers, Token, Values, is_clean};
 use crate::scanner::{Keys, Scanner};
 use crate::uri::{referer_path, segments, uri_parts};
-use crate::{Engine, Finding, Gap, NoTrace, Report, RequestHead, Trace};
+use crate::{CleanHeaders, Engine, Finding, Gap, NoTrace, Report, RequestHead, Trace};
 
 /// So many bytes of work count for a header and for a segment of a path, besides their length. A
 /// value takes time also if it is empty.
 const VALUE_WORK: usize = 4096;
+
+/// So many bytes of work count for the search for an equal value of a repeated header, besides the
+/// length of the value.
+const LOOKUP_WORK: usize = 32;
 
 /// What is the same for all values of a request.
 struct Setting<'a> {
@@ -72,8 +77,8 @@ impl<'a, T: Trace> Inspection<'a, T> {
         };
         inspection.read_content_type(&headers);
         inspection.uri(head.uri, Location::Url, Location::UrlParam);
-        for (name, value) in headers.iter() {
-            inspection.header(name, value);
+        for values in headers.by_name() {
+            inspection.headers(&values);
         }
         inspection
             .best_after_head
@@ -234,10 +239,52 @@ impl<'a, T: Trace> Inspection<'a, T> {
         self.scanner.has_hit_a_limit |= before;
     }
 
+    /// Examines the headers of one name. Equal values are examined once.
+    fn headers(&mut self, values: &Values<'_, '_>) {
+        let name = values.name();
+        let rules = self.setting.engine.switches.clean_headers;
+        if name == b"host" && rules != CleanHeaders::None {
+            return;
+        }
+        let are_several = values.are_several();
+        // Each value in it was counted as work, so the limit bounds the memory too.
+        let mut examined = HashSet::new();
+        for value in values.iter() {
+            if are_several {
+                let work = value.len().saturating_add(LOOKUP_WORK);
+                if let Err(kind) = self.budget.work(work) {
+                    self.scanner.add_limit(Location::Header, name, kind);
+                    return;
+                }
+                if !examined.insert(value) {
+                    continue;
+                }
+            }
+            // The segments of a referer can drop the best finding, and a token without a signature
+            // takes the score of the one it is merged into. So what earlier values gave is put
+            // aside. An earlier token can have been merged into the finding of another header.
+            let earlier = self.scanner.best.take_if(|best| {
+                let is_of_token = name == b"authorization"
+                    && best.location == Location::Header
+                    && best.name.starts_with(name);
+                (are_several && name == b"referer") || is_of_token
+            });
+            self.header(name, value);
+            let best = &mut self.scanner.best;
+            if let Some(earlier) = earlier
+                && best
+                    .as_ref()
+                    .is_none_or(|best| best.score.score <= earlier.score.score)
+            {
+                *best = Some(earlier);
+            }
+        }
+    }
+
     /// Examines a header. The name is in lower case.
     fn header(&mut self, name: &[u8], value: &[u8]) {
         let location = Location::Header;
-        if name == b"host" || !self.begin_value(location, name, name.len()) {
+        if !self.begin_value(location, name, name.len()) {
             return;
         }
         match name {

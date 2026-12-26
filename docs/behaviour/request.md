@@ -62,7 +62,7 @@ This happens if there is a best finding, its score is not 0, its location is thi
 
 | Name (whole, any case) | Action |
 |---|---|
-| `host` | not examined |
+| `host` | not examined. With `CleanHeaders::None`: the value |
 | `cookie` | see below |
 | `referer` | see below |
 | `authorization` | see below |
@@ -80,7 +80,7 @@ The value of a header has the location `header` and the name of the header. An e
 | `x-newrelic-id`, `x-newrelic-transaction` | if `base64::replace` leaves no text, and exactly one run was decoded or deleted |
 | else | no |
 
-With `CleanHeaders::None` no header is clean, also not the two of the second row. `host` is not examined with any value of the switch.
+With `CleanHeaders::None` no header is clean, also not the two of the second row, and `host` is examined like any other header.
 
 **`cookie`** goes to `UrlEncoded` with the separator `;`, without decoding. The location is `cookie`. An empty header gives no value. White space before the name of a cookie does not belong to the name, so `a=1; b=2` gives `a` and `b`.
 
@@ -112,9 +112,11 @@ Names that differ only in case are the same name. The switch `HeaderValues` has 
 | `Every` | each value, as if it were the only one of its name. The values of one name come in the order of the request |
 
 - With `Every`, two equal values of one name are examined once, at the place of the first one. The bytes are compared as they are.
+- The search for an equal value counts 32 bytes of work besides the length of the value, for each value of a repeated name. A value that equals the one before it is left out first and counts nothing. If the limit for work is hit in the search, the other values of this name are not examined, and the report has a gap for it.
 - What needs one value for the whole request takes the last one with both values of the switch: the content type for the body, and host and referer for the key of the learned state.
 - Each value that is examined counts as work like a header of its own. A request without a repeated name gives the same report with `Last` and `Every`.
-- The segments of a path are examined if the best finding so far has the location `referer`. With `Every` this can be the finding of an earlier referer. If the segments of the later one have no finding, the finding of the earlier one is dropped.
+- If more than one referer is examined, the best finding so far is put aside before each one, wherever it comes from. Afterwards it is the best one again, unless the referer gave a higher score. So the segments of a referer drop only its own finding. A single referer is examined as with `Last`.
+- The best finding of an earlier `authorization` is put aside in the same way before the next value. So a token without a signature is not merged into it, and the higher score counts. The finding of another header is not put aside: the token is merged into it as with `Last`.
 
 ## Body
 

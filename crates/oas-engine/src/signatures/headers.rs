@@ -1,9 +1,5 @@
 //! Headers that need no scan.
 
-use std::sync::LazyLock;
-
-use regex::bytes::Regex;
-
 use crate::{CleanHeaders, Signatures};
 
 /// A longer value is never clean. Entry `clean-header-length`.
@@ -20,7 +16,7 @@ macro_rules! product {
 macro_rules! capability {
     () => {
         concat!(
-            r#"[\w.-]+=(?:""#,
+            r#"\w[\w.-]*=(?:""#,
             product!(),
             "(?: ",
             product!(),
@@ -31,31 +27,27 @@ macro_rules! capability {
     };
 }
 
-/// These take the place of the patterns of the model with `CleanHeaders::Strict`. They are compiled
-/// once for the whole process.
-static STRICT: LazyLock<[(&str, Option<Regex>); 3]> = LazyLock::new(|| {
-    [
-        (
-            "forwarded",
-            r#"(?-u)\A[\w-]+=(?:"[\w.:\[\]-]*"|[\w.:\[\]-]+)(?:\s*[;,]\s*[\w-]+=(?:"[\w.:\[\]-]*"|[\w.:\[\]-]+))*\z"#,
+/// These take the place of the patterns of the model with `CleanHeaders::Strict`.
+pub(crate) const STRICT: [(&str, &str); 3] = [
+    (
+        "forwarded",
+        r#"(?-u)\A[\w-]+=(?:"[\w.:\[\]-]*"|[\w.:\[\]-]+)(?:\s*[;,]\s*[\w-]+=(?:"[\w.:\[\]-]*"|[\w.:\[\]-]+))*\z"#,
+    ),
+    (
+        "surrogate-capability",
+        concat!(
+            r"(?-u)\A",
+            capability!(),
+            r"(?:\s*,\s*",
+            capability!(),
+            r")*\z"
         ),
-        (
-            "surrogate-capability",
-            concat!(
-                r"(?-u)\A",
-                capability!(),
-                r"(?:\s*,\s*",
-                capability!(),
-                r")*\z"
-            ),
-        ),
-        (
-            "x-operamini-phone",
-            r"(?-u)\A[\w?.+-]*(?: [\w?.+-]+)? ?# ?[\w?.+-]*(?: [\w?.+-]+)*\z",
-        ),
-    ]
-    .map(|(name, pattern)| (name, Regex::new(pattern).ok()))
-});
+    ),
+    (
+        "x-operamini-phone",
+        r"(?-u)\A[\w?.+-]*(?: [\w?.+-]+)? ?# ?[\w?.+-]*(?: [\w?.+-]+)*\z",
+    ),
+];
 
 impl Signatures {
     /// Whether the value is one that the header usually has. `None`: there is no rule. The case of
@@ -68,10 +60,9 @@ impl Signatures {
             return Some(false);
         }
         if rules == CleanHeaders::Strict
-            && let Some((_, strict)) = STRICT.iter().find(|(name, _)| name == header)
+            && let Some(strict) = self.singles.strict_headers.get(header.as_str())
         {
-            // Without a pattern nothing is clean.
-            return Some(strict.as_ref().is_some_and(|strict| strict.is_match(value)));
+            return Some(strict.is_match(value));
         }
         Some(pattern.is_match(value))
     }

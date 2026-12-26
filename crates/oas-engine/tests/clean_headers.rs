@@ -84,6 +84,10 @@ fn strict_scans_other_values() {
         ("surrogate-capability", ""),
         ("surrogate-capability", "abc=../1.0"),
         ("surrogate-capability", "abc=\"../1.0\""),
+        // A device of dots or dashes only.
+        ("surrogate-capability", "...=ESI/1.0"),
+        ("surrogate-capability", "-=ESI/1.0"),
+        ("surrogate-capability", "a=ESI/1.0, ..=ESI/1.0"),
         ("surrogate-capability", "abc=ESI"),
         ("surrogate-capability", "abc=ESI/1.0 ESI/1.0"),
         ("surrogate-capability", "abc=\"ESI/1.0\"\n"),

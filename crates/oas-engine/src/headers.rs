@@ -21,9 +21,6 @@ struct Header<'a> {
     /// In lower case.
     name: Vec<u8>,
     value: &'a [u8],
-    /// An earlier header has the same name and value. It is not examined again, but it can still be
-    /// the last one of its name.
-    is_repeat: bool,
 }
 
 impl<'a> Headers<'a> {
@@ -33,7 +30,6 @@ impl<'a> Headers<'a> {
             .map(|(name, value)| Header {
                 name: name.to_ascii_lowercase(),
                 value,
-                is_repeat: false,
             })
             .collect();
         // Equal names stay in their order.
@@ -46,7 +42,12 @@ impl<'a> Headers<'a> {
                 }
                 is_same
             }),
-            HeaderValues::Every => mark_repeats(&mut sorted),
+            // The last value stays the last one.
+            HeaderValues::Every => {
+                sorted.dedup_by(|header, kept| {
+                    header.name == kept.name && are_equal(header.value, kept.value)
+                });
+            }
         }
         Self(sorted)
     }
@@ -58,28 +59,35 @@ impl<'a> Headers<'a> {
         (header.name == name).then_some(header.value)
     }
 
-    /// The headers to examine.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &'a [u8])> {
-        let headers = self.0.iter().filter(|header| !header.is_repeat);
-        headers.map(|header| (&*header.name, header.value))
+    /// The headers of each name, in the order of the names.
+    pub(crate) fn by_name(&self) -> impl Iterator<Item = Values<'_, 'a>> {
+        let groups = self.0.chunk_by(|one, other| one.name == other.name);
+        groups.map(Values)
     }
 }
 
-/// Marks each header that has the name and the value of an earlier one. It sorts one reference for
-/// each header of a repeated name, so it copies no value and does not compare each with each.
-fn mark_repeats(sorted: &mut [Header<'_>]) {
-    for of_one_name in sorted.chunk_by_mut(|one, other| one.name == other.name) {
-        // Most names are there only once.
-        if of_one_name.len() > 1 {
-            let mut by_value: Vec<_> = of_one_name.iter_mut().collect();
-            // Equal values stay in their order, so the first one is not marked.
-            by_value.sort_by_key(|header| header.value);
-            let mut before = None;
-            for header in by_value {
-                header.is_repeat = before == Some(header.value);
-                before = Some(header.value);
-            }
-        }
+/// The comparison of two empty slices can take much longer than that of two short ones, so they are
+/// not compared. There can be a million of them.
+fn are_equal(one: &[u8], other: &[u8]) -> bool {
+    one.len() == other.len() && (one.is_empty() || one == other)
+}
+
+/// The headers of one name, in the order of the request. No value repeats the one before it.
+pub(crate) struct Values<'h, 'a>(&'h [Header<'a>]);
+
+impl<'h, 'a> Values<'h, 'a> {
+    /// In lower case.
+    pub(crate) fn name(&self) -> &'h [u8] {
+        self.0.first().map_or(b"", |header| &header.name)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.0.iter().map(|header| header.value)
+    }
+
+    /// Whether there are two different values.
+    pub(crate) fn are_several(&self) -> bool {
+        self.0.len() > 1
     }
 }
 

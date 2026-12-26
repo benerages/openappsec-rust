@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use crate::LoadError;
 use crate::sample_type::PATTERNS;
 use crate::signatures::gate::Tables;
+use crate::signatures::headers::STRICT;
 use crate::signatures::translate::{Pattern, Translated, compile, group_name, translate};
 use crate::signatures::{List, PatternId};
 
@@ -75,6 +76,8 @@ pub(crate) struct Singles {
     pub binary_keywords: Regex,
     /// By the name of the header.
     pub headers: BTreeMap<String, Pattern>,
+    /// By the name of the header. They are used with `CleanHeaders::Strict`.
+    pub strict_headers: BTreeMap<&'static str, Regex>,
     /// By the name of the type.
     pub sample_types: BTreeMap<String, Pattern>,
     /// By the name of a pattern.
@@ -147,6 +150,7 @@ impl Signatures {
             magic_binary: entry_pattern(model, "format_magic_binary_re")?,
             binary_keywords: entry_pattern(model, "binary_data_kw_filter")?,
             headers: named_patterns(model, "headers_re")?,
+            strict_headers: strict_headers()?,
             sample_types: sample_types(model)?,
             attack_types: attack_types(model)?,
         };
@@ -626,6 +630,21 @@ fn entry_pattern(model: &Value, name: &'static str) -> Result<Regex, LoadError> 
     single(name, pcre2.ok_or_else(|| wrong_form(name))?)
 }
 
+/// These patterns are for our own engine, so they are not translated.
+fn strict_headers() -> Result<BTreeMap<&'static str, Regex>, LoadError> {
+    let patterns = STRICT.into_iter().enumerate();
+    let patterns = patterns.map(|(index, (name, pattern))| {
+        let error = |reason| LoadError::Pattern {
+            list: "strict_headers".to_owned(),
+            index,
+            name: name.to_owned(),
+            reason,
+        };
+        Ok((name, compile(name, pattern).map_err(error)?))
+    });
+    patterns.collect()
+}
+
 /// An entry with a pattern for each key.
 fn named_patterns(
     model: &Value,
@@ -707,6 +726,10 @@ mod tests {
         assert_eq!(response_patterns().count(), 364);
         let singles = &SIGNATURES.singles;
         assert_eq!(singles.headers.len(), 34);
+        assert_eq!(singles.strict_headers.len(), 3);
+        for name in singles.strict_headers.keys() {
+            assert!(singles.headers.contains_key(*name), "{name}");
+        }
         assert_eq!(singles.sample_types.len(), 11);
         assert_eq!(singles.attack_types.len(), 1516);
         let types = &singles.attack_types["code_execution_fast_reg_0"];
