@@ -18,7 +18,8 @@ pub struct Limits {
     pub layers: u8,
     /// Bytes the decoders produce.
     pub output_bytes: u64,
-    /// Output bytes per input byte, once there are more than 64 KiB of output.
+    /// Output bytes for each byte of its base, see `Budget::give`, once there are more than 64 KiB
+    /// of output.
     pub ratio: u32,
     /// Bytes looked at, counted again each time.
     pub work_bytes: u64,
@@ -57,6 +58,8 @@ pub struct Budget {
     input: u64,
     /// Counted before `begin_body`.
     input_of_head: u64,
+    /// Bytes counted by `give`.
+    given: u64,
     output: u64,
     /// Bytes counted by `repeat`.
     repeated: u64,
@@ -93,6 +96,7 @@ impl Budget {
             },
             input: 0,
             input_of_head: 0,
+            given: 0,
             output: 0,
             repeated: 0,
             work: 0,
@@ -123,10 +127,17 @@ impl Budget {
     }
 
     /// From here on the body is read. `body_bytes` holds for the head and for the body, each alone.
-    /// All other counters go on, and `ratio` depends on the input of both.
+    /// All other counters go on, and the base of `ratio` is taken from both.
     pub fn begin_body(&mut self) {
         self.input_of_head = self.input_of_head.saturating_add(self.input);
         self.input = 0;
+    }
+
+    /// Counts the bytes of a value that `Deep` gets. A decoder counts them as input only if it gets
+    /// them too, so they are the base of `ratio` where they are more. They are no input for
+    /// `body_bytes`. Call it before `output` for the same bytes.
+    pub(crate) fn give(&mut self, n: usize) {
+        self.given = self.given.saturating_add(bytes(n));
     }
 
     /// Counts `data` as input and as work, in an inner layer only as work. Returns the part that
@@ -161,8 +172,10 @@ impl Budget {
         }
         let limit = self.limits.output_bytes.saturating_sub(self.repeated);
         let result = add(&mut self.output, bytes(n), limit, LimitKind::Output).and_then(|()| {
+            // Not the sum, because most bytes are in both.
             let input = self.input.saturating_add(self.input_of_head);
-            let allowed = input.saturating_mul(u64::from(self.limits.ratio));
+            let base = input.max(self.given);
+            let allowed = base.saturating_mul(u64::from(self.limits.ratio));
             if self.output > RATIO_FREE_BYTES && self.output > allowed {
                 Err(LimitKind::Ratio)
             } else {

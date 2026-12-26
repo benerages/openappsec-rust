@@ -272,6 +272,8 @@ impl Deep {
 
     /// One part of the value of the caller.
     fn examine(&mut self, cut: Cut, env: &mut Env<'_>) {
+        // For each part and not in `push`, so that the cut of the input changes nothing.
+        env.budget.give(cut.bytes.len());
         if self.open.is_empty() {
             let own = mem::take(&mut self.own);
             let has_base = matches!(

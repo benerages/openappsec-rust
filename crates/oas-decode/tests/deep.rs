@@ -1449,6 +1449,88 @@ fn every_cut_gives_the_same_leaves() {
     );
 }
 
+/// A text that `base64` makes `length` bytes long.
+fn words(length: usize) -> Vec<u8> {
+    let bytes = b"word ".iter().copied().cycle();
+    bytes.take(length / 4 * 3).collect()
+}
+
+#[test]
+fn a_value_that_gets_shorter_does_not_hit_the_ratio() {
+    let header = at(Header, "x-a");
+    for length in [66_668, 120_000, 800_000] {
+        let decoded = words(length);
+        let value = base64(&decoded);
+        assert_eq!(value.len(), length);
+        for at in [BODY, header] {
+            // `found` expects that the value is complete.
+            let found = at.found(&value);
+            // The middle parts of a body are not decoded, see step 4.
+            if length < 2 * PART || at.location == Header {
+                let joined: Vec<u8> = found.into_iter().flat_map(|leaf| leaf.value).collect();
+                assert!(joined == decoded, "{:?}, {length} bytes", at.location);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_value_that_grows_in_layers_hits_the_ratio() {
+    let of_length = |mib: usize| gzip(&vec![b'a'; mib * 1024 * 1024]);
+    let twice = gzip(&of_length(8));
+    assert!(twice.len() < 200, "{}", twice.len());
+    for value in [of_length(1), of_length(8), twice] {
+        let (_, outcome) = BODY.limited(&value, Limits::default());
+        assert_eq!(outcome, Incomplete(LimitKind::Ratio), "{}", value.len());
+    }
+}
+
+#[test]
+fn the_ratio_does_not_depend_on_cuts_around_65536_bytes() {
+    let mut random = Random(26);
+    let (mut complete, mut hit) = (0, 0);
+    for round in 0..400 {
+        // One to three parts, and lengths at which a part is just full.
+        let length = PART * (1 + round % 3) + random.pick(&[0, 4, 8, 20_000]);
+        // Base64 gets shorter. Pairs inside pairs grow while they are read.
+        let value = if random.below(2) == 0 {
+            base64(&words(length)).into_bytes()
+        } else {
+            let pairs = format!("a=x%3D{}%26y%3D2&", "word".repeat(200)).into_bytes();
+            pairs.into_iter().cycle().take(length).collect()
+        };
+        let limits = Limits {
+            ratio: random.below(3) as u32,
+            ..Limits::default()
+        };
+        let at = random.pick(&[BODY, param()]);
+        let mut budget = Budget::new(limits);
+        let whole = at.pieces([&*value], &mut budget);
+        let near = |random: &mut Random| {
+            let end = PART * (1 + random.below(3));
+            (end + random.below(9) - 4).min(value.len())
+        };
+        let mut cuts = [0; 6].map(|_| near(&mut random));
+        cuts.sort_unstable();
+        let (mut pieces, mut from) = (Vec::new(), 0);
+        for to in cuts.into_iter().chain([value.len()]) {
+            pieces.push(&value[from..to]);
+            from = to;
+        }
+        let mut other = Budget::new(limits);
+        assert!(whole == at.pieces(pieces, &mut other), "{length}: {cuts:?}");
+        assert_eq!(format!("{budget:?}"), format!("{other:?}"));
+        match whole.1 {
+            Incomplete(kind) => {
+                assert_eq!(kind, LimitKind::Ratio);
+                hit += 1;
+            }
+            _ => complete += 1,
+        }
+    }
+    assert!(complete > 100 && hit > 50, "{complete} {hit}");
+}
+
 #[test]
 fn each_open_layer_and_level_is_closed() {
     let mut random = Random(23);
