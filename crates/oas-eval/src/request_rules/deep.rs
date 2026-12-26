@@ -56,7 +56,7 @@ const XML_AFTER_ERROR: &str = "xml-after-error";
 const XML_REFERENCE_KEPT: &str = "xml-reference-kept";
 
 /// All ids that a request can show.
-pub(super) const OF_VALUES: [&str; 18] = [
+pub(super) const OF_VALUES: [&str; 19] = [
     DEPTH_LOST,
     EIGHTH_LAYER,
     EMPTY_PART,

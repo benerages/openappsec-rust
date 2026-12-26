@@ -36,7 +36,7 @@ impl<'a> Headers<'a> {
         sorted.sort_by(|one, other| one.name.cmp(&other.name));
         match which {
             HeaderValues::Last => sorted.dedup_by(|header, kept| {
-                let is_same = header.name == kept.name;
+                let is_same = are_equal(&header.name, &kept.name);
                 if is_same {
                     kept.value = header.value;
                 }
@@ -45,7 +45,7 @@ impl<'a> Headers<'a> {
             // The last value stays the last one.
             HeaderValues::Every => {
                 sorted.dedup_by(|header, kept| {
-                    header.name == kept.name && are_equal(header.value, kept.value)
+                    are_equal(&header.name, &kept.name) && are_equal(header.value, kept.value)
                 });
             }
         }
@@ -61,7 +61,9 @@ impl<'a> Headers<'a> {
 
     /// The headers of each name, in the order of the names.
     pub(crate) fn by_name(&self) -> impl Iterator<Item = Values<'_, 'a>> {
-        let groups = self.0.chunk_by(|one, other| one.name == other.name);
+        let groups = self
+            .0
+            .chunk_by(|one, other| are_equal(&one.name, &other.name));
         groups.map(Values)
     }
 }

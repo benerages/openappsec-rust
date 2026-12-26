@@ -13,7 +13,8 @@ use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
 use oas_decode::{
-    Budget, FileType, Leaf, LimitKind, Limits, Location, LongValues, Outcome, PartHeaders, SampleType, Skipped, TypeSet,
+    Budget, FileType, Leaf, LimitKind, Limits, Location, LongValues, Outcome, PartHeaders,
+    SampleType, Skipped, TypeSet,
 };
 use oas_engine::{
     Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Inspection, Learned, Model,
