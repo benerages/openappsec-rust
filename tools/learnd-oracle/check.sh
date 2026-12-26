@@ -13,13 +13,17 @@ done
 [ $# -gt 0 ] || set -- "$here/small" "$here/texts"
 answers=${OUT:-$(mktemp -d)}
 failed=0
+checked=0
 for directory in "$@"; do
+  before=$checked
   for file in "$directory"/*.steps.jsonl "$directory"/*.cases.jsonl; do
     [ -e "$file" ] || continue
     name=$(basename "$file" .jsonl)
     case $name in *.steps) program=learning-oracle ;; *) program=tuning-oracle ;; esac
     "$programs/$program" < "$file" > "$answers/${name%.*}.answers.jsonl"
     python3 -I "$here/compare.py" "${file%.*.jsonl}.answers.jsonl" "$answers/${name%.*}.answers.jsonl" || failed=1
+    checked=$((checked + 1))
   done
+  [ "$checked" -gt "$before" ] || { echo "$directory has no steps and no cases"; failed=1; }
 done
 exit "$failed"

@@ -9,5 +9,13 @@ programs=$(mktemp -d)
 "$oracle/build.sh" "$programs"
 failed=0
 "$oracle/check.sh" "$programs" || failed=1
+# with one wrong level the check has to fail
+wrong=$(mktemp -d)
+cp "$oracle"/small/01-*.jsonl "$wrong"
+sed -i 's/"value":25/"value":24/' "$wrong"/*.answers.jsonl
+if "$oracle/check.sh" "$programs" "$wrong" > "$OUT/wrong-level.txt"; then
+  echo "a wrong level was not found"
+  failed=1
+fi
 "$oracle/services.py" "$OUT" || failed=1
 exit "$failed"

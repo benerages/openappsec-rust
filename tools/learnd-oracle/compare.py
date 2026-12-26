@@ -33,9 +33,13 @@ def ordered(answer):
     return "value" in answer and "encoding" not in answer
 
 
+def integer(text):
+    return -0.0 if text == "-0" else int(text)
+
+
 def read(path):
     with open(path, encoding="utf-8") as lines:
-        return [json.loads(line) for line in lines]
+        return [json.loads(line, parse_int=integer) for line in lines]
 
 
 expected, actual = read(sys.argv[1]), read(sys.argv[2])

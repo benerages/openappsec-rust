@@ -13,6 +13,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
+from xml.etree import ElementTree
 
 STORAGE = "ghcr.io/benerages/openappsec-smartsync-shared-files:1.1.38-4"
 SYNC = "ghcr.io/benerages/openappsec-smartsync:1.1.38-5"
@@ -192,8 +194,48 @@ def restart():
     fact("files one life after the restart", files(name), ["T/", "T/remote/", "T/remote/x", "remote/", "remote/x"])
 
 
+def meaning(value):
+    """The order of a list does not count here."""
+    if isinstance(value, dict):
+        return {name: meaning(part) for name, part in value.items()}
+    return sorted(map(meaning, value), key=json.dumps) if isinstance(value, list) else value
+
+
+def names(storage_port, sync_port):
+    """Play texts/09-names, each sequence with a tenant of its own, and compare the files with the same answers."""
+    before, assets = {}, {}
+    recorded = os.path.join(os.path.dirname(os.path.abspath(__file__)), "texts", "09-names.")
+    with open(recorded + "steps.jsonl", encoding="utf-8") as lines:
+        steps = [json.loads(line) for line in lines]
+    with open(recorded + "answers.jsonl", encoding="utf-8") as lines:
+        answers = [json.loads(line) for line in lines]
+    own = lambda step, path: path.replace("T/", f"T{step['id']}/", 1)
+    for step in steps:
+        tenant = f"X-Tenant-Id: T{step['id']}"
+        if "put" in step:
+            path, text = own(step, step["put"]["path"]), step["put"]["text"]
+            before.setdefault(step["id"], {})[path] = text
+            request(storage_port, "PUT", "/api/" + urllib.parse.quote(path), tenant, body=text.encode())
+        else:
+            job = step["sync"]
+            assets[step["id"]] = job["asset"]
+            request(sync_port, "POST", "/api/sync", tenant, body=json.dumps(
+                {"assetId": job["asset"], "type": job["type"], "windowId": job["window"]}).encode())
+    time.sleep(3)
+    for answer in answers:
+        number, tenant = answer["id"], f"X-Tenant-Id: T{answer['id']}"
+        want = {path: "as before" for path in before[number]}
+        want.update({own(answer, path): meaning(value) for path, _, value in answer["answers"][0]["written"]})
+        listed = ElementTree.fromstring(request(storage_port, "GET", f"/api/?prefix=T{number}/", tenant)["body"])
+        after = {}
+        for path in (key.text for key in listed.iter("Key")):
+            text = request(storage_port, "GET", "/api/" + urllib.parse.quote(path), tenant)["body"]
+            after[path] = "as before" if text == before[number].get(path) else meaning(json.loads(text))
+        fact(f"sync of the asset {assets[number]}: files", after, want)
+
+
 def sync():
-    start("learnd-files", STORAGE)
+    storage_port, = start("learnd-files", STORAGE)
     port, _ = start("learnd-sync", SYNC, environment=["SHARED_STORAGE_HOST=learnd-files"], ports=(80, 8080), files="/tmp/cp:mode=1777")
     error_of = lambda code, text: {"Path": "/api/sync", "Code": code, "Message": text}
 
@@ -215,6 +257,7 @@ def sync():
     fact("sync GET /api/sync", [*short(answer), answer["headers"].get("Allow")], [405, None, "", None])
     fact("sync GET /configuration/other", short(request(port, "GET", "/configuration/other")),
          [404, JSON, error("108-000", "Requested configuration key is not set")])
+    names(storage_port, port)
     stop("sync", "learnd-sync", port)
     keys = ("server.port", "server.timeout", "flock.ttl", "log.level", "appsec.mode")
     settings = {}
