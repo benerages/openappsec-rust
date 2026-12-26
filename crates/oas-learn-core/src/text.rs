@@ -270,7 +270,7 @@ impl Groups {
 }
 
 /// Joins two sorted lists.
-fn join(all: &mut Vec<TextId>, mut more: Vec<TextId>) {
+fn join<T: Copy + Ord>(all: &mut Vec<T>, mut more: Vec<T>) {
     if more.len() > all.len() {
         mem::swap(all, &mut more);
     }
@@ -281,5 +281,102 @@ fn join(all: &mut Vec<TextId>, mut more: Vec<TextId>) {
     if !in_order {
         // Two sorted parts: this sort finds them and works in linear time.
         all.sort();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+mod tests {
+    use std::cell::Cell;
+    use std::cmp::Ordering;
+    use std::collections::BTreeSet;
+
+    use super::join;
+
+    /// A number that counts how often it is compared.
+    #[derive(Clone, Copy)]
+    struct Counted<'a>(u32, &'a Cell<usize>);
+
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.1.set(self.1.get() + 1);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other) == Ordering::Equal
+        }
+    }
+
+    impl Eq for Counted<'_> {}
+
+    #[test]
+    fn a_short_list_does_not_go_through_a_long_one() {
+        const LONG: u32 = 10_000;
+        const FILES: u32 = 1_000;
+        // One number comes with each file: before all others, in the middle, a known one, after all.
+        let shapes: [(&str, fn(u32) -> u32); 4] = [
+            ("before", |file| FILES - file),
+            ("middle", |file| 100_000 + 2 * file + 1),
+            ("known", |file| 100_000 + 2 * file),
+            ("after", |file| 1_000_000 + file),
+        ];
+        for (name, number) in shapes {
+            let steps = Cell::new(0);
+            let mut all: Vec<_> = (0..LONG)
+                .map(|n| Counted(100_000 + 2 * n, &steps))
+                .collect();
+            for file in 0..FILES {
+                join(&mut all, vec![Counted(number(file), &steps)]);
+            }
+            let steps = steps.get();
+            // Two searches in at most 11,000 numbers for each file.
+            assert!(steps <= 40 * FILES as usize, "{name}: {steps}");
+
+            let expected: BTreeSet<_> = (0..LONG)
+                .map(|n| 100_000 + 2 * n)
+                .chain((0..FILES).map(number))
+                .collect();
+            assert!(all.iter().map(|n| n.0).eq(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn joined_lists_are_the_sorted_union() {
+        let check = |a: &BTreeSet<u32>, b: &BTreeSet<u32>| {
+            let mut all: Vec<_> = a.iter().copied().collect();
+            join(&mut all, b.iter().copied().collect());
+            assert!(all.iter().eq(a.union(b)), "{a:?} and {b:?} give {all:?}");
+        };
+        // Each pair of sets of the numbers 0 to 5: empty, equal, all before, all after, mixed.
+        let sets: Vec<BTreeSet<u32>> = (0_u32..64)
+            .map(|bits| (0..6).filter(|n| bits >> n & 1 == 1).collect())
+            .collect();
+        for a in &sets {
+            for b in &sets {
+                check(a, b);
+            }
+        }
+        // Longer lists with numbers that are the same in each run.
+        let mut state = 1_u64;
+        let mut below = |end: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005);
+            state = state.wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((state >> 33) % end).unwrap()
+        };
+        for _ in 0..2_000 {
+            let end = u64::from(below(300) + 1);
+            let mut set = || (0..below(200)).map(|_| below(end)).collect();
+            let (a, b) = (set(), set());
+            check(&a, &b);
+        }
     }
 }
