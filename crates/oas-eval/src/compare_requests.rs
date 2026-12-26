@@ -15,12 +15,12 @@ use oas_decode::{
     Budget, ContentType, Leaf, LimitKind, Limits, Location, Outcome, Skipped, Window, detect,
 };
 use oas_engine::{
-    Cause, Confidence, Engine, FieldExceptions, FieldRule, FieldScore, Finding, Findings, Hit,
-    Learned, Model, NoExceptions, NothingLearned, Phase, Reason, RequestExceptions, RequestHead,
-    Sample, Scan, ScanOf, Scratch, SkipReason, Stage, Switches, Threat, Trace, Verdict, scan,
-    score_field,
+    Cause, Confidence, Engine, Evidence, FieldExceptions, FieldRule, FieldScore, Finding, Findings,
+    Hit, Learned, Model, NoExceptions, NothingLearned, Phase, Reason, RequestExceptions,
+    RequestHead, Sample, Scan, ScanOf, Scratch, SkipReason, Stage, Switches, Threat, Trace,
+    Verdict, evaluate, normalise_uri, scan, score_field,
 };
-use oas_learn::{AssetState, Client, CommitMode, process};
+use oas_learn::{AssetState, Client, CommitMode, commit, process};
 
 use crate::compare::Allowed;
 use crate::judge::rules;
@@ -948,11 +948,16 @@ impl<'a> Setup<'a> {
     }
 }
 
-/// Inspects a request with a new state, as the C++ tool does.
+/// Inspects a request with this state and changes it, as the C++ tool does.
 ///
 /// The user limits are no part of the inspection. So their result is taken from the answer of C++:
 /// a request that they end is blocked or accepted here too, and at the same place.
-pub(crate) fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>) -> Recorded {
+pub(crate) fn record(
+    case: &RequestCase,
+    cpp: &OracleRequest,
+    setup: &Setup<'_>,
+    state: &mut AssetState,
+) -> Recorded {
     let policy = setup.policy.map(|policy| policy.for_case(case));
     let exceptions: &dyn FieldExceptions = match &policy {
         Some(policy) => policy,
@@ -990,13 +995,24 @@ pub(crate) fn record(case: &RequestCase, cpp: &OracleRequest, setup: &Setup<'_>)
         values: Vec::new(),
         body: &fields,
     };
+    // C++ does not judge a request any more that such a limit has ended, so the state stays too.
+    let ended_in_body = cpp.stage2.end.is_none()
+        && matches!(
+            cpp.limits.body,
+            Some(LimitAction::Drop | LimitAction::Accept)
+        );
+    let is_ended = |phase| user_limit.is_some() || (ended_in_body && phase == Phase::Final);
     let mut of_request = |phase| match (&policy, phase) {
+        (_, phase) if is_ended(phase) => RequestExceptions {
+            accept: true,
+            ..RequestExceptions::default()
+        },
         (None, _) => RequestExceptions::default(),
         (Some(policy), Phase::AfterHeaders) => policy.for_request(&head),
         (Some(policy), Phase::Final) => policy.with_body(&head, &fields.borrow()),
     };
     let processed = process(
-        &mut AssetState::new(),
+        state,
         &engine,
         &Client {
             source: case.client(),
@@ -1202,15 +1218,138 @@ pub fn compare_request_with(
     setup: &Setup<'_>,
     up_to: Level,
 ) -> Compared {
-    let recorded = record(case, cpp, setup);
+    let recorded = record(case, cpp, setup, &mut AssetState::new());
+    compare_with(&recorded, case, cpp, allowed, setup, up_to)
+}
+
+fn compare_with(
+    recorded: &Recorded,
+    case: &RequestCase,
+    cpp: &OracleRequest,
+    allowed: &Allowed,
+    setup: &Setup<'_>,
+    up_to: Level,
+) -> Compared {
     let replay = || replay(case, cpp, setup);
     let rules = Listed { allowed, setup };
     Compared {
-        result: compare_recorded(case, cpp, &recorded, up_to, &rules, &replay),
+        result: compare_recorded(case, cpp, recorded, up_to, &rules, &replay),
         verdicts: recorded.verdicts,
-        has_joined_parts: has_joined_parts(cpp, &recorded),
-        has_doubtful_parts: has_doubtful_parts(cpp, &recorded),
+        has_joined_parts: has_joined_parts(cpp, recorded),
+        has_doubtful_parts: has_doubtful_parts(cpp, recorded),
     }
+}
+
+/// Compares requests whose state goes on from one to the next. Only `critical` is compared: it
+/// decides which requests are examined to the end.
+///
+/// After a listed difference the states can differ, and then later requests have other numbers. To
+/// tell these from a difference of their own, there is a second state. It gets what C++ found in
+/// each request, so it has to be the one of C++.
+#[derive(Debug, Default)]
+pub struct Sequence {
+    ours: AssetState,
+    of_cpp: AssetState,
+}
+
+impl Sequence {
+    /// Like [`compare_request_with`], for the next request. `true`: the request differs only
+    /// because the state does. The result is then the one with the state of C++, and the verdicts
+    /// are those with our own.
+    pub fn compare(
+        &mut self,
+        case: &RequestCase,
+        cpp: &OracleRequest,
+        allowed: &Allowed,
+        setup: &Setup<'_>,
+        up_to: Level,
+    ) -> (Compared, bool) {
+        let run = |state: &mut AssetState| {
+            let mut recorded = record(case, cpp, setup, state);
+            recorded.verdicts = Verdicts {
+                critical: recorded.verdicts.critical,
+                ..Verdicts::default()
+            };
+            compare_with(&recorded, case, cpp, allowed, setup, up_to)
+        };
+        let differs = |result: &RequestResult| {
+            matches!(
+                result,
+                RequestResult::Differs { .. } | RequestResult::NearThreshold
+            )
+        };
+        let mut compared = run(&mut self.ours);
+        let mut follows = false;
+        if differs(&compared.result) {
+            let result = run(&mut self.of_cpp.clone()).result;
+            follows = !differs(&result);
+            compared.result = result;
+        }
+        if let Some(at) = follow(&mut self.of_cpp, case, cpp)
+            && up_to >= Level::Stage2
+        {
+            let first = Level::Stage2;
+            compared.result = RequestResult::Differs { first, at };
+            follows = false;
+        }
+        (compared, follows)
+    }
+}
+
+/// Judges what C++ found and changes the state. Returns the first verdict with other numbers than
+/// in C++: 0 after the headers, 1 at the end.
+fn follow(state: &mut AssetState, case: &RequestCase, cpp: &OracleRequest) -> Option<usize> {
+    let uri = normalise_uri(&case.uri);
+    let stages = [
+        (&cpp.best.head, cpp.stage2.head, Phase::AfterHeaders),
+        (&cpp.best.body, cpp.stage2.end, Phase::Final),
+    ];
+    let mut other = None;
+    for (at, (best, stage2, phase)) in stages.into_iter().enumerate() {
+        // C++ did not judge. After an exception that rejects, all its numbers are 0.
+        let Some(cpp) = stage2.filter(|stage2| stage2.mean != 0.0) else {
+            continue;
+        };
+        let best = best.as_ref().map(|best| Finding {
+            location: location(&best.location).unwrap_or(Location::Header),
+            name: best.param.clone(),
+            text: best.sample.clone(),
+            score: FieldScore {
+                score: best.score,
+                score_unfiltered: best.score,
+                keywords: best.keywords.clone(),
+                filtered: best.filtered.clone(),
+                scored: best.after_filter.clone(),
+                pairs: best.pairs.clone(),
+                parts: best.parts.clone(),
+            },
+            patterns: BTreeMap::new(),
+            attack_types: BTreeSet::new(),
+        });
+        let evidence = Evidence {
+            source: case.client(),
+            user_agent: case.header("user-agent").unwrap_or_default(),
+            uri: &uri,
+            best: best.as_ref(),
+            complete: true,
+            any_score: false,
+        };
+        let none = RequestExceptions::default();
+        let rules = rules(Confidence::Critical);
+        let (ours, effects) = evaluate(state, &evidence, &rules, &none, phase);
+        commit(state, &effects);
+        let numbers = [
+            (cpp.final_score, ours.final_score),
+            (cpp.reputation, ours.standing.relative),
+            (cpp.fp_factor, ours.fp_factor),
+            (cpp.mean, ours.mean),
+            (cpp.variance, ours.variance),
+        ];
+        if !numbers.iter().all(|(cpp, ours)| is_close(*cpp, *ours)) {
+            other = other.or(Some(at));
+        }
+    }
+    other
 }
 
 /// Gives the inputs that C++ recorded to one step alone: `Level::Scans` or `Level::Scores`.
@@ -1278,6 +1417,9 @@ pub struct Summary {
     pub joined_parts: u64,
     /// The ones of them for which [`has_doubtful_parts`] holds, whatever their result is.
     pub doubtful_parts: u64,
+    /// Requests that differ only because the state does, see [`Sequence`]. They have the result
+    /// that they get with the state of C++.
+    pub follows: u64,
     /// C++ blocks, and Rust hit a limit.
     pub old_blocks_over_a_limit: PerConfidence,
     /// Rust blocks and C++ does not, for each class.
@@ -1288,6 +1430,7 @@ pub struct Summary {
     pub stopped: Option<String>,
     differences: Vec<(u64, String, Level, usize)>,
     doubtful_ids: Vec<u64>,
+    follow_ids: Vec<u64>,
 }
 
 impl Summary {
@@ -1353,6 +1496,14 @@ impl Summary {
         }
     }
 
+    /// Counts a request that differs only because the state does.
+    pub fn add_follows(&mut self, id: u64) {
+        increase(&mut self.follows);
+        if self.follow_ids.len() < KEPT {
+            self.follow_ids.push(id);
+        }
+    }
+
     /// The run got to its end, at most 1 in 10,000 requests has no usable answer, and at least one
     /// was compared.
     pub fn is_complete(&self) -> bool {
@@ -1375,9 +1526,11 @@ impl Summary {
 
     /// The exit code of the command.
     pub fn exit_code(&self) -> u8 {
+        // It is no excuse that the state differs.
+        let has_lost_one = self.follows > 0 && !self.old_blocks_new_passes.is_zero();
         if !self.is_complete() {
             2
-        } else if !self.differs.is_empty() {
+        } else if !self.differs.is_empty() || has_lost_one {
             3
         } else if self.consent_open > 0 {
             4
@@ -1421,12 +1574,25 @@ impl fmt::Display for Summary {
         }
         writeln!(f, "unusable: {}", self.unusable)?;
         writeln!(f, "with joined parts of C++: {}", self.joined_parts)?;
-        write!(f, "with doubtful joins: {}", self.doubtful_parts)?;
-        for (at, id) in self.doubtful_ids.iter().enumerate() {
-            let before = if at == 0 { ", first ids " } else { ", " };
-            write!(f, "{before}{id}")?;
+        for (name, count, ids) in [
+            (
+                "with doubtful joins",
+                self.doubtful_parts,
+                &self.doubtful_ids,
+            ),
+            (
+                "other only because of the state",
+                self.follows,
+                &self.follow_ids,
+            ),
+        ] {
+            write!(f, "{name}: {count}")?;
+            for (at, id) in ids.iter().enumerate() {
+                let before = if at == 0 { ", first ids " } else { ", " };
+                write!(f, "{before}{id}")?;
+            }
+            writeln!(f)?;
         }
-        writeln!(f)?;
         for (level, count) in &self.differs {
             writeln!(f, "first difference in {level:?}: {count}")?;
         }

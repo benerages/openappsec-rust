@@ -34,6 +34,7 @@ Columns of `patterns.tsv.gz`:
 python3 tools/golden/decoders.py --oracle 'request_oracle --data DIR'
 python3 tools/golden/values.py --oracle 'request_oracle --data DIR'
 python3 tools/golden/stage2.py --oracle 'request_oracle --data DIR'
+python3 tools/golden/sequence.py --oracle 'request_oracle --data DIR --policy policy.json --sequence'
 python3 tools/golden/patterns.py --pcre2 libpcre2-8.so
 ```
 
@@ -111,3 +112,4 @@ Bytes are in Base64, except the words in `active` of `gate`, which are plain tex
 | `request_learned` | types and keywords that were learned for some fields | `learned` |
 | `policy`, `learned` | the exceptions and the learned data of the two sets above | |
 | `request_pieces` | made by `tools/golden/pieces.py`: long values, and errors that only Rust reports. Nothing else is different from `request` | |
+| `sequence` | made by `tools/golden/sequence.py`: the state goes on from one request to the next. The answers begin with the line that describes the run | `policy` |

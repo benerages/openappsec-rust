@@ -400,6 +400,7 @@ mod tests {
 
     use flate2::read::GzDecoder;
     use oas_engine::{FieldScore, Finding, Findings, Model, ScanOf, SkipReason};
+    use oas_learn::AssetState;
 
     use super::*;
     use crate::compare_requests::{Level, Recorded, RecordedScan, record};
@@ -476,7 +477,7 @@ mod tests {
     ];
 
     /// The same for the golden file `request_pieces`.
-    const KNOWN_IN_PIECES: [(&str, u64); 8] = [
+    const KNOWN_IN_PIECES: [(&str, u64); 9] = [
         ("confluence-trailing-byte", 1),
         ("json-cut-end", 2),
         ("empty-part", 5),
@@ -485,6 +486,7 @@ mod tests {
         ("long-value-parts", 13),
         ("long-value-parts", 14),
         ("long-value-parts", 15),
+        ("json-control-byte", 16),
     ];
 
     #[test]
@@ -502,7 +504,7 @@ mod tests {
             let at = usize::try_from(number).unwrap() - 1;
             let (case, cpp) = (&cases[at], &answers[at]);
             assert_eq!((case.id, cpp.id), (number, number));
-            let ours = record(case, cpp, &Setup::new(&MODEL));
+            let ours = record(case, cpp, &Setup::new(&MODEL), &mut AssetState::new());
             let found = explained(case, cpp, &ours, all_ids()).unwrap();
             assert!(found.contains(id), "{number}: {found:?}");
             // Each entry is needed, and no other one.
@@ -660,7 +662,7 @@ mod tests {
             let cases: Vec<RequestCase> = read_lines(&format!("{name}.cases"));
             let answers: Vec<OracleRequest> = read_lines(&format!("{name}.oracle"));
             for (case, cpp) in cases.iter().zip(&answers) {
-                let ours = record(case, cpp, &setup);
+                let ours = record(case, cpp, &setup, &mut AssetState::new());
                 if ours.limit.is_some() || cpp.limits.which.is_some() {
                     continue;
                 }

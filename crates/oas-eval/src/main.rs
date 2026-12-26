@@ -14,7 +14,8 @@ use flate2::read::GzDecoder;
 use oas_engine::{Confidence, Learned, Model, NothingLearned, Switches};
 use oas_eval::compare::{Allowed, compare};
 use oas_eval::compare_requests::{
-    Level, Setup, Summary, compare_all, compare_request_with, open_consents, replay_request,
+    Level, Sequence, Setup, Summary, compare_all, compare_request_with, open_consents,
+    replay_request,
 };
 use oas_eval::corpus::read_cases;
 use oas_eval::decoder_cases::decoder_cases;
@@ -38,7 +39,7 @@ usage:
   oas-eval request-cases [--held-out FILE] CASES.jsonl OUT.jsonl
   oas-eval compare-requests --oracle ANSWERS.jsonl --cases REQUESTS.jsonl --allow DIFFERENCES
                   --model WAAP.DATA [--policy FILE] [--learned FILE] [--classes CASES.jsonl]
-                  [--stage all|values|scans|scores|stage2] [--replay scans|scores]
+                  [--stage all|values|scans|scores|stage2] [--replay scans|scores] [--sequence]
   oas-eval apply-cases ANSWERS.jsonl OUT.jsonl
   oas-eval judge --cases CASES.jsonl --model WAAP.DATA --switch NAME=VALUE
                   --confidence critical|high|medium --state fresh|sequence
@@ -368,6 +369,11 @@ fn read(path: &str) -> Result<Vec<u8>> {
     fs::read(path).map_err(|error| format!("cannot read {path}: {error}").into())
 }
 
+fn sha256(data: &[u8]) -> String {
+    let hash = Sha256::digest(data);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Reads `waap.data`, also if it is compressed with gzip.
 fn read_model(path: &str) -> Result<Vec<u8>> {
     let data = read(path)?;
@@ -386,8 +392,14 @@ fn load_model(path: &str, data: &[u8]) -> Result<Model> {
 }
 
 fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    // The only option without a value.
+    let mut is_sequence = false;
     let mut arguments = Arguments::parse(
-        arguments,
+        arguments.filter(|argument| {
+            let is_option = argument == "--sequence";
+            is_sequence |= is_option;
+            !is_option
+        }),
         &[
             "oracle", "cases", "allow", "model", "policy", "learned", "classes", "stage", "replay",
         ],
@@ -412,15 +424,21 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
     if stage.is_some() && step.is_some() {
         return Err("--stage and --replay cannot be used together".into());
     }
+    if is_sequence && step.is_some() {
+        return Err("--replay has no state, so --sequence cannot be used with it".into());
+    }
     let stage = stage.unwrap_or(Level::Verdict);
     let [] = arguments.others("only options")?;
 
     let allowed = Allowed::read(Path::new(&allow))?;
     let open_entries = open_consents(Path::new(&allow))?;
     let named = |path: &str, error: String| format!("{path}: {error}");
+    let mut policy_hash = None;
     let policy = match &policy {
         Some(path) => {
-            Some(TestPolicy::from_json(&read(path)?).map_err(|error| named(path, error))?)
+            let text = read(path)?;
+            policy_hash = Some(sha256(&text));
+            Some(TestPolicy::from_json(&text).map_err(|error| named(path, error))?)
         }
         None => None,
     };
@@ -439,14 +457,12 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
     }
 
     let data = read_model(&model)?;
-    let hash = Sha256::digest(&data);
-    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let cases = open(&cases)?;
     let answers = read_answers(open(&oracle)?)?;
     answers
         .header()
         .ok_or_else(|| format!("{oracle}: the first line has no \"tool\""))?
-        .check(&hash)
+        .check(&sha256(&data), policy_hash.as_deref(), is_sequence)
         .map_err(|error| named(&oracle, error))?;
     let model = load_model(&model, &data)?;
     let setup = Setup {
@@ -456,11 +472,22 @@ fn run_compare_requests(arguments: impl Iterator<Item = OsString>) -> Result<Exi
     };
 
     let mut summary = Summary::default();
+    let mut sequence = is_sequence.then(Sequence::default);
     compare_all(cases, answers, &mut summary, |summary, case, cpp| {
         let (result, verdicts) = match step {
             Some(step) => (replay_request(case, cpp, &setup, step), None),
             None => {
-                let compared = compare_request_with(case, cpp, &allowed, &setup, stage);
+                let compared = match &mut sequence {
+                    None => compare_request_with(case, cpp, &allowed, &setup, stage),
+                    Some(sequence) => {
+                        let (compared, follows) =
+                            sequence.compare(case, cpp, &allowed, &setup, stage);
+                        if follows {
+                            summary.add_follows(case.id);
+                        }
+                        compared
+                    }
+                };
                 if compared.has_joined_parts {
                     summary.add_joined_parts();
                 }
