@@ -12,5 +12,8 @@ publish.workspace = true
 oas-decode = { path = "../oas-decode" }
 oas-engine = { path = "../oas-engine" }
 
+[dev-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
 [lints]
 workspace = true

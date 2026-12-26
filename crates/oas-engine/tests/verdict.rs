@@ -400,32 +400,189 @@ fn log_and_force_log() {
 
 #[test]
 fn a_request_over_a_limit_is_never_clean() {
-    let over = Evidence {
-        complete: false,
-        ..evidence(None)
-    };
-    for incomplete in [WhenIncomplete::Report, WhenIncomplete::Block] {
-        let rules = Rules {
-            incomplete,
-            ..RULES
-        };
+    for incomplete in BOTH {
         let none = RequestExceptions::default();
-        let (verdict, effects) = evaluate(&NEW, &over, &rules, &none, Phase::AfterHeaders);
+        let (verdict, effects) = over_a_limit(None, incomplete, &none, Phase::AfterHeaders);
         assert_eq!(names(&effects), ["Observed"]);
-        assert!(!verdict.complete && !verdict.block);
-        assert_eq!(verdict.cause, Cause::Score);
+        assert!(!verdict.complete);
         let best = finding(10.0, Location::Body, &["a"]);
-        let over = Evidence {
-            best: Some(&best),
-            ..over
-        };
-        let (verdict, effects) = evaluate(&NEW, &over, &rules, &none, Phase::AfterHeaders);
+        let (verdict, effects) = over_a_limit(Some(&best), incomplete, &none, Phase::AfterHeaders);
         assert_eq!(names(&effects), ["Attack", "Classified", "LearnScore"]);
         assert!(!verdict.complete && verdict.block);
     }
     let accepts = exceptions(true, false, false);
-    let judged = evaluate(&NEW, &over, &RULES, &accepts, Phase::Final);
+    let judged = over_a_limit(None, WhenIncomplete::Report, &accepts, Phase::Final);
     assert!(!judged.0.complete);
+}
+
+const BOTH: [WhenIncomplete; 2] = [WhenIncomplete::Report, WhenIncomplete::Block];
+const PHASES: [Phase; 2] = [Phase::AfterHeaders, Phase::Final];
+
+/// Judges evidence that is not complete.
+fn over_a_limit(
+    best: Option<&Finding>,
+    incomplete: WhenIncomplete,
+    exceptions: &RequestExceptions,
+    phase: Phase,
+) -> (Verdict, Effects) {
+    let over = Evidence {
+        complete: false,
+        ..evidence(best)
+    };
+    let rules = Rules {
+        incomplete,
+        ..RULES
+    };
+    evaluate(&NEW, &over, &rules, exceptions, phase)
+}
+
+#[test]
+fn prevent_blocks_an_incomplete_request() {
+    let none = RequestExceptions::default();
+    for phase in PHASES {
+        for confidence in [Confidence::Critical, Confidence::High, Confidence::Medium] {
+            for complete in [false, true] {
+                let evidence = Evidence {
+                    complete,
+                    ..evidence(None)
+                };
+                let judge = |incomplete| {
+                    let rules = Rules {
+                        prevent: Some(confidence),
+                        incomplete,
+                        ..RULES
+                    };
+                    evaluate(&NEW, &evidence, &rules, &none, phase)
+                };
+                let (report, block) = (judge(BOTH[0]), judge(BOTH[1]));
+                assert_eq!((report.0.block, report.0.cause), (false, Cause::Score));
+                // The verdict says that it is not complete with both values.
+                assert_eq!((report.0.complete, report.0.log), (complete, !complete));
+                if complete {
+                    assert_eq!(block, report);
+                    continue;
+                }
+                assert_eq!((block.0.block, block.0.cause), (true, Cause::Incomplete));
+                assert_eq!(block.0.threat, Threat::None);
+                // The limit itself teaches nothing: the events are the same.
+                assert_eq!(block.1, report.1);
+                let expected = Verdict {
+                    block: true,
+                    cause: Cause::Incomplete,
+                    ..report.0
+                };
+                assert_eq!(block.0, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn detect_only_logs_it() {
+    let best = finding(10.0, Location::Body, &["a"]);
+    let none = RequestExceptions::default();
+    for incomplete in BOTH {
+        for phase in PHASES {
+            for best in [None, Some(&best)] {
+                let over = Evidence {
+                    complete: false,
+                    ..evidence(best)
+                };
+                let rules = Rules {
+                    prevent: None,
+                    incomplete,
+                    ..RULES
+                };
+                let (verdict, _) = evaluate(&NEW, &over, &rules, &none, phase);
+                assert_eq!((verdict.block, verdict.cause), (false, Cause::Score));
+                assert!(verdict.log && !verdict.complete && !verdict.force_log);
+            }
+        }
+    }
+}
+
+#[test]
+fn accept_wins_over_incomplete() {
+    let accepts = exceptions(true, false, false);
+    for incomplete in BOTH {
+        for phase in PHASES {
+            let (verdict, effects) = over_a_limit(None, incomplete, &accepts, phase);
+            assert_eq!((verdict.block, verdict.cause), (false, Cause::Accepted));
+            assert!(verdict.log && !verdict.complete);
+            assert_eq!(effects, Effects::default());
+            all_numbers_are_0(&verdict);
+        }
+    }
+}
+
+#[test]
+fn reject_stays_rejected() {
+    for accept in [false, true] {
+        let rejects = exceptions(accept, true, false);
+        for phase in PHASES {
+            let report = over_a_limit(None, WhenIncomplete::Report, &rejects, phase);
+            let block = over_a_limit(None, WhenIncomplete::Block, &rejects, phase);
+            assert_eq!((block.0.block, block.0.cause), (true, Cause::Rejected));
+            assert_eq!(block.0.threat, Threat::Info);
+            assert_eq!(block, report);
+        }
+    }
+}
+
+#[test]
+fn a_block_by_score_keeps_its_cause() {
+    let best = finding(10.0, Location::Header, &["a"]);
+    let none = RequestExceptions::default();
+    for phase in PHASES {
+        let report = over_a_limit(Some(&best), WhenIncomplete::Report, &none, phase);
+        let block = over_a_limit(Some(&best), WhenIncomplete::Block, &none, phase);
+        assert_eq!((block.0.block, block.0.cause), (true, Cause::Score));
+        assert_eq!(block, report);
+    }
+}
+
+#[test]
+fn a_finding_from_an_incomplete_scan_keeps_its_score() {
+    // Too low to block with `Critical`.
+    let best = finding(2.0, Location::Header, &["a"]);
+    let none = RequestExceptions::default();
+    for phase in PHASES {
+        let complete = plain(Some(&best), phase);
+        for incomplete in BOTH {
+            let (verdict, effects) = over_a_limit(Some(&best), incomplete, &none, phase);
+            near(verdict.final_score, 2.25012384);
+            assert_eq!(verdict.threat, Threat::Low);
+            assert_eq!(verdict.block, incomplete == WhenIncomplete::Block);
+            let expected = Verdict {
+                block: verdict.block,
+                cause: verdict.cause,
+                complete: false,
+                ..complete.0.clone()
+            };
+            assert_eq!(verdict, expected);
+            assert_eq!(effects, complete.1);
+        }
+    }
+}
+
+#[test]
+fn an_incomplete_request_is_not_judged_if_protection_is_off() {
+    for incomplete in BOTH {
+        let over = Evidence {
+            complete: false,
+            ..evidence(None)
+        };
+        let rules = Rules {
+            enabled: false,
+            incomplete,
+            ..RULES
+        };
+        let none = RequestExceptions::default();
+        let (verdict, effects) = evaluate(&NEW, &over, &rules, &none, Phase::Final);
+        assert_eq!((verdict.block, verdict.cause), (false, Cause::Off));
+        assert!(!verdict.log && !verdict.complete);
+        assert_eq!(effects, Effects::default());
+    }
 }
 
 #[test]
