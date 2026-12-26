@@ -118,7 +118,7 @@ pub enum Practice<'a> {
 /// What the user can do next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recommendation {
-    /// 0 to 5, or -1 for a level outside of 0 to 6.
+    /// 0 to 5, or -1 for a level below 0.
     pub number: i64,
     pub name: &'static str,
     pub tooltip: String,
@@ -137,12 +137,13 @@ pub fn recommendation(
 ) -> Recommendation {
     let (number, name) = match level {
         0 => (0, "Send Traffic"),
-        1..=3 => (1, "Keep Learning"),
         4 | 5 if critical > 0 => (2, "Review Tuning Suggestions With Critical Severity"),
         4 | 5 => (3, "Prevent Critical Severity"),
         6 if suggestions > 0 => (4, "Review Tuning Suggestions"),
         6 => (5, "Prevent High Severity And Above"),
-        _ => (-1, ""),
+        ..0 => (-1, ""),
+        // 1 to 3, and above 6
+        _ => (1, "Keep Learning"),
     };
     Recommendation {
         number,

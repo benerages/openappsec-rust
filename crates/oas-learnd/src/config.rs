@@ -30,6 +30,10 @@ const NO_TRACING: &str = "TRACER_ENABLED is not used, there is no tracing";
 const OWN_STORAGE: &str =
     "SHARED_STORAGE_HOST and RP_BASEURL are not used, because the role storage is in this process";
 
+/// The most that can be set. Both are far above what a process needs.
+const MOST_CONNECTIONS: usize = 65_536;
+const MOST_HEADERS: usize = 1024;
+
 /// All settings of the process.
 pub struct Config {
     pub level: Level,
@@ -191,6 +195,19 @@ impl Reader<'_> {
         }
     }
 
+    fn limit_up_to(
+        &self,
+        most: usize,
+        name: &'static str,
+        default: usize,
+    ) -> Result<usize, ConfigError> {
+        let value = self.limit_or(name, default)?;
+        if value > most {
+            return Err(error(name, NOT_LIMIT));
+        }
+        Ok(value)
+    }
+
     /// Go takes 80 for 0 and negative numbers.
     fn port(&self, name: &'static str) -> Result<Option<u16>, ConfigError> {
         match self.whole(name, NOT_PORT)? {
@@ -254,8 +271,12 @@ impl Reader<'_> {
         let default = HttpLimits::DEFAULT;
         Ok(HttpLimits {
             head_bytes: self.limit_or("OAS_LEARND_LIMIT_HEAD_BYTES", default.head_bytes)?,
-            headers: self.limit_or("OAS_LEARND_LIMIT_HEADERS", default.headers)?,
-            connections: self.limit_or("OAS_LEARND_LIMIT_CONNECTIONS", default.connections)?,
+            headers: self.limit_up_to(MOST_HEADERS, "OAS_LEARND_LIMIT_HEADERS", default.headers)?,
+            connections: self.limit_up_to(
+                MOST_CONNECTIONS,
+                "OAS_LEARND_LIMIT_CONNECTIONS",
+                default.connections,
+            )?,
             head_time: self.duration_or("OAS_LEARND_LIMIT_HEAD_TIME", default.head_time)?,
             idle_time: self.duration_or("OAS_LEARND_LIMIT_IDLE_TIME", default.idle_time)?,
         })

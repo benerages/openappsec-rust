@@ -370,7 +370,7 @@ The input are the findings of one asset, from Q1 (four times) and Q2 together.
 Findings that others contain are dropped.
 
 1. Count for each number of a log in how many findings it is.
-2. Sort the findings: by count, smallest first; then by kind: `parameterValue`, `url`, `source`, `parameterName`. Go has no fixed order after that. **Rust:** then by severity, then by title, by bytes (`collapse-order`).
+2. Sort the findings: by count, smallest first; then by kind: `parameterValue`, `url`, `source`, `parameterName`. Go has no fixed order after that. **Rust:** then by severity, then by title, by bytes; after the title, the numbers of the logs and the other fields decide (`collapse-order`).
 3. Go through them in this order. A finding is contained if at most `numbers * 10 / 100` of its own numbers, rounded down, have the count 1 at this moment. Then it is dropped, and the count of each of its numbers goes down by 1. Otherwise it stays.
 
 A finding without numbers is always dropped. The result has the order of step 2.
@@ -451,7 +451,7 @@ Each run goes up by one level at most, and never down. Hours are cut to whole on
 
 After a step `previous` is `requests`. Without a step `previous` stays.
 
-If the stored level is above 6 or is -1, it stays. A level below -1 becomes -1, and `previous` becomes `requests`. In all these cases the recommendation is -1 and the texts of level and recommendation are empty. The tooltip of the recommendation is empty too, but above 6 the first rule for it in part 7 goes first.
+If the stored level is above 6 or is -1, it stays. A level below -1 becomes -1, and `previous` becomes `requests`. In all these cases the texts of the level are empty. Below 0 the recommendation is -1 and its texts are empty. Above 6 it is 1, `Keep Learning`, with the tooltip as in part 7.
 
 ### Recovery
 
@@ -578,7 +578,7 @@ Numbers are written without separators.
 | Level | Suggestions | Recommendation | Name |
 |---|---|---|---|
 | 0 | any | 0 | `Send Traffic` |
-| 1, 2, 3 | any | 1 | `Keep Learning` |
+| 1, 2, 3, above 6 | any | 1 | `Keep Learning` |
 | 4, 5 | at least one `critical` | 2 | `Review Tuning Suggestions With Critical Severity` |
 | 4, 5 | none `critical` | 3 | `Prevent Critical Severity` |
 | 6 | at least one | 4 | `Review Tuning Suggestions` |
@@ -982,6 +982,7 @@ These are limits of our code. A limit is an error, never a shorter result.
 | What | Limit | Then |
 |---|---|---|
 | body of an event or bulk, events in it, length of one text of a known field | 16 MiB, 1000, 1 MiB | 413 |
+| elements of one list of a known field in an event | 10,000 | 413 |
 | body of a decision or a run, entries in it | 8 MiB, 1000 | 413 |
 | rows of one query, numbers of logs in one run | 100,000, 5 million | the run ends, as with an error of this query |
 | one query, one run by schedule, one run by request | 5 min, 30 min, 60 s | the same |

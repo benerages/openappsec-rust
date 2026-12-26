@@ -20,6 +20,8 @@ The behaviour is that of the Go service, tag `v1.1.38-4` of its [public reposito
 
 Below the root lies `.unfinished`, the directory for uploads in progress. It is created with mode 0750 when it is needed.
 
+**Rust:** The start writes a small file there. If this fails, it ends with code 78 (`start-checks`). If only the disk is full, there is a warning and the service starts, so that files expire and make space.
+
 ## Paths
 
 A path is a text of bytes with `/` between the names. It is relative to the root.
@@ -193,7 +195,7 @@ Go writes the time in the local zone. The image has no zone data, so it is alway
 
 The agent compares `LastModified` as text, see [http.md](http.md#order-of-one-learning-window). So the format must stay the same for all answers of one installation.
 
-**Rust:** A list ends with an error at more than 100,000 entries. So it does when one directory has more than 100,000 directories whose names match. Data files, uploads and lists of a role in the same process use this storage directly, with the same rules.
+**Rust:** A list ends with an error at more than 100,000 entries. So it does when one directory has more than 100,000 directories whose names match, and when the paths of all these files and directories have more than 64 MiB together. Data files, uploads and lists of a role in the same process use this storage directly, with the same rules.
 
 ## Storage over HTTP
 

@@ -145,11 +145,25 @@ Where: files, answers, rows, frame
 
 Go: The service works with the limits of its frame, see [http](behaviour/http.md#frame).
 
-Rust: Requests, files, lists, texts, jobs, queries and runs have the limits in [http](behaviour/http.md#limits-of-the-rust-frame), [files](behaviour/files.md#limits-of-the-rust-code), [learning](behaviour/learning.md#limits), [storage](behaviour/storage.md#paths) and [tuning](behaviour/tuning.md#limits). Exactly the limit is still allowed. What is larger ends with an error, and the old state stays.
+Rust: Requests, files, lists, texts, jobs, queries and runs have the limits in [http](behaviour/http.md#limits-of-the-rust-frame), [files](behaviour/files.md#limits-of-the-rust-code), [learning](behaviour/learning.md#limits), [storage](behaviour/storage.md#paths) and [tuning](behaviour/tuning.md#limits). Exactly the limit is still allowed. What is larger ends with an error, and the old state stays. A gzip file also counts by its members and by its packed size.
 
 Reason: The memory and the time of a job are known before it starts. Nothing is cut without an error.
 
 Example: A key of 65,536 bytes is learned by both. With a key of 65,537 bytes the job ends with an error in Rust.
+
+Consent: open
+
+## cut-gzip
+
+Where: files
+
+Go: In a gzip file without its end, a block with its own table of codes is read up to the last code that has as many bits left as the code for the end of the block.
+
+Rust: Each code whose bits are all there is read.
+
+Reason: What is there can be used, and the decoder is the one of all other files.
+
+Example: `{"x":[`, nine times `{},` and `{}]}`, packed with codes only (strategy `Z_HUFFMAN_ONLY` of zlib) and without the last 9 bytes. The file is damaged in Go and good in Rust.
 
 Consent: open
 
@@ -299,7 +313,7 @@ Where: files, answers
 
 Go: Findings with the same count and kind have no fixed order when they are joined.
 
-Rust: They are sorted by severity and then by title, by bytes.
+Rust: They are sorted by severity and then by title, by bytes. After the title, the numbers of the logs and the other fields decide.
 
 Reason: The same events give the same suggestions. It is one of the orders that Go can have.
 
@@ -349,6 +363,20 @@ Example: With a previous count of 9223372036854775807, the double of it is -2 in
 
 Consent: open
 
+## created-at-once
+
+Where: answers, rows
+
+Go: If two connections create a table at the same moment, the one that ends with `42710` answers 500 and stores nothing.
+
+Rust: That connection stores its events with the next attempt, as after `42P07`.
+
+Reason: The table is there, and the events can be stored.
+
+Example: The first 16 packages of an installation arrive at once. One of them can get 500 in Go. All of them are stored in Rust.
+
+Consent: open
+
 ## no-request-row
 
 Where: files, answers
@@ -388,6 +416,20 @@ Rust: Unknown fields stay, at every depth. Answers have only the known fields.
 Reason: A newer version can add a field, and an older one does not remove it.
 
 Example: `attributes.data` has a field `"note":"x"`. After a run it is still there in Rust, and not in Go.
+
+Consent: open
+
+## field-spelling
+
+Where: files, answers
+
+Go: If an event that is stored in a file, or sent with a decision, has a field in several spellings, the last one counts.
+
+Rust: The usual spelling counts.
+
+Reason: The order of the fields is not kept while such a file is read.
+
+Example: `{"eventTitle":"a","EVENTTITLE":"b"}` has the title `b` in Go and `a` in Rust.
 
 Consent: open
 
@@ -461,6 +503,20 @@ Example: `POST /configuration` with `{}` is 200 in Go and 405 in Rust.
 
 Consent: given, D6
 
+## settings-list
+
+Where: answers
+
+Go: `GET /configuration` of `sync` also shows `kafka` and `redis`. `GET /configuration/<key>` of `sync` also knows `appsec.mode` and `shared_storage.host` if they are set. Each service shows its own settings.
+
+Rust: Only the keys of a fixed list are known. `kafka`, `redis` and `appsec.mode` are not in it, and `shared_storage.host` is known only with the role `tuning`. If `sync` and `tuning` are in one process, there is one object with the keys of both, and those of `sync` go first.
+
+Reason: `kafka` and `redis` are not ported, and the roles of one process share their settings.
+
+Example: `GET /configuration/redis.ttl` is `"15m"` in Go and 404 in Rust.
+
+Consent: open
+
 ## masked-settings
 
 Where: answers
@@ -481,7 +537,7 @@ Where: process
 
 Go: The service also starts with only one of its two ports, with other values of `sslmode`, and in Kubernetes.
 
-Rust: The start ends with code 78 and a line in the log if a port is in use, if `QUERY_DB_SSLMODE` is not `disable`, if `K8S_NAMESPACE` is set for the role `tuning`, if `APPSEC_MODE` names another mode, or if nobody can write in the directory of the storage. The image runs as the user 10003.
+Rust: The start ends with code 78 and a line in the log if a port is in use, if `QUERY_DB_SSLMODE` is not `disable`, if `K8S_NAMESPACE` is set for the role `tuning`, if `APPSEC_MODE` names another mode, or if the process cannot write in the directory of the storage. If only the disk is full, there is a warning and it starts, as in Go. The image runs as the user 10003.
 
 Reason: A wrong setup is seen at the start.
 
@@ -495,7 +551,7 @@ Where: process
 
 Go: A setting that cannot be read ends the start with code 1, or the default is used.
 
-Rust: It ends the start with code 78 and the name of the variable, also for an unknown role or a role without its storage.
+Rust: It ends the start with code 78 and the name of the variable, also for a value out of its range such as a duration of 0, for an unknown role and for a role without its storage.
 
 Reason: One code for all wrong settings, and none of them is passed over.
 

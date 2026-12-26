@@ -16,8 +16,8 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use oas_learn_core::{
-    Budget, CarryOn, Central, Decisions, Encoding, FromFile, Monitor, ReadError, ScannerState,
-    StateFile, ToFile, Trust, read, write,
+    Budget, CarryOn, Central, Decisions, Encoding, FromFile, Limits, Monitor, ReadError,
+    ScannerState, StateFile, ToFile, Trust, read, write,
 };
 use serde_json::{Map, Value, json};
 
@@ -214,6 +214,65 @@ pub fn kept(kind: &str, value: &Value) -> (Value, Places) {
         _ => value.clone(),
     };
     (value, places)
+}
+
+/// Counts how what we have read compares with what Go has read.
+#[derive(Default)]
+pub struct Reading {
+    pub equal: usize,
+    /// Equal but for what our types do not keep. The places say how often.
+    pub listed: usize,
+    pub damaged: usize,
+    pub places: Places,
+    pub unexplained: Vec<String>,
+}
+
+impl Reading {
+    /// Compares the value that Go writes for a file with the one that we write.
+    pub fn compare(&mut self, name: &str, kind: &str, go: &Value, ours: &Value) {
+        if canonical(go) == canonical(ours) {
+            self.equal += 1;
+            return;
+        }
+        let (expected, found) = kept(kind, go);
+        if canonical(&expected) != canonical(ours) {
+            self.unexplained.push(format!("{name}: {go} but {ours}"));
+            return;
+        }
+        self.listed += 1;
+        for (place, count) in found {
+            *self.places.entry(place).or_default() += count;
+        }
+    }
+
+    /// Reads and writes the files of all `read` steps, and compares with the answers.
+    pub fn steps(&mut self, sequence: &Sequence) {
+        for line in &sequence.steps {
+            let Some(step) = line.get("read") else {
+                continue;
+            };
+            let name = format!("sequence {} step {}", sequence.id, line["step"]);
+            let kind = step["kind"].as_str().unwrap();
+            let answers = &sequence.answers[&line["step"].as_u64().unwrap()];
+            assert_eq!(answers.len(), 1, "{name}");
+            let answer = &answers[0];
+            let mut budget = Budget::new(Limits::DEFAULT);
+            let result = again(kind, &mut &*bytes(step), &mut budget, Encoding::Plain);
+            if answer["error"] != "" {
+                assert_eq!(result.err(), Some(ReadError::Damaged), "{name}");
+                self.damaged += 1;
+                continue;
+            }
+            let (file, encoding) = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let expected = match answer["encoding"].as_str().unwrap() {
+                "plain" => Encoding::Plain,
+                _ => Encoding::Gzip,
+            };
+            assert_eq!(encoding, expected, "{name}");
+            let ours = serde_json::from_slice(&file).unwrap();
+            self.compare(&name, kind, &answer["value"], &ours);
+        }
+    }
 }
 
 fn add(places: &mut Places, place: &'static str) {

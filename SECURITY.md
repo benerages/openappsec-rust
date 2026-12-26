@@ -2,7 +2,7 @@
 
 ## Report a weakness
 
-Please use [the private form](https://github.com/benerages/openappsec-rust/security/advisories/new) and open no public issue. Say which version you used and how the problem can be seen.
+Please use [the private form](https://github.com/oas-waf/openappsec-rust/security/advisories/new) and open no public issue. Say which version you used and how the problem can be seen.
 
 There is no release yet, so only the newest state of `main` is supported.
 

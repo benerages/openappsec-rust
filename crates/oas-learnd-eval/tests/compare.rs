@@ -765,7 +765,8 @@ fn asset_path_is_not_tested_with_a_file_of_answers() {
     let go = one(0, &wrote(&[]));
     let ours = one(0, &wrote(&[("T/a+b/x", json!({}))]));
     let report = check(&steps(&[sync]), &go, &ours, &all());
-    assert_eq!(report.exit_code(), 0);
+    // what nobody has tested is not complete
+    assert_eq!(report.exit_code(), 2);
     assert_eq!(report.not_tested["asset-path"], 1);
     assert!(!report.entries.contains_key("asset-path"));
 }

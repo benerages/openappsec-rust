@@ -127,7 +127,7 @@ The log has one JSON object per line on the standard error output. The table has
 | `eventSeverity` | `Info`; `High` for warnings; `Critical` for errors |
 | `eventTags` | `[]` |
 | `eventSource` | object: `eventTraceId`, `tenantId`, `agentId`, `issuingFunction`, `issuingFile`, `issuingLine`, `codeLabel`, `eventSpanId`, `eventId`, `fogId`, `fogType`; in `tuning` also `callingService` |
-| `eventData` | object: `eventMessage`, `messageData`, `stateKey` |
+| `eventData` | object: the texts `eventMessage` and `stateKey`, and `messageData`, an object, `{}` without data |
 
 **Rust:** the log goes to standard error too, also the line of a start that fails. So everything that reads the log of the containers today finds it at the same place, and standard output is free for the answers of commands. `eventLogLevel`, `eventSource` and `eventData.eventMessage` keep their place. No level writes keys, values, sources, bodies or paths of learned data (`log-lines`).
 
@@ -332,7 +332,7 @@ The service lists `T/A/`, `T/A/<type>/` or `T/A/<type>/<window>/`, reads all fil
 
 The number is `108-000` for `sync`, where `ERRORS_CODE` changes it, and `116-000` for `tuning`.
 
-**Rust:** these routes and `asset_data` only exist with `OAS_LEARND_LEGACY_ROUTES=on`, else 404. `POST /configuration` is then 405 (`read-only-configuration`). Values whose key contains `password` are shown as `***` in every role (`masked-settings`).
+**Rust:** these routes and `asset_data` only exist with `OAS_LEARND_LEGACY_ROUTES=on`, else 404. `POST /configuration` is then 405 (`read-only-configuration`), and only the keys of a fixed list are known (`settings-list`). Values whose key contains `password` are shown as `***` in every role (`masked-settings`).
 
 ### Requests of the learning service
 
@@ -493,15 +493,15 @@ A value of exactly the limit is still allowed (`limits`).
 | `PUT` to the storage | 64 MiB | 413. Up to 8 MiB of the rest are read, then the connection is closed |
 | body of `GET` | 1 MiB | connection closed after the answer |
 | `/api/sync`, `asset_data` | 64 KiB | 413 |
-| events | 16 MiB, 1000 events, 1 MiB for one text | 413 |
+| events | 16 MiB, 1000 events, 1 MiB for one text, 10,000 elements for one list | 413 |
 | `POST tuning`, `process-table` | 8 MiB, 1000 entries | 413 |
-| list | 100,000 entries | 500 |
+| list | 100,000 entries, 64 MiB of paths | 500 |
 | CSV | 100,000 rows, 64 MiB | 500 |
 | connections | 256 | more wait in the operating system |
 | time for the head | 10 s | connection closed |
 | idle connection | 60 s | connection closed |
 
-`OAS_LEARND_LIMIT_<NAME>` changes some of them: `HEAD_BYTES`, `HEADERS`, `CONNECTIONS`, `HEAD_TIME` and `IDLE_TIME` of the frame, `PUT_BYTES` and `EVENTS_BYTES`. The others are fixed.
+`OAS_LEARND_LIMIT_<NAME>` changes some of them: `HEAD_BYTES`, `HEADERS`, `CONNECTIONS`, `HEAD_TIME` and `IDLE_TIME` of the frame, `PUT_BYTES` and `EVENTS_BYTES`. The others in this table are fixed. `TEXT_BYTES`, `FILE_UNPACKED`, `JOB_MEMORY`, `JOB_FILES`, `JOB_TIME` and `QUERY_TIME` change limits of `sync` and `tuning`. `CONNECTIONS` can be at most 65,536 and `HEADERS` at most 1024; a larger number ends the start with 78 (`bad-settings`).
 
 ## What the agent sends
 

@@ -12,7 +12,10 @@
 //! | 25 | 2 | a window whose number does not fit into 64 bits, at the end |
 //! | 40 | 7 | 100 sources |
 //!
-//! The first two cannot be played, as they need many runs. All else is random.
+//! The first two cannot be played, as they need many runs. All else is random. Sequences to play have
+//! the asset `A`.
+
+use oas_learn_core::never_learned;
 
 use super::files::{self, CentralSeen, Empty, NO_TEXT, Older, Seen, StateText};
 use super::{
@@ -45,6 +48,7 @@ const KEYS: [&str; 13] = [
     "url_param#k\u{f8ff}",
     "body",
 ];
+/// Paths that are never learned, and two that look like them.
 const NEVER: [&str; 10] = [
     "url#/.env",
     "body#/.env",
@@ -879,7 +883,8 @@ impl Maker {
         let kinds = self.choose_types(failing, damaged, too_large);
         let central = kinds == [CENTRAL];
 
-        if failing.is_none() && damaged.is_none() && !too_large && self.random.chance(38) {
+        let special = !self.playable && failing.is_none() && damaged.is_none() && !too_large;
+        if special && self.random.chance(38) {
             self.asset = self.random.pick(&SPECIAL_ASSETS);
             if central && self.asset.contains('#') {
                 // for Go all four states would be one file, and the last part would win
@@ -893,6 +898,12 @@ impl Maker {
             self.scanner = Some(format!("{}{number}", self.source));
         }
         let learn_all_paths = !self.playable && self.random.chance(6);
+        if learn_all_paths && !self.keys.iter().any(|key| never_learned(key)) {
+            // without such a path, the setting would change nothing
+            let mut never = NEVER.to_vec();
+            never.retain(|key| never_learned(key));
+            self.keys.push(self.random.pick(&never));
+        }
         let runs = (central && failing.is_some()).then_some(64);
         self.start(runs, learn_all_paths);
         self.beginning(&kinds, central);

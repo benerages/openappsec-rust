@@ -43,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
     let small = EventLimits {
         logs: 2,
         text_bytes: 8,
+        elements: 2,
     };
     for limits in [EventLimits::DEFAULT, small] {
         let result = rows(body, form(), &limits);

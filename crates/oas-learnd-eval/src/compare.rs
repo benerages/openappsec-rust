@@ -459,8 +459,8 @@ pub struct Report {
 }
 
 impl Report {
-    /// 0 if all is equal or explained, 2 if something is missing or there is no sequence, 3 if
-    /// something is unexplained, and 4 if only a consent is missing.
+    /// 0 if all is equal or explained, 2 if something is missing or could not be tested or there is no
+    /// sequence, 3 if something is unexplained, and 4 if only a consent is missing.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         let counts = [
@@ -470,7 +470,8 @@ impl Report {
             self.unexplained,
         ];
         let is_empty = counts.iter().all(|count| count.sequences == 0);
-        if self.incomplete.sequences > 0 || self.left_over || is_empty {
+        let is_untested = !self.not_tested.is_empty();
+        if self.incomplete.sequences > 0 || self.left_over || is_empty || is_untested {
             2
         } else if self.unexplained.sequences > 0 {
             3

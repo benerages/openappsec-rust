@@ -70,20 +70,11 @@ fn serve() -> ExitCode {
         log::write(Level::Warning, format_args!("{note}"));
     }
     // The ports go first, so a used one is known before anything touches the storage.
-    let mut listeners = Vec::new();
-    for port in &config.ports {
-        match start::listen(*port) {
-            Ok(listener) => listeners.push(listener),
-            Err(error) => {
-                return fail(
-                    WRONG_SETUP,
-                    format_args!("port {port} cannot be opened: {}", error.kind()),
-                );
-            }
-        }
-    }
-    log::write(Level::Info, format_args!("{}", start::first_line(&config)));
-    match start::serve(config, listeners, &variable) {
+    let end = start::prepare(&config, start::listen).and_then(|prepared| {
+        log::write(Level::Info, format_args!("{}", start::first_line(&config)));
+        start::serve(prepared, config, &variable)
+    });
+    match end {
         Ok(start::End::Done) => ExitCode::SUCCESS,
         Ok(start::End::Left) => {
             log::write(

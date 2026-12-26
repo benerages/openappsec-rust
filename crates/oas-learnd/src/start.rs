@@ -109,23 +109,55 @@ pub fn first_line(config: &Config) -> String {
     )
 }
 
-/// Builds the roles and serves until a signal comes.
-pub fn serve(
-    config: Config,
+/// What serving needs besides the roles.
+pub struct Prepared {
+    runtime: Runtime,
+    signals: mpsc::Receiver<()>,
     listeners: Vec<TcpListener>,
-    variable: &dyn Fn(&str) -> Option<OsString>,
-) -> Result<End, Problem> {
-    let limits = config.http;
+}
+
+/// Catches the signals and then opens the ports with `open`, so that a signal counts from here on.
+pub fn prepare(
+    config: &Config,
+    open: impl Fn(u16) -> io::Result<TcpListener>,
+) -> Result<Prepared, Problem> {
     let runtime = Builder::new_multi_thread()
         .worker_threads(NETWORK_THREADS)
-        .max_blocking_threads(limits.connections.saturating_add(MORE_THREADS))
+        .max_blocking_threads(config.http.connections.saturating_add(MORE_THREADS))
         .enable_all()
         .build()?;
-    let jobs = Arc::new(Semaphore::new(JOBS));
-    // The listeners, the signals and the schedule of `tuning` need the runtime around them.
     let inside = runtime.enter();
-    // Before the roles, so that a signal during the start is not lost.
     let signals = signals()?;
+    let mut listeners = Vec::new();
+    for port in &config.ports {
+        let listener = open(*port).map_err(|error| {
+            Problem::Setup(format!("port {port} cannot be opened: {}", error.kind()))
+        })?;
+        listeners.push(listener);
+    }
+    drop(inside);
+    Ok(Prepared {
+        runtime,
+        signals,
+        listeners,
+    })
+}
+
+/// Builds the roles and serves until a signal comes.
+pub fn serve(
+    prepared: Prepared,
+    config: Config,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<End, Problem> {
+    let Prepared {
+        runtime,
+        signals,
+        listeners,
+    } = prepared;
+    let limits = config.http;
+    let jobs = Arc::new(Semaphore::new(JOBS));
+    // The listeners and the schedule of `tuning` need the runtime around them.
+    let inside = runtime.enter();
     let roles = Roles::new(config, &jobs, variable).map_err(Problem::Setup)?;
     let listeners = listeners
         .into_iter()
@@ -340,7 +372,7 @@ fn finish(runtime: Runtime, work: impl Future<Output = End>) -> End {
 #[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::mpsc as threads;
+    use std::sync::{Mutex, mpsc as threads};
     use std::thread;
 
     use tokio::time::{Instant, sleep};
@@ -499,8 +531,12 @@ mod tests {
         assert_eq!(failed(Ok(()), &[]), 0);
     }
 
+    /// Every handler of the process gets a signal, so only one test at a time sends some.
+    static SIGNALS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn both_signals_arrive() {
+        let _alone = SIGNALS.lock().unwrap();
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let mut signals = signals().unwrap();
@@ -513,6 +549,27 @@ mod tests {
                 signals.recv().await.unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_signal_while_the_ports_open_counts() {
+        let _alone = SIGNALS.lock().unwrap();
+        let ports = |name: &str| (name == "SERVER_PORT").then(|| "81".into());
+        let config = Config::read(&ports).ok().unwrap();
+        let open = |port| {
+            assert!([81, 8080].contains(&port));
+            // without a handler, this ends the process of the tests
+            let status = std::process::Command::new("sh")
+                .args(["-c", r#"kill -TERM "$PPID""#])
+                .status()?;
+            assert!(status.success());
+            listen(0)
+        };
+        let mut prepared = prepare(&config, open).ok().unwrap();
+        assert_eq!(prepared.listeners.len(), 2);
+        // Far above what it needs. If another test has caught signals before, a signal is only lost.
+        let signal = async { tokio::time::timeout(seconds(60), prepared.signals.recv()).await };
+        assert_eq!(prepared.runtime.block_on(signal), Ok(Some(())));
     }
 
     #[test]
