@@ -24,9 +24,10 @@ use crate::log::{self, Level};
 /// more if something else gets in between.
 const REPAIRS: u32 = 4;
 
-/// The rows of the first part of a result, and the most of any part.
+/// The rows of the first part of a result, and the most of any part. A whole part is in memory, and its rows
+/// can be much larger than those before.
 const FIRST_ROWS: usize = 16;
-const PART_ROWS: usize = 1000;
+const PART_ROWS: usize = 64;
 
 /// A part with more bytes than this makes the next one smaller.
 const PART_BYTES: usize = 1 << 20;

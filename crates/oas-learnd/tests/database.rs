@@ -1496,6 +1496,41 @@ fn large_results_are_complete() {
     });
 }
 
+/// A line of the memory of this process, in MiB: `VmRSS` is what is in use, `VmHWM` the most until now.
+fn memory(name: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|line| line.starts_with(name)).unwrap();
+    let kib = line.split_whitespace().nth(1).unwrap();
+    kib.parse::<u64>().unwrap() / 1024
+}
+
+#[test]
+#[ignore = "needs servers"]
+fn large_rows_after_small_ones_need_little_memory() {
+    run(async {
+        let (database, client) = open_table(UTC).await;
+        // 2008 small rows, so that the parts are as large as they get, and then 600 rows of 1 MiB
+        let fill = "INSERT INTO appsec (eventtime, eventseverity, httpsourceid, matchedsample) \
+             SELECT to_char(now() - interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS.000'), 'High', '192.0.2.1', \
+               repeat('x', CASE WHEN n > 2008 THEN 1048576 ELSE 1 END) FROM generate_series(1, 2608) n";
+        client.batch_execute(fill).await.unwrap();
+        // The most until now begins again.
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = memory("VmRSS");
+        let mut bytes = 0;
+        let mut each = |row: &[Option<String>]| {
+            bytes += row.iter().flatten().map(String::len).sum::<usize>();
+            Ok(())
+        };
+        let logs = database.logs("", FindingKind::Source, "192.0.2.1", "high", &mut each);
+        assert_eq!(logs.await, Ok(()));
+        assert!(bytes > 600 << 20);
+        let more = memory("VmHWM").saturating_sub(before);
+        println!("600 rows of 1 MiB: {more} MiB of memory");
+        assert!(more < 256, "{more} MiB");
+    });
+}
+
 #[test]
 #[ignore = "needs servers"]
 fn the_begin_is_counted_from_now_without_telemetry() {
