@@ -12,8 +12,8 @@ fn defaults_are_the_documented_values() {
         Limits {
             body_bytes: 1_048_576,
             depth: 40,
-            fields: 10_000,
-            layers: 7,
+            fields: 16_384,
+            layers: 8,
             output_bytes: 8_388_608,
             ratio: 32,
             work_bytes: 67_108_864,
@@ -362,9 +362,9 @@ fn the_largest_depth_is_still_a_limit() {
 }
 
 #[test]
-fn the_eighth_layer_is_too_much() {
+fn the_ninth_layer_is_too_much() {
     let mut b = Budget::new(Limits::default());
-    for _ in 0..7 {
+    for _ in 0..8 {
         assert_eq!(b.enter_layer(), Ok(()));
     }
     assert_eq!(b.enter_layer(), Err(LimitKind::Layers));

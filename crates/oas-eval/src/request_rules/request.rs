@@ -13,7 +13,8 @@ use oas_decode::{
 use oas_engine::CleanHeaders;
 
 use super::deep::{
-    About, CPP_PART_BYTES, Found, Kind, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES, Rules, Value, Walk,
+    About, CPP_PART_BYTES, EIGHTH_LAYER, Found, Kind, LONG_VALUE_PARTS, OF_VALUES, PART_BYTES,
+    Rules, Value, Walk,
 };
 use super::examine::{is_examined, unsigned_head};
 use crate::compare::Allowed;
@@ -76,6 +77,10 @@ fn explain_with(
     if !is_ours(&expected, &ours.values) || !is_examined(request, &expected, ours, !is_blocked) {
         return None;
     }
+    let has_eighth_layer = expected.iter().any(|found| found.eighth_layer);
+    if has_eighth_layer && !allowed.contains(EIGHTH_LAYER) {
+        return None;
+    }
 
     let is_blocked = cpp.blocked_at.critical == Some(BlockPlace::Head);
     let solve = |allowed: &BTreeSet<&'static str>| {
@@ -90,6 +95,9 @@ fn explain_with(
         if solve(&rules).is_none() {
             rules.insert(id);
         }
+    }
+    if has_eighth_layer {
+        rules.insert(EIGHTH_LAYER);
     }
     Some(rules)
 }
@@ -455,8 +463,9 @@ mod tests {
     }
 
     /// A request of the golden file `request` for each rule. Some need more than one.
-    const KNOWN: [(&str, u64); 18] = [
+    const KNOWN: [(&str, u64); 19] = [
         ("depth-lost", 4491),
+        ("eighth-layer", 3129),
         ("empty-part", 3675),
         ("long-name", 3079),
         ("long-value-parts", 3655),
