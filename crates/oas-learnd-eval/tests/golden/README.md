@@ -45,11 +45,11 @@ For `05` the text of each line has to be the same. The others are compared by `t
 - `03` keeps the numbers that the sequences have among the 1200.
 - `operations.py` has each sequence under the name of its test in Go. The script also checks that Go reaches the level that the test wants.
 - The cases of `04` by kind: `collapse` 100, `enough` 50, `level` 100, `trusted` 30, `tooltip` 40, `recommendation` 40, `decide` 60, `show` 25, `run` 55.
-- Inputs for which the Rust services give another answer on purpose are not here. [differences.md](../../../../docs/learnd/differences.md) lists them.
+- The answers are those of Go, also where the Rust services give another one on purpose. This holds for some sequences of `02` and `03` and for some requests of `05`. [differences.md](../../../../docs/learnd/differences.md) lists each kind. The cases of `04` have none.
 
 ## HTTP requests
 
-The requests are sent one after the other in the order of `id`, each on its own connection. All three services are started once, with empty storage. `tuning` has a new database. A request can therefore depend on the ones before.
+The requests are sent one after the other in the order of `id`, each on its own connection. All three services are started once, with empty storage. `tuning` has a new database. A request can therefore depend on the ones before. The three services share one storage: the requests 288 and 289 to `storage` read what `tuning` has stored for request 285, and `sync` reads what 217 and 218 have stored.
 
 A line of the requests:
 
