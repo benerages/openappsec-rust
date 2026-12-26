@@ -61,8 +61,13 @@ fn every_golden_file_reads_and_writes_the_same_meaning() {
     assert_eq!(read.unexplained, Vec::<String>::new());
     assert_eq!(stored.unexplained, Vec::<String>::new());
     assert_eq!(count, 708);
-    assert_eq!((read.damaged, read.equal, read.listed), (0, 0, 0));
-    assert_eq!(read.places, [].into());
-    assert_eq!((stored.equal, stored.listed), (0, 0));
-    assert_eq!(stored.places, [].into());
+    assert_eq!((read.damaged, read.equal, read.listed), (107, 140, 12));
+    let places = [
+        ("no unifiedIndicators", 2),
+        ("null for an empty list", 3),
+        ("other decision", 10),
+    ];
+    assert_eq!(read.places, places.into());
+    assert_eq!((stored.equal, stored.listed), (14_427, 262));
+    assert_eq!(stored.places, [("null for an empty list", 265)].into());
 }

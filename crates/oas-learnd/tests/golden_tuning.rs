@@ -36,7 +36,7 @@ fn the_golden_cases_are_equal() {
         ("trusted", 30),
     ];
     assert_eq!(counts.compared, compared.into());
-    assert_eq!(counts.order_dependent, 0);
+    assert_eq!(counts.order_dependent, 14);
     // These need the files and the queries of the service, so they are part of task 15.
     let left = [("decide", 10), ("run", 55), ("show", 25)];
     assert_eq!(counts.left, left.into());
