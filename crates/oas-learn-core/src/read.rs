@@ -4,9 +4,15 @@ use std::error::Error;
 use std::fmt;
 use std::io::{self, BufRead};
 
-use crate::{
-    Budget, CarryOn, Central, Decisions, LimitKind, Log, Monitor, ScannerState, StateFile, Trust,
-};
+use crate::{Budget, LimitKind};
+
+pub(crate) mod cost;
+mod files;
+mod json;
+mod list;
+mod unpack;
+
+use json::Reader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
@@ -28,6 +34,12 @@ impl fmt::Display for ReadError {
 
 impl Error for ReadError {}
 
+impl From<LimitKind> for ReadError {
+    fn from(kind: LimitKind) -> Self {
+        Self::Limit(kind)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
     Plain,
@@ -38,38 +50,26 @@ pub(crate) mod sealed {
     pub trait Sealed {}
 }
 
-// Stub: learnd 05
 /// The content of a file that can be read. The names of the fields ignore case.
-pub trait FromFile: sealed::Sealed + Sized {}
-
-macro_rules! from_file {
-    ($($name:ident),*) => {$(
-        impl sealed::Sealed for $name {}
-        impl FromFile for $name {}
-    )*};
+pub trait FromFile: sealed::Sealed + Sized {
+    #[doc(hidden)]
+    fn from_file(reader: &mut Reader<'_>) -> Result<Self, ReadError>;
 }
 
-from_file!(
-    CarryOn,
-    Central,
-    Decisions,
-    Log,
-    Monitor,
-    ScannerState,
-    StateFile,
-    Trust
-);
-
-// Stub: learnd 05
 /// Reads one file as a stream and counts its content in the budget of the job.
+///
+/// Memory that is only needed while the file is read counts too. It is not given back to the budget.
 ///
 /// # Errors
 ///
 /// [`ReadError::Damaged`] if this is no such file, [`ReadError::Limit`] if it is over a limit and
 /// [`ReadError::Io`] if `from` fails.
 pub fn read<T: FromFile>(
-    _from: &mut dyn BufRead,
-    _budget: &mut Budget,
+    from: &mut dyn BufRead,
+    budget: &mut Budget,
 ) -> Result<(T, Encoding), ReadError> {
-    Err(ReadError::Io(io::ErrorKind::Unsupported))
+    let mut reader = Reader::new(from, budget)?;
+    let value = T::from_file(&mut reader)?;
+    reader.finish()?;
+    Ok((value, reader.encoding()))
 }
