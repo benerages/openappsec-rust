@@ -13,6 +13,9 @@ use oas_learn_core::{LimitKind, Limits, ReadError, Switches};
 
 use crate::storage::{Storage, StoreError};
 
+/// How many large jobs run at a time. The roles `sync` and `tuning` share these places.
+pub const JOBS: usize = 2;
+
 /// What an agent asks for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SyncId {

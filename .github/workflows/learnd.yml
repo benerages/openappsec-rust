@@ -11,6 +11,7 @@ on:
       - "fuzz-learnd/**"
       - "tools/learnd-oracle/**"
       - "docker/oas-learnd/**"
+      - "docs/learnd/behaviour/**"
       - "docs/learnd/differences.md"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -149,7 +150,7 @@ jobs:
           echo "scripts=$list" | tee -a "$GITHUB_OUTPUT"
 
   # Each script .github/scripts/learnd/NN-name.sh runs in a job of its own, on both architectures.
-  # It runs in the root of the repository and gets:
+  # The file has to be executable. It runs in the root of the repository and gets:
   #   ARCH    x86_64 or aarch64; a script that is only for one of them ends with 0 on the other
   #   TARGET  the target of the static build
   #   BIN     the directory with the static programs oas-learnd and oas-learnd-eval

@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::sync::Arc;
 
+use tokio::sync::Semaphore;
+
 use super::TuningSettings;
 use crate::http::{ContentType, Reply, ReplyBody, Request, Role, Route};
 use crate::storage::Storage;
@@ -12,9 +14,16 @@ pub struct TuningRole {}
 
 impl TuningRole {
     // Stub: learnd 15
-    /// With `legacy` the role also has the ways that no program of ours uses.
+    /// Also starts the runs by schedule, so it is called within a runtime of tokio. With `legacy`
+    /// the role has `POST /api/update-policy-crd`, which no program of ours uses. A run takes a place
+    /// in `jobs`.
     #[must_use]
-    pub fn new(_storage: Arc<dyn Storage>, _settings: TuningSettings, _legacy: bool) -> Self {
+    pub fn new(
+        _storage: Arc<dyn Storage>,
+        _settings: TuningSettings,
+        _legacy: bool,
+        _jobs: Arc<Semaphore>,
+    ) -> Self {
         Self {}
     }
 
@@ -30,6 +39,14 @@ impl Role for TuningRole {
     }
 
     fn answer(&self, _route: Route, _request: &Request<'_>, _body: &mut dyn Read) -> Reply {
+        Reply {
+            status: 501,
+            content_type: ContentType::None,
+            body: ReplyBody::Empty,
+        }
+    }
+
+    fn late(&self, _route: Route, _request: &Request<'_>) -> Reply {
         Reply {
             status: 501,
             content_type: ContentType::None,

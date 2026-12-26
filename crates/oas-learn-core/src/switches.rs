@@ -1,6 +1,6 @@
 //! Behaviour that can differ from SmartSync. Each improvement can be measured on its own.
 
-/// There is no default: each caller chooses.
+/// The default is the behaviour of SmartSync.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Switches {
     pub step: Step,
@@ -19,6 +19,12 @@ impl Switches {
         evidence: Evidence::Go,
         forget: Forget::Go,
     };
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self::GO
+    }
 }
 
 // Stub: learnd 21

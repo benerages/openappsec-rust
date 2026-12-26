@@ -18,7 +18,7 @@ pub struct Request<'a> {
     pub method: Method,
     pub target: &'a [u8],
     pub headers: Headers<'a>,
-    /// The identifier of the request for the log.
+    /// The first of `X-Trace-Id`, `X-Correlation-Id` and `X-Request-Id` that is not empty.
     pub trace: Option<&'a str>,
 }
 
@@ -54,11 +54,12 @@ pub struct Reply {
 pub enum ContentType {
     /// The answer has no such header.
     None,
+    /// `application/json; charset=UTF-8`, also for files, lists and empty answers.
     Json,
+    /// `text/plain; charset=utf-8`
     Text,
-    Xml,
+    /// `text/csv`
     Csv,
-    Bytes,
 }
 
 /// Every answer has `Content-Length`, also an empty one.
@@ -76,16 +77,25 @@ pub struct Route {
     pub limit: u64,
     /// How long the answer can take.
     pub time: Duration,
-    /// The status after that time.
-    pub late: u16,
 }
 
 pub trait Role: Send + Sync {
     /// `None` if the request is not for this role.
     fn route(&self, request: &Request<'_>) -> Option<Route>;
 
+    /// Asked when no role has a route for the request. A role has one here for a path that it knows
+    /// with another method, and for a path below which it checks a header first. The answer is then
+    /// 405 or that of the header. Without such a route the answer is 404.
+    fn rest(&self, _request: &Request<'_>) -> Option<Route> {
+        None
+    }
+
     /// Blocks until the work is done. A `body` over the limit of the route ends with an error.
     fn answer(&self, route: Route, request: &Request<'_>, body: &mut dyn Read) -> Reply;
+
+    /// The answer when the time of the route is over. This runs on a thread of the network, so it
+    /// does not block. From then on, reading the body in `answer` ends with an error.
+    fn late(&self, route: Route, request: &Request<'_>) -> Reply;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +121,7 @@ impl HttpLimits {
 
 // Stub: learnd 09
 /// Serves until `stop` gets `true`, and then finishes the requests that are running. The first role
-/// that has a route for a request answers it.
+/// that has a route for a request answers it. If none has one, the first with a [`Role::rest`] does.
 ///
 /// # Errors
 ///

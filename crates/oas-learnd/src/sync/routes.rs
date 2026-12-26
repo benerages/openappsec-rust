@@ -4,6 +4,8 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
+
 use super::SyncSettings;
 use crate::http::{ContentType, Reply, ReplyBody, Request, Role, Route};
 use crate::storage::Storage;
@@ -14,13 +16,15 @@ pub struct SyncRole {}
 impl SyncRole {
     // Stub: learnd 12
     /// `time` is `SERVER_TIMEOUT`, for the answers and not for the jobs. With `legacy` the role also
-    /// has the ways that no program of ours uses.
+    /// has `GET /learning/asset_data`, which no program of ours uses. A job takes a place in `jobs`
+    /// while it runs.
     #[must_use]
     pub fn new(
         _storage: Arc<dyn Storage>,
         _settings: SyncSettings,
         _time: Duration,
         _legacy: bool,
+        _jobs: Arc<Semaphore>,
     ) -> Self {
         Self {}
     }
@@ -37,6 +41,14 @@ impl Role for SyncRole {
     }
 
     fn answer(&self, _route: Route, _request: &Request<'_>, _body: &mut dyn Read) -> Reply {
+        Reply {
+            status: 501,
+            content_type: ContentType::None,
+            body: ReplyBody::Empty,
+        }
+    }
+
+    fn late(&self, _route: Route, _request: &Request<'_>) -> Reply {
         Reply {
             status: 501,
             content_type: ContentType::None,

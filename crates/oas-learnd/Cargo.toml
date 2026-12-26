@@ -23,6 +23,8 @@ uuid = { version = "1", default-features = false, features = ["std", "v4"] }
 
 [dev-dependencies]
 base64 = "0.23"
+# With "test-util" a test can set the clock of the runtime.
+tokio = { version = "1", default-features = false, features = ["test-util"] }
 
 [lints]
 workspace = true

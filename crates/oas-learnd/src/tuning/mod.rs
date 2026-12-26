@@ -16,6 +16,8 @@ pub mod texts;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use oas_learn_core::Limits;
+
 /// When there are enough events for a suggestion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Criteria {
@@ -55,6 +57,10 @@ pub struct TuningSettings {
     pub interval: Duration,
     /// How long an answer can take.
     pub time: Duration,
+    /// The largest body with events, `OAS_LEARND_LIMIT_EVENTS_BYTES`.
+    pub events_bytes: u64,
+    /// For the files that this role reads.
+    pub limits: Limits,
     /// The file with the policy of the agent.
     pub policy: PathBuf,
 }

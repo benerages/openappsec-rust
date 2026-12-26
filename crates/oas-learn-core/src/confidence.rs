@@ -25,13 +25,14 @@ pub struct CarryOn {
     pub older: BTreeMap<TextId, BTreeMap<TextId, BTreeMap<TextId, i64>>>,
 }
 
-/// A state as it is in a file, with its order. A copy of the state of an agent keeps all of it.
+/// A state as it is in a file, with its order. A copy of the state of an agent keeps all of it. A list
+/// is `None` if the file has `null` or no such field, and is written as `null` then.
 #[derive(Clone, Default)]
 pub struct StateFile {
     pub texts: Texts,
     pub version: i64,
-    pub set: Vec<SetEntry>,
-    pub levels: Vec<LevelsEntry>,
+    pub set: Option<Vec<SetEntry>>,
+    pub levels: Option<Vec<LevelsEntry>>,
     /// 0 if there is none.
     pub last_window: i64,
 }
@@ -39,14 +40,14 @@ pub struct StateFile {
 #[derive(Clone)]
 pub struct SetEntry {
     pub key: TextId,
-    pub values: Vec<TextId>,
+    pub values: Option<Vec<TextId>>,
     pub second: i64,
 }
 
 #[derive(Clone)]
 pub struct LevelsEntry {
     pub key: TextId,
-    pub values: Vec<(TextId, f64)>,
+    pub values: Option<Vec<(TextId, f64)>>,
 }
 
 impl StateFile {
