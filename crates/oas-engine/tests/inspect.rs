@@ -1072,6 +1072,52 @@ fn a_file_name_is_taken_apart_like_the_data_of_a_part() {
 }
 
 #[test]
+fn a_file_name_is_never_taken_for_a_file() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    let png = [&PNG[..24], b"<script>", &PNG[24..]].concat();
+    let png: String = png.iter().map(|byte| format!("%{byte:02X}")).collect();
+    for file_name in ["%PDF-1.4 <script> %%EOF", &png] {
+        let header = format!("Content-Disposition: form-data; name=a; filename=\"{file_name}\"");
+        let body = format!("--B\r\n{header}\r\n\r\n1\r\n--B--\r\n");
+        let (_, report) = trace(&examining_part_headers(), &head, &[body.as_bytes()]);
+        assert_eq!(report.gaps, [], "{header}");
+        let best = report.best.clone().unwrap();
+        assert_eq!(best.name, b"a.filename", "{header}");
+        assert!(best.score.keywords.contains(&b"<script".to_vec()));
+        let pieces: Vec<_> = body.as_bytes().chunks(3).collect();
+        assert_eq!(trace(&examining_part_headers(), &head, &pieces).1, report);
+    }
+}
+
+#[test]
+fn a_file_with_the_name_of_a_new_field_is_skipped_as_before() {
+    let headers: [Header<'_>; 1] = [(b"content-type", b"multipart/form-data; boundary=B")];
+    let head = head(b"", &headers);
+    for name in ["a", "a.filename", "a.header"] {
+        // Fields of the headers stand before the data and between two files.
+        let start = format!(
+            "--B\r\nContent-Disposition: form-data; name={name}; filename=b\r\nX: c\r\n\r\n"
+        );
+        let part = [start.as_bytes(), PNG, b"\r\n"].concat();
+        let body = [&*part, &*part, b"--B--"].concat();
+        let skipped = |engine: &Engine<'_>, pieces: &[&[u8]]| {
+            let (values, _) = trace(engine, &head, pieces);
+            let files = values.into_iter().filter(|value| value.content.is_some());
+            files
+                .map(|value| (value.name, value.content))
+                .collect::<Vec<_>>()
+        };
+        let png = Some(Skipped::File(FileType::Png));
+        let expected = vec![(name.as_bytes().to_vec(), png); 2];
+        assert_eq!(skipped(&engine(), &[&body]), expected);
+        assert_eq!(skipped(&examining_part_headers(), &[&body]), expected);
+        let pieces: Vec<_> = body.chunks(3).collect();
+        assert_eq!(skipped(&examining_part_headers(), &pieces), expected);
+    }
+}
+
+#[test]
 fn head_and_body_each_have_the_whole_limit_for_input() {
     let mut engine = engine();
     engine.limits.body_bytes = 20;

@@ -258,9 +258,10 @@ impl Random {
 
     /// The text in pieces, some of them empty.
     fn pieces<'a>(&mut self, mut text: &'a [u8]) -> Vec<&'a [u8]> {
+        let longest = if text.len() < 10_000 { 8 } else { 5_000 };
         let mut pieces = Vec::new();
         while !text.is_empty() {
-            let at = self.below(9).min(text.len());
+            let at = self.below(longest + 1).min(text.len());
             let (piece, rest) = text.split_at(at);
             pieces.push(piece);
             text = rest;
@@ -302,6 +303,19 @@ fn random_body(random: &mut Random) -> String {
         body += "--";
     }
     body
+}
+
+/// A part before the others whose header gives its file name twice. Up to 64 KiB of output, `ratio`
+/// does not apply.
+fn long_body(random: &mut Random) -> String {
+    let file_name = "b".repeat(random.below(80_000));
+    let data = "x".repeat(random.below(80_000));
+    let end = random.of(&["", "; z=1"]);
+    let rest = random_body(random);
+    format!(
+        "--B\r\nContent-Disposition: form-data; name=a; filename={file_name}{end}\r\n\r\n\
+         {data}\r\n{rest}"
+    )
 }
 
 fn is_new(path: &[u8]) -> bool {
@@ -489,16 +503,18 @@ fn the_fields_are_what_a_simple_search_finds() {
 fn random_limits(random: &mut Random) -> Limits {
     let mut limits = Limits::default();
     if random.below(4) > 0 {
-        match random.below(5) {
+        match random.below(6) {
             0 => limits.body_bytes = random.below(400) as u64,
             1 => limits.work_bytes = random.below(400) as u64,
             2 => limits.output_bytes = random.below(200) as u64,
             3 => limits.fields = random.below(12) as u32,
+            4 => limits.ratio = random.below(4) as u32,
             _ => {
                 limits.body_bytes = random.below(400) as u64;
                 limits.work_bytes = random.below(400) as u64;
                 limits.output_bytes = random.below(200) as u64;
                 limits.fields = random.below(12) as u32;
+                limits.ratio = random.below(4) as u32;
             }
         }
     }
@@ -509,23 +525,39 @@ fn random_limits(random: &mut Random) -> Limits {
 fn every_split_gives_the_same_fields() {
     let mut random = Random(36);
     let (mut incomplete, mut complete) = (0, 0);
-    for _ in 0..20_000 {
-        let body = random_body(&mut random);
+    for n in 0..20_000 {
+        let body = if n % 20 == 0 {
+            long_body(&mut random)
+        } else {
+            random_body(&mut random)
+        };
         let limits = random_limits(&mut random);
         let whole = run_with(PartHeaders::Examined, limits, [body.as_bytes()]);
         let pieces = random.pieces(body.as_bytes());
         let cut = run_with(PartHeaders::Examined, limits, pieces);
-        assert_eq!(whole.0, cut.0, "{body:?} with {limits:?}");
-        assert_eq!(whole.1, cut.1, "{body:?} with {limits:?}");
+        assert!(whole.0 == cut.0, "{body:.200} with {limits:?}");
+        assert!(whole.1 == cut.1, "{body:.200} with {limits:?}");
         if let Outcome::Incomplete(_) = whole.1 {
             // Of the whole input more was counted at once.
             incomplete += 1;
         } else {
-            assert_eq!(whole.2, cut.2, "{body:?} with {limits:?}");
+            assert!(whole.2 == cut.2, "{body:.200} with {limits:?}");
             complete += 1;
         }
     }
     assert!(incomplete > 5_000 && complete > 5_000);
+    // The header repeats the file name, so there is more output than input before the data.
+    let header = format!("{DISPOSITION}; filename={}; z=1", "b".repeat(40_000));
+    let body = part(&[&header]) + &"x".repeat(100_000);
+    let limits = Limits {
+        ratio: 1,
+        ..Limits::default()
+    };
+    let (fields, outcome, _) = run_with(PartHeaders::Examined, limits, [body.as_bytes()]);
+    let (cut, cut_outcome, _) =
+        run_with(PartHeaders::Examined, limits, body.as_bytes().chunks(1_000));
+    assert_eq!((fields.len(), outcome), (3, Outcome::Complete));
+    assert_eq!((cut.len(), cut_outcome), (3, Outcome::Complete));
     let body = part(&[LINES[1], "X-A: b", "Content-Type: text/plain"]);
     let whole = run_with(PartHeaders::Examined, Limits::default(), [body.as_bytes()]);
     for at in 0..=body.len() {
@@ -544,7 +576,9 @@ fn every_limit_ends_with_incomplete() {
         "X: e",
     ]);
     let fields = [("a.filename", "bcd"), ("a.header", "X: e"), ("a", "x")];
-    let long = part(&[&format!("X: {}", "b".repeat(70_000))]);
+    // The text of a header does not count for `ratio`, but the file name does.
+    let long = format!("{DISPOSITION}; filename={}", "b".repeat(70_000));
+    let long = part(&[&long]);
     let headers = body.len() - "x\r\n--B--\r\n".len();
     let limits = |change: fn(&mut Limits, u64), n: usize| {
         let mut limits = all;
@@ -587,7 +621,30 @@ fn the_path_of_each_header_counts_as_output() {
     headers.push(&disposition);
     let (fields, outcome) = examined(&part(&headers));
     assert_eq!(outcome, Outcome::Incomplete(LimitKind::Output));
-    assert_eq!(fields.len(), 16);
+    assert_eq!(fields.len(), 2);
+}
+
+#[test]
+fn all_paths_of_a_body_have_their_own_limit() {
+    // Each path has 1,024 bytes, so 1,024 of them are 1 MiB.
+    let name = "n".repeat(1_024 - ".header".len());
+    let disposition = format!("Content-Disposition: form-data; name={name}");
+    let body = |counts: &[usize]| {
+        let parts = counts.iter().map(|count| {
+            let headers = "X:\r\n".repeat(*count);
+            format!("--B\r\n{disposition}\r\n{headers}\r\nx\r\n")
+        });
+        parts.collect::<String>() + "--B--"
+    };
+    let (fields, outcome) = examined(&body(&[24, 1_000]));
+    assert_eq!((fields.len(), outcome), (1_026, Outcome::Complete));
+    let too_many = body(&[24, 1_001]);
+    let limits = Limits::default();
+    let whole = run_with(PartHeaders::Examined, limits, [too_many.as_bytes()]);
+    assert_eq!(whole.1, Outcome::Incomplete(LimitKind::Output));
+    assert_eq!(whole.0.len(), 1_025);
+    let cut = run_with(PartHeaders::Examined, limits, too_many.as_bytes().chunks(7));
+    assert!((whole.0, whole.1) == (cut.0, cut.1));
 }
 
 #[test]

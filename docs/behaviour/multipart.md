@@ -69,8 +69,9 @@ The switch `PartHeaders` says what becomes of the other headers of a part.
 - If a part has several headers `Content-Disposition`, each of them is unusual, and the file names of all of them are fields. The last one gives the name of the part, as before.
 - Text between a closing quote and the next `;` is in no parameter. So the whole header is a field then.
 - The fields are reported when the headers of the part are complete, in the order of the headers and before the data. Within one header the file names come first. They stay if the input has an error or ends after that.
-- Each field counts for `fields`. Its value counts for `output_bytes` and `ratio`, its path only for `output_bytes`.
-- `Deep` treats the value like the data of a part: a value inside the body with the own name `<name of the part>.filename` or `.header`. It goes through the usual steps of `deep.md`, and the usual choice of `select.md` holds.
+- Each field counts for `fields`. A file name counts for `output_bytes` and `ratio`. The value of a field `.header` and the path of each field count only for `output_bytes`, because they repeat bytes that can be in other fields too.
+- All paths of these fields in one body together have at most 1 MiB. With a longer path the body ends as `Incomplete(Output)`, before the field is reported. This bounds the work for a long name of a part with many headers.
+- For `Deep` the value is a value inside the body with the own name `<name of the part>.filename` or `.header`. It goes through the usual steps of `deep.md`, and the choice of `select.md` holds with one difference to the data of a part: a file name or a header is never the content of a file. So it is no top data, and rows 13 to 15 do not hold for it. The data of a part keeps these rows, also if its own name ends with `.filename` or `.header`.
 
 Examples with `Examined`, in the notation of the next section:
 

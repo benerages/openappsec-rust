@@ -118,6 +118,8 @@ struct Value {
     has_name: bool,
     key_depth: u16,
     split: Option<Split>,
+    /// It is a file name or a header of a part in a multipart body.
+    of_part_header: bool,
     /// A decoder for binary data is open around it.
     in_binary: bool,
     /// It has a layer of the budget.
@@ -311,7 +313,12 @@ impl Deep {
         let location = env.context.location;
         let name_len = outer.name_len();
         match item {
-            Item::Value { name, value, split } => {
+            Item::Value {
+                name,
+                value,
+                split,
+                of_part_header,
+            } => {
                 let own = outer.queue.bytes(name);
                 let bytes = outer.queue.bytes(value);
                 let is_repeated = self.is_repeated(outer, own, bytes, env);
@@ -322,6 +329,7 @@ impl Deep {
                 }
                 inner.rest = Some(Parts::of(bytes.to_vec()));
                 inner.split = split;
+                inner.of_part_header = of_part_header;
                 return Some(inner);
             }
             Item::Skipped(what, bytes) => {
@@ -414,6 +422,7 @@ impl Deep {
             has_name: has_outer_name || is_named,
             key_depth: key_depth.saturating_add(is_named.into()),
             split: None,
+            of_part_header: false,
             in_binary: outer.is_some_and(is_binary),
             has_layer,
             as_is: !has_layer || is_fixed,
@@ -600,7 +609,11 @@ impl Deep {
         match &mut value.decoding {
             Decoding::Open(decoder) => {
                 let text = part.text().get(offset..).unwrap_or_default();
+                let queued = value.queue.items.len();
                 let result = decoder.push(text, env.budget, &mut value.queue);
+                if let AnyDecoder::Multipart(decoder) = &mut **decoder {
+                    value.queue.set_origins(queued, decoder.take_origins());
+                }
                 self.note_limit(result);
                 value.keep(part);
                 Ok(Step::Decoded {
@@ -653,7 +666,8 @@ impl Deep {
             key: self.name.get(value.own.clone()).unwrap_or_default(),
             name: self.name.get(..name_len).unwrap_or_default(),
             whole: window == Window::Only,
-            below_multipart: self.open.first().is_some_and(is_form),
+            // A file name or a header is never the content of a file.
+            below_multipart: !value.of_part_header && self.open.first().is_some_and(is_form),
             in_binary: value.in_binary,
             file,
         }
@@ -1032,6 +1046,7 @@ enum Item {
         name: Range<usize>,
         value: Range<usize>,
         split: Option<Split>,
+        of_part_header: bool,
     },
     Skipped(Skipped, u64),
     Entity(Range<usize>),
@@ -1072,7 +1087,21 @@ impl Queue {
         }
         let name = start..self.bytes.len();
         let value = self.add(value);
-        self.items.push(Item::Value { name, value, split });
+        self.items.push(Item::Value {
+            name,
+            value,
+            split,
+            of_part_header: false,
+        });
+    }
+
+    /// Notes which of the items from `start` on are file names or headers of a part.
+    fn set_origins(&mut self, start: usize, origins: Vec<bool>) {
+        for (item, is_header) in self.items.iter_mut().skip(start).zip(origins) {
+            if let Item::Value { of_part_header, .. } = item {
+                *of_part_header = is_header;
+            }
+        }
     }
 }
 

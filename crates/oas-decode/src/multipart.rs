@@ -1,11 +1,16 @@
 //! Multipart bodies.
 
+use std::mem;
+
 use crate::header_value::{HeaderValue, report_field, split_at};
 use crate::limits::bytes;
 use crate::{Budget, Decoder, LimitKind, Outcome, PartHeaders, Sink, ValueKind};
 
 /// The header with the name of a part, in lower case.
 const DISPOSITION: &[u8] = b"content-disposition";
+
+/// All paths of file names and headers together may have so many bytes.
+const PATH_BYTES: usize = 1024 * 1024;
 
 /// Reports the parts of a form, with the name of each part as path.
 ///
@@ -38,6 +43,10 @@ pub struct Multipart {
     /// The headers of the open part as `<name>: <value>`, each with a CR behind it. No header has
     /// a CR in it. Stays empty if they are ignored.
     headers: Vec<u8>,
+    /// Bytes in the paths of all file names and headers so far.
+    path_bytes: usize,
+    /// For each field since `take_origins`, whether it is a file name or a header.
+    origins: Vec<bool>,
     /// Number of input bytes before the ones that are decoded next.
     offset: u64,
     /// Where decoding stopped at a byte that does not fit.
@@ -110,10 +119,18 @@ impl Multipart {
             disposition: None,
             part_headers,
             headers: Vec::new(),
+            path_bytes: 0,
+            origins: Vec::new(),
             offset: 0,
             malformed: None,
             hit: None,
         }
+    }
+
+    /// For each field that was reported since the last call, whether it is a file name or a header.
+    /// The others are the data of a part. A name cannot tell them apart.
+    pub(crate) fn take_origins(&mut self) -> Vec<bool> {
+        mem::take(&mut self.origins)
     }
 
     fn decode(
@@ -267,20 +284,31 @@ impl Multipart {
 
     /// Reports the file names and the unusual headers. The name of the part is known now.
     fn headers_ended(&mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Result<(), LimitKind> {
-        let Self { name, headers, .. } = self;
+        let Self {
+            name,
+            headers,
+            path_bytes,
+            origins,
+            ..
+        } = self;
+        let mut report = |kind: Kind, value: &[u8]| {
+            report_inner(name, kind, value, path_bytes, budget, sink)?;
+            origins.push(true);
+            Ok(())
+        };
         let is_disposition = |header: &Header<'_>| header.name.eq_ignore_ascii_case(DISPOSITION);
         let has_several = Header::all(headers).filter(is_disposition).nth(1).is_some();
         for header in Header::all(headers) {
             let is_usual = if is_disposition(&header) {
                 let is_plain = file_names(header.value, &mut |file_name| {
-                    report_inner(name, b".filename", file_name, budget, sink)
+                    report(Kind::FileName, file_name)
                 })?;
                 is_plain && !has_several
             } else {
                 header.name.eq_ignore_ascii_case(b"content-type") && is_media_type(header.value)
             };
             if !is_usual {
-                report_inner(name, b".header", header.text, budget, sink)?;
+                report(Kind::Header, header.text)?;
             }
         }
         Ok(())
@@ -289,7 +317,9 @@ impl Multipart {
     fn part_ended(&mut self, budget: &mut Budget, sink: &mut dyn Sink) -> Result<(), LimitKind> {
         let result = report_field(&self.name, &self.data, budget, sink);
         self.data.clear();
-        result
+        result?;
+        self.origins.push(false);
+        Ok(())
     }
 }
 
@@ -317,6 +347,13 @@ fn keep_name(name: &mut Vec<u8>, key: &[u8], value: &[u8]) -> Result<(), LimitKi
         name.extend_from_slice(value);
     }
     Ok(())
+}
+
+/// A field besides the data of a part.
+#[derive(Clone, Copy)]
+enum Kind {
+    FileName,
+    Header,
 }
 
 /// A header of a part.
@@ -466,16 +503,29 @@ fn is_media_type(value: &[u8]) -> bool {
 }
 
 /// Counts and reports a field that belongs to the part `name`. The path is repeated for each one.
+///
+/// `path_bytes` counts all paths. It depends only on the input, not on how this is cut.
 fn report_inner(
     name: &mut Vec<u8>,
-    kind: &[u8],
+    kind: Kind,
     value: &[u8],
+    path_bytes: &mut usize,
     budget: &mut Budget,
     sink: &mut dyn Sink,
 ) -> Result<(), LimitKind> {
     budget.field()?;
-    budget.output(value.len())?;
-    budget.repeat(name.len().saturating_add(kind.len()))?;
+    let (kind, value_result): (&[u8], _) = match kind {
+        Kind::FileName => (b".filename", budget.output(value.len())),
+        // The file names in it can be fields too, so its bytes can be reported twice.
+        Kind::Header => (b".header", budget.repeat(value.len())),
+    };
+    value_result?;
+    let path_len = name.len().saturating_add(kind.len());
+    *path_bytes = path_bytes.saturating_add(path_len);
+    if *path_bytes > PATH_BYTES {
+        return Err(LimitKind::Output);
+    }
+    budget.repeat(path_len)?;
     let len = name.len();
     name.extend_from_slice(kind);
     sink.field(name, value, ValueKind::Text);
