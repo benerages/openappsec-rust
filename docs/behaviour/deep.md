@@ -139,7 +139,7 @@ Each value, also one that a decoder reports, is handled in parts of 65536 bytes.
 
 ## Limits
 
-- One budget counts the whole request, only the input of head and body is counted apart, see `limits.md`. Bytes count as input only in the first layer, deeper ones count as work and output.
+- One budget counts the whole request, only the input of head and body is counted apart, see `limits.md`. Bytes that a decoder gets count as input only in the first layer, deeper ones count as work and output. The bytes of the outermost value also count for the base of `ratio`, whether a decoder gets them or not.
 - Open objects, arrays and elements count for `depth` over all layers.
 - Each statistics pass, Base64 test, choice of a decoder, decoding of entities, split and test for `name={...` counts the length of the value as work.
 - The full name of each value counts as work too, because the learned types are looked up with it.

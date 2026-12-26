@@ -152,7 +152,7 @@ The targets of the decoders cut an input into pieces and check that nothing cras
 cargo +nightly fuzz run json -- -max_total_time=900 -dict=fuzz/json.dict
 ```
 
-`cargo +nightly fuzz list` names all targets; those for the engine load the model. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
+`cargo +nightly fuzz list` names all targets; those for the engine load the model. `inspect` and `scan` need the option `-len_control=0`, or a short run sees almost empty requests. CI runs each target for 60 seconds on a pull request and for 2 hours every night. Every finding first becomes a test.
 
 ## Measure the decoders
 

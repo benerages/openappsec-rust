@@ -196,12 +196,7 @@ fn texts_in_themselves() {
         text = base64(&text);
     }
     assert!((MIB / 2..MIB).contains(&text.len()), "{}", text.len());
-    // In body and header the bytes of the outermost text do not count as input, see `limits.md`.
-    check_all(
-        "Base64 in Base64",
-        &text,
-        [&[Ratio], &[Layers], &[Layers], &[Ratio]],
-    );
+    check_all("Base64 in Base64", &text, [&[Layers]; 4]);
 
     // Each layer doubles the backslashes.
     let mut text = b"word ".repeat(MIB / 5 - 3000);
@@ -220,14 +215,56 @@ fn texts_in_themselves() {
     );
 }
 
+/// The output is shorter than the text, so the ratio is never near its limit.
+#[test]
+fn one_long_base64_text() {
+    for length in [120_000, 800_000] {
+        let decoded: Vec<u8> = b"word "
+            .iter()
+            .copied()
+            .cycle()
+            .take(length / 4 * 3)
+            .collect();
+        let text = base64(&decoded);
+        assert_eq!(text.len(), length);
+        check_all(&format!("{length} bytes of Base64"), &text, [&[]; 4]);
+    }
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
 #[test]
 fn gzip_of_zeros() {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&vec![0; MIB]).unwrap();
     // One member after the other, with nearly 1 GiB of zeros in all.
-    let member = encoder.finish().unwrap();
+    let member = gzip(&vec![0; MIB]);
     let text = member.repeat(MIB / member.len());
     assert_eq!(check_in("gzip of zeros", Place::Body, &text), [Ratio]);
+}
+
+/// The slowest shapes: many hits in a long output, and in many fields.
+#[test]
+fn a_text_with_many_hits() {
+    let unit = b"/**/a--";
+    // Random bytes stay long in gzip. They allow so much output after them without hitting `Ratio`.
+    let mut state = 25_u32;
+    let mut data: Vec<u8> = (0..1_000_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b'!' + u8::try_from((state >> 16) % 94).unwrap()
+        })
+        .collect();
+    data.extend(unit.iter().cycle().take(6 * MIB));
+    let text = gzip(&data);
+    assert!((MIB / 2..MIB).contains(&text.len()), "{}", text.len());
+    assert_eq!(check_in("gzip of many hits", Place::Body, &text), [Work]);
+
+    let field = [&b"b="[..], &unit.repeat(15), b"&"].concat();
+    let text = [b"a=1&", &*field.repeat(9_000), b"c=1"].concat();
+    assert_eq!(check_in("fields of many hits", Place::Body, &text), []);
 }
 
 #[test]
