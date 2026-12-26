@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use oas_agent::{CppVerdict, SessionLimits, SharedBytes};
+use oas_eval as _; // Stub: task 10
 
 #[test]
 fn only_two_verdicts_block() {

@@ -8,6 +8,8 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use rustix as _; // Stub: task 03
+
 use crate::Geometry;
 
 /// Access to the bytes of a ring. Every call reads or writes each of its bytes once.

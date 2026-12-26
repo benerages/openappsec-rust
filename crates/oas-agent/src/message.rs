@@ -34,7 +34,6 @@ pub struct Headers<'a> {
     pub last: bool,
     /// The number of the first header of the packet, modulo 256.
     pub first: u8,
-    #[expect(dead_code)] // Stub: task 09
     bytes: &'a [u8],
 }
 

@@ -5,6 +5,14 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+// Stub: task 11
+use flate2 as _;
+use oas_ipc as _;
+use rustix as _;
+use serde as _;
+use serde_json as _;
+use signal_hook as _;
+
 mod args;
 mod connection;
 mod health;

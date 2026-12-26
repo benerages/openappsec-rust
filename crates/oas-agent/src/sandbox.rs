@@ -4,6 +4,9 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use landlock as _; // Stub: task 12
+use seccompiler as _; // Stub: task 12
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Goes on without Landlock if the kernel has none.
