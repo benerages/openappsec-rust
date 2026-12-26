@@ -22,8 +22,15 @@ impl Switches {
         value_work: ValueWork::Unbounded,
     };
 
-    /// `CPP` and every improvement that was accepted so far.
-    pub const ACCEPTED: Self = Self::CPP;
+    /// `CPP` and every improvement that was accepted so far. File names and headers of parts are
+    /// not examined yet, because their rule still blocks some ordinary names.
+    pub const ACCEPTED: Self = Self {
+        header_values: HeaderValues::Every,
+        clean_headers: CleanHeaders::Strict,
+        long_values: LongValues::Overlapping { bytes: 1024 },
+        value_work: ValueWork::Bounded,
+        ..Self::CPP
+    };
 }
 
 /// Which values of a repeated header are examined.

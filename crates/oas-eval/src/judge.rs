@@ -69,13 +69,13 @@ pub fn count<'a>(judged: impl IntoIterator<Item = Judged<'a>>) -> Counts {
     counts
 }
 
-/// Everything in which the two runs can differ.
+/// Everything in which the two runs can differ, and that `parse_switch` can change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub switches: Switches,
     /// The engine does not know it, so it is not in `Switches`.
     pub commit: CommitMode,
-    /// `Rules::incomplete`. `parse_switch` does not change it.
+    /// `Rules::incomplete`.
     pub incomplete: WhenIncomplete,
 }
 
@@ -90,6 +90,7 @@ impl Settings {
     /// `CPP` and every improvement that was accepted so far.
     pub const ACCEPTED: Self = Self {
         switches: Switches::ACCEPTED,
+        incomplete: WhenIncomplete::Block,
         ..Self::CPP
     };
 }
@@ -145,10 +146,17 @@ pub fn parse_switch(text: &str, settings: Settings) -> Result<Settings, String> 
             let known = [("twice", CommitMode::Twice), ("once", CommitMode::Once)];
             set(&mut settings.commit, value, &known)
         }
+        "incomplete" => {
+            let known = [
+                ("report", WhenIncomplete::Report),
+                ("block", WhenIncomplete::Block),
+            ];
+            set(&mut settings.incomplete, value, &known)
+        }
         _ => {
             return Err(format!(
                 "no switch has the name {name:?}. Known: header-values, clean-headers, \
-                 long-values, value-work, part-headers, commit"
+                 long-values, value-work, part-headers, commit, incomplete"
             ));
         }
     };

@@ -27,7 +27,7 @@ One `Budget` counts what decoding and scanning a request uses. It is in `crates/
 
 ## Limits for scans
 
-With `ValueWork::Bounded`, the scans have limits of their own besides the ones above. The switch is off in `Switches::CPP`. The numbers are `ValueLimits` in `crates/oas-engine/src/switches.rs`.
+With `ValueWork::Bounded`, the scans have limits of their own besides the ones above. The switch is off in `Switches::CPP` and on in `Switches::ACCEPTED`. The numbers are `ValueLimits` in `crates/oas-engine/src/switches.rs`.
 
 | Limit | Value | Counts |
 |---|---|---|
