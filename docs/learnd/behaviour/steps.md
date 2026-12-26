@@ -183,7 +183,7 @@ With `--tree DIR`, a line `{"id":1,"step":2,"tree":[["T/A/...","plain",{}]]}` fo
 
 ## What `generate` mixes
 
-`oas-learnd-eval generate --seed N --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. The same seed gives the same bytes.
+`oas-learnd-eval generate --seed 1 --sequences 1000` gives each of these at least 20 times, except the kinds that need a fault. Another seed gives them about as often. The same seed gives the same bytes.
 
 | Group | Kinds |
 |---|---|
