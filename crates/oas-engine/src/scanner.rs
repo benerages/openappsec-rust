@@ -14,9 +14,11 @@ use oas_decode::{
 use regex::bytes::Regex;
 
 use crate::best::{Fixed, finding, is_better, unite, unite_patterns};
+use crate::scan::{Usage, scan_within};
+use crate::switches::ValueLimits;
 use crate::{
     Engine, FieldScore, Finding, Findings, Gap, Hit, Learned, Reason, Sample, Scan, ScanEvent,
-    ScanOf, Scratch, SkipReason, Stage, Trace, filter_key, scan, score_field, unescape,
+    ScanOf, Scratch, SkipReason, Stage, Trace, filter_key, score_field, unescape,
 };
 
 /// Stands for an entity with a system id.
@@ -105,11 +107,53 @@ struct ScannedName {
     scan: Scan,
 }
 
+/// What the scans of a request may still use.
+struct ScansLeft {
+    limits: ValueLimits,
+    work: u64,
+    /// A part of `work`.
+    names_work: u64,
+    texts: u64,
+}
+
+impl ScansLeft {
+    fn new(limits: ValueLimits) -> Self {
+        Self {
+            limits,
+            work: limits.request_work,
+            names_work: limits.names_work,
+            texts: limits.request_texts,
+        }
+    }
+
+    /// The most that a scan of so many bytes may use.
+    fn most(&self, of: ScanOf, bytes: usize) -> Usage {
+        let work = match of {
+            ScanOf::Name => self.work.min(self.names_work),
+            ScanOf::Value => self.work,
+        };
+        Usage {
+            work: self.limits.scan_work(bytes).min(work),
+            texts: self.limits.scan_texts(bytes).min(self.texts),
+        }
+    }
+
+    fn count(&mut self, of: ScanOf, used: Usage) {
+        self.work = self.work.saturating_sub(used.work);
+        self.texts = self.texts.saturating_sub(used.texts);
+        if of == ScanOf::Name {
+            self.names_work = self.names_work.saturating_sub(used.work);
+        }
+    }
+}
+
 /// Examines the leaves and keeps what was found in the request so far.
 pub(crate) struct Scanner<'a, T: Trace> {
     engine: &'a Engine<'a>,
     trace: &'a mut T,
     scratch: Scratch,
+    /// `None` without limits for the scans.
+    left: Option<ScansLeft>,
     /// The last names that were scanned. A name can be long and stand before many parts or values.
     names: VecDeque<ScannedName>,
     pub(crate) best: Option<Finding>,
@@ -144,6 +188,7 @@ impl<'a, T: Trace> Scanner<'a, T> {
             engine,
             trace,
             scratch: Scratch::default(),
+            left: engine.switches.value_work.limits().map(ScansLeft::new),
             names: VecDeque::new(),
             best: None,
             events: Vec::new(),
@@ -403,18 +448,28 @@ impl<'a, T: Trace> Scanner<'a, T> {
     }
 
     /// Scans a name or a value. A text that was scanned as a name just before has the same result.
+    /// But names have less work left than values, so with limits for the scans a value does not take
+    /// the result of a name that ended at one.
     fn scan(&mut self, of: ScanOf, sample: &Sample<'_>, budget: &mut Budget) -> Option<Findings> {
         let is_plain = !sample.binary && sample.split.is_none();
-        let known = self
-            .names
-            .iter()
-            .find(|known| is_plain && known.stage == sample.stage && known.name == sample.value);
+        let is_bounded = self.left.is_some();
+        let known = self.names.iter().find(|known| {
+            let is_usable = of == ScanOf::Name || known.scan.outcome == Outcome::Complete;
+            is_plain
+                && known.stage == sample.stage
+                && known.name == sample.value
+                && (is_usable || !is_bounded)
+        });
         let result = if let Some(known) = known {
             known.scan.clone()
         } else {
             let signatures = &self.engine.model.signatures;
-            let work = self.engine.switches.value_work;
-            let result = scan(sample, signatures, work, &mut self.scratch, budget);
+            let most = self.left.as_ref();
+            let most = most.map(|left| left.most(of, sample.value.len()));
+            let (result, used) = scan_within(sample, signatures, most, &mut self.scratch, budget);
+            if let Some(left) = &mut self.left {
+                left.count(of, used);
+            }
             if of == ScanOf::Name {
                 self.names.truncate(KEPT_NAMES.saturating_sub(1));
                 self.names.push_front(ScannedName {
@@ -624,4 +679,71 @@ fn all_words(found: &Findings) -> BTreeSet<&[u8]> {
         }
     }
     words
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::Read;
+    use std::path::Path;
+
+    use flate2::read::GzDecoder;
+
+    use super::*;
+    use crate::{NoExceptions, NoTrace, NothingLearned, Switches, ValueWork};
+
+    /// Texts that are all different and make many steps of a scan run.
+    fn text(number: usize) -> Vec<u8> {
+        let start = b"[aa]'* id //c\n ../..2f \" \" %g1 %c0%ae \"a\",\"b\" 0x41/ ^sele^ct \t/* ";
+        let filler = b"a ".repeat(30_000);
+        [&start[..], &filler, number.to_string().as_bytes()].concat()
+    }
+
+    #[test]
+    fn the_scans_of_a_request_count_at_most_their_limits() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
+        let mut data = Vec::new();
+        let mut file = GzDecoder::new(File::open(path).unwrap());
+        file.read_to_end(&mut data).unwrap();
+        let model = crate::Model::load(&data).unwrap();
+        let work = ValueWork::Bounded;
+        let engine = Engine {
+            model: &model,
+            learned: &NothingLearned,
+            exceptions: &NoExceptions,
+            limits: Limits::default(),
+            switches: Switches {
+                value_work: work,
+                ..Switches::CPP
+            },
+            any_score: false,
+        };
+        let limits = work.limits().unwrap();
+        let mut trace = NoTrace;
+        let mut scanner = Scanner::new(&engine, &mut trace);
+        let mut budget = Budget::new(engine.limits);
+        let mut scan_all = |of, count: usize| {
+            let before = budget.work_used();
+            for number in 0..count {
+                let value = text(number);
+                let sample = Sample {
+                    value: &value,
+                    stage: Stage::Other,
+                    binary: false,
+                    split: None,
+                };
+                scanner.scan(of, &sample, &mut budget);
+            }
+            budget.work_used() - before
+        };
+        // What is left is always less than one more pass needs.
+        let pass = 61_000;
+        let of_names = scan_all(ScanOf::Name, 20);
+        assert!(of_names <= limits.names_work && of_names + pass > limits.names_work);
+        // The names are a part of the whole, and the values have the rest.
+        let of_values = scan_all(ScanOf::Value, 60);
+        let all = of_names + of_values;
+        assert!(all <= limits.request_work && all + pass > limits.request_work);
+        assert_eq!(scan_all(ScanOf::Name, 2) + scan_all(ScanOf::Value, 2), 0);
+    }
 }

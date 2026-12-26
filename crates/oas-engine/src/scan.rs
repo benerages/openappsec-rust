@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use oas_decode::{Budget, LimitKind, Location, Outcome, Split, detect};
 use regex::bytes::Regex;
@@ -13,7 +14,7 @@ use crate::normalise::{
     contains_invalid_hex, find_broken_utf8, fix_broken_utf8, fix_invalid_hex, has_percent_encoding,
     is_binary_text, replace_all, sub, unescape, unescape_unicode,
 };
-use crate::signatures::Ignored;
+use crate::signatures::{Ignored, TextList, record_with};
 use crate::{Gate, List, Match, MatchSink, Signatures, ValueWork, find, record};
 
 const PROBING: &str = "probing";
@@ -24,6 +25,9 @@ const EVASION: &str = "evasion";
 const REPEATED_BYTES: usize = 100;
 /// A header without these keywords is the usual one. Every part of the text counts.
 const USUAL_IN_HEADERS: &[u8] = br"\(/);$=";
+/// So many bytes stay of a matched text that is not kept. They are enough for the keywords and the
+/// score, because all words of the model are shorter.
+const SHORT_BYTES: usize = 64;
 /// Keywords with one of these say nothing after a hexadecimal number was decoded.
 const HEX_NOISE: [&str; 6] = [
     "os_cmd_high_acuracy_fast_reg",
@@ -94,6 +98,7 @@ pub struct Scratch {
     first: Gate,
     /// The words of the text of a later step.
     later: Gate,
+    searched: Vec<Searched>,
 }
 
 impl Scratch {
@@ -123,11 +128,70 @@ impl Texts {
     }
 }
 
-// Switch: task 31. `ValueWork::Bounded` acts like `Unbounded`.
+/// A text that was searched for the value. All that was found in it is still in the findings.
+#[derive(Debug)]
+struct Searched {
+    text: Vec<u8>,
+    long: bool,
+    /// `List::Pattern` was searched too, and not only the other two lists.
+    with_patterns: bool,
+}
+
+impl Searched {
+    fn is(&self, text: &[u8], long: bool) -> bool {
+        self.long == long && self.text == text
+    }
+}
+
+/// The most that one scan may use, and what it has used.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Usage {
+    pub(crate) work: u64,
+    /// The bytes that the findings keep of what the patterns matched.
+    pub(crate) texts: u64,
+}
+
 pub fn scan(
     sample: &Sample<'_>,
     sigs: &Signatures,
-    _work: ValueWork,
+    work: ValueWork,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+) -> Scan {
+    let bytes = sample.value.len();
+    let most = work.limits().map(|limits| Usage {
+        work: limits.scan_work(bytes),
+        texts: limits.scan_texts(bytes),
+    });
+    scan_within(sample, sigs, most, scratch, budget).0
+}
+
+/// A scan with these limits of its own, and what it used of them. `None`: as `Unbounded`.
+pub(crate) fn scan_within(
+    sample: &Sample<'_>,
+    sigs: &Signatures,
+    most: Option<Usage>,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+) -> (Scan, Usage) {
+    let mut kept = most.map(|most| Kept::new(most.texts));
+    if let Some(most) = most {
+        budget.begin_share(most.work);
+    }
+    let result = scan_value(sample, sigs, kept.as_mut(), scratch, budget);
+    // These can be as long as all passes together.
+    scratch.searched.clear();
+    let used = Usage {
+        work: budget.end_share(),
+        texts: kept.map_or(0, |kept| kept.used),
+    };
+    (result, used)
+}
+
+fn scan_value(
+    sample: &Sample<'_>,
+    sigs: &Signatures,
+    kept: Option<&mut Kept>,
     scratch: &mut Scratch,
     budget: &mut Budget,
 ) -> Scan {
@@ -136,6 +200,7 @@ pub fn scan(
         texts,
         first,
         later,
+        searched,
     } = scratch;
     steps.clear();
     let ignored = match sample.stage {
@@ -160,7 +225,10 @@ pub fn scan(
         ignored,
         budget,
         steps,
+        first,
         gate: later,
+        searched,
+        kept,
         found: Findings::default(),
         dropped: Vec::new(),
         words: 0,
@@ -171,11 +239,13 @@ pub fn scan(
         repetition: false,
         probing: false,
     };
-    let passes = run.all_passes(texts, first);
+    let passes = run.all_passes(texts);
     // Step 23 and the decision also follow after a limit.
     run.remove_dropped();
-    let (suspicious, last) = run.decide(&texts.plain, first);
+    let (suspicious, last) = run.decide(&texts.plain);
     let outcome = match passes.and(last) {
+        // After a limit for work nothing more is found, so this one was hit before it.
+        _ if run.kept.is_some_and(|kept| kept.is_full) => Outcome::Incomplete(LimitKind::Output),
         Ok(()) => Outcome::Complete,
         Err(limit) => Outcome::Incomplete(limit),
     };
@@ -196,6 +266,7 @@ pub fn scan_response(value: &[u8], sigs: &Signatures, budget: &mut Budget) -> Sc
             sigs,
             long: false,
             binary: false,
+            kept: None,
             found: &mut found,
         };
         outcome = find(sigs, list, None, value, budget, &mut recorder);
@@ -213,13 +284,104 @@ struct Recorder<'a> {
     sigs: &'a Signatures,
     long: bool,
     binary: bool,
+    /// `None`: every text is kept.
+    kept: Option<&'a mut Kept>,
     found: &'a mut Findings,
 }
 
 impl MatchSink for Recorder<'_> {
     fn matched(&mut self, m: &Match<'_>) {
-        record(m, self.long, self.binary, self.sigs, self.found);
+        let Some(kept) = &mut self.kept else {
+            record(m, self.long, self.binary, self.sigs, self.found);
+            return;
+        };
+        let add = |list: TextList<'_>, texts: &mut _, text: &[u8]| kept.add(list, texts, text);
+        record_with(m, self.long, self.binary, self.sigs, self.found, add);
     }
+}
+
+/// Counts the texts in the findings.
+#[derive(Debug)]
+struct Kept {
+    left: u64,
+    used: u64,
+    /// A text did not fit. No other one is kept after it.
+    is_full: bool,
+    /// The texts in the findings that are longer than `SHORT_BYTES`, also those in a short form.
+    long: Vec<LongText>,
+}
+
+/// Tells whether a list of the findings has a text, also if only its short form is there.
+#[derive(Debug)]
+struct LongText {
+    /// `None` for keywords and regexes.
+    pattern: Option<String>,
+    /// Of the list and the whole text.
+    hash: u64,
+}
+
+impl Kept {
+    fn new(most: u64) -> Self {
+        Self {
+            left: most,
+            used: 0,
+            is_full: false,
+            long: Vec::new(),
+        }
+    }
+
+    /// Appends a text that is not there. If it does not fit, its short form is appended.
+    fn add(&mut self, list: TextList<'_>, texts: &mut Vec<Vec<u8>>, text: &[u8]) {
+        let is_long = text.len() > SHORT_BYTES;
+        // A short form is no text that was found, so then only the hash tells.
+        if !(is_long && self.is_full) && texts.iter().any(|other| other == text) {
+            return;
+        }
+        if is_long {
+            let mut hasher = DefaultHasher::new();
+            (list, text).hash(&mut hasher);
+            let hash = hasher.finish();
+            if self.is_full && self.long.iter().any(|known| known.hash == hash) {
+                return;
+            }
+            let pattern = match list {
+                TextList::Pattern(name) => Some(name.to_owned()),
+                TextList::Keywords | TextList::Regexes => None,
+            };
+            self.long.push(LongText { pattern, hash });
+        }
+        let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let left = self.left.checked_sub(bytes).filter(|_| !self.is_full);
+        if let Some(left) = left {
+            self.left = left;
+            self.used = self.used.saturating_add(bytes);
+        } else {
+            self.is_full = true;
+        }
+        texts.push(if is_long && self.is_full {
+            short_form(text)
+        } else {
+            text.to_vec()
+        });
+    }
+
+    /// Forgets the texts of the patterns that were removed from the findings.
+    fn retain_patterns(&mut self, patterns: &BTreeMap<String, Vec<Vec<u8>>>) {
+        self.long.retain(|text| {
+            let name = text.pattern.as_ref();
+            name.is_none_or(|name| patterns.contains_key(name))
+        });
+    }
+}
+
+/// The start of a long text without its white space. The score leaves out white space too. Spaces
+/// at the end make it longer than `SHORT_BYTES`, so it is equal to no text that is not long.
+fn short_form(text: &[u8]) -> Vec<u8> {
+    let bytes = text.iter().copied();
+    let bytes = bytes.filter(|byte| !matches!(byte, b' ' | b'\t'..=b'\r'));
+    let mut short: Vec<u8> = bytes.take(SHORT_BYTES).collect();
+    short.resize(SHORT_BYTES.saturating_add(1), b' ');
+    short
 }
 
 /// What a step does if it found a new keyword and the value is not binary. Then it counts again.
@@ -239,7 +401,14 @@ struct Run<'a> {
     ignored: &'a Ignored,
     budget: &'a mut Budget,
     steps: &'a mut Vec<&'static str>,
+    /// The words of the value without its escapes.
+    first: &'a mut Gate,
+    /// The words of the text of a later step.
     gate: &'a mut Gate,
+    /// Stays empty without limits for one value.
+    searched: &'a mut Vec<Searched>,
+    /// `None` without limits for one value.
+    kept: Option<&'a mut Kept>,
     found: Findings,
     /// The names that step 23 removes.
     dropped: Vec<Cow<'static, [u8]>>,
@@ -255,8 +424,8 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// Steps 5 to 22. A limit leaves out the rest.
-    fn all_passes(&mut self, texts: &mut Texts, first: &mut Gate) -> Result<(), LimitKind> {
-        self.first_pass(texts, first)?;
+    fn all_passes(&mut self, texts: &mut Texts) -> Result<(), LimitKind> {
+        self.first_pass(texts)?;
         self.split(texts)?;
         self.os_cmd_ev(texts)?;
         self.quotes(texts)?;
@@ -277,14 +446,13 @@ impl Run<'_> {
     }
 
     /// Steps 5 to 7.
-    fn first_pass(&mut self, texts: &mut Texts, gate: &mut Gate) -> Result<(), LimitKind> {
+    fn first_pass(&mut self, texts: &mut Texts) -> Result<(), LimitKind> {
         let Texts { plain, tmp, .. } = texts;
         unescape(self.sample.value, plain, tmp, self.budget)?;
         self.long = self.sigs.singles.long_text.is_match(plain);
-        gate.fill(self.sigs, plain, self.budget)?;
-        for list in [List::Specific, List::Words] {
-            self.search(list, plain, gate, self.long)?;
-        }
+        self.first.fill(self.sigs, plain, self.budget)?;
+        self.search_first(&[List::Specific, List::Words], plain)?;
+        self.remember(plain, self.long, false);
         self.no_spaces = self.sigs.singles.no_spaces.is_match(plain);
         self.filter_long();
         if !self.binary {
@@ -536,6 +704,9 @@ impl Run<'_> {
             ..
         } = &self.found;
         let (words, matches) = (keywords.len(), regexes.len());
+        let searched = self.searched.len();
+        let kept = self.kept.as_ref();
+        let kept = kept.map(|kept| (kept.left, kept.used, kept.long.len()));
         let texts = patterns.iter().map(|(name, texts)| (name, texts.len()));
         let texts: BTreeMap<_, _> = texts.map(|(name, len)| (name.clone(), len)).collect();
         self.pass(made, self.long)?;
@@ -556,6 +727,11 @@ impl Run<'_> {
                 found.truncate(before.copied().unwrap_or_default());
                 before.is_some()
             });
+            self.searched.truncate(searched);
+            if let Some((now, (left, used, long))) = self.kept.as_mut().zip(kept) {
+                (now.left, now.used) = (left, used);
+                now.long.truncate(long);
+            }
         }
         Ok(())
     }
@@ -668,36 +844,64 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Searches a text with all three lists.
+    /// Searches a text with all three lists, unless that was done before.
     fn pass(&mut self, text: &[u8], long: bool) -> Result<(), LimitKind> {
-        self.gate.fill(self.sigs, text, self.budget)?;
+        let known = self.searched.iter();
+        let known = known.filter(|known| known.is(text, long));
+        match known.map(|known| known.with_patterns).max() {
+            Some(true) => return Ok(()),
+            // Only the first pass leaves out a list, so this is its text.
+            Some(false) => self.search_first(&[List::Pattern], text)?,
+            None => {
+                self.gate.fill(self.sigs, text, self.budget)?;
+                let mut recorder = Recorder {
+                    sigs: self.sigs,
+                    long,
+                    binary: self.binary,
+                    kept: self.kept.as_deref_mut(),
+                    found: &mut self.found,
+                };
+                for list in [List::Specific, List::Words, List::Pattern] {
+                    search(self.sigs, list, self.gate, text, self.budget, &mut recorder)?;
+                }
+            }
+        }
+        self.remember(text, long, true);
+        Ok(())
+    }
+
+    /// Searches the value without its escapes. The gate of the first pass is filled.
+    fn search_first(&mut self, lists: &[List], plain: &[u8]) -> Result<(), LimitKind> {
         let mut recorder = Recorder {
             sigs: self.sigs,
-            long,
+            long: self.long,
             binary: self.binary,
+            kept: self.kept.as_deref_mut(),
             found: &mut self.found,
         };
-        for list in [List::Specific, List::Words, List::Pattern] {
-            search(self.sigs, list, self.gate, text, self.budget, &mut recorder)?;
+        for list in lists {
+            search(
+                self.sigs,
+                *list,
+                self.first,
+                plain,
+                self.budget,
+                &mut recorder,
+            )?;
         }
         Ok(())
     }
 
-    /// Searches a text with one list and a gate that is filled.
-    fn search(
-        &mut self,
-        list: List,
-        text: &[u8],
-        gate: &Gate,
-        long: bool,
-    ) -> Result<(), LimitKind> {
-        let mut recorder = Recorder {
-            sigs: self.sigs,
-            long,
-            binary: self.binary,
-            found: &mut self.found,
-        };
-        search(self.sigs, list, gate, text, self.budget, &mut recorder)
+    /// A second search of this text would find nothing new. Whoever removes something from the
+    /// findings has to change `searched` too.
+    fn remember(&mut self, text: &[u8], long: bool, with_patterns: bool) {
+        if self.kept.is_some() {
+            self.searched.push(Searched {
+                text: text.to_vec(),
+                long,
+                with_patterns,
+            });
+        }
     }
 
     fn has_pattern(&self, part: &str) -> bool {
@@ -723,7 +927,11 @@ impl Run<'_> {
     fn filter_long(&mut self) {
         if self.no_spaces {
             let ignored = &self.sigs.singles.ignored_without_spaces;
+            let before = self.found.keywords.len();
             self.found.keywords.retain(|word| !is_in(ignored, word));
+            if self.found.keywords.len() != before {
+                self.searched.clear();
+            }
         }
     }
 
@@ -784,20 +992,37 @@ impl Run<'_> {
         let Findings {
             keywords, patterns, ..
         } = &mut self.found;
+        let before = patterns.len();
         keywords.retain(|word| !dropped.iter().any(|name| word.starts_with(name)));
         patterns.retain(|key, _| !dropped.iter().any(|name| contains(key.as_bytes(), name)));
+        // From here on only a list that adds no keywords is searched.
+        if patterns.len() != before {
+            self.forget_patterns();
+        }
+    }
+
+    /// Has to follow when patterns were removed from the findings.
+    fn forget_patterns(&mut self) {
+        self.searched.clear();
+        if let Some(kept) = &mut self.kept {
+            kept.retain_patterns(&self.found.patterns);
+        }
     }
 
     /// Whether the value is suspicious. The numbers are those of the decision in the text. Gets a
     /// limit that left out the last search.
-    fn decide(&mut self, plain: &[u8], gate: &Gate) -> (bool, Result<(), LimitKind>) {
+    fn decide(&mut self, plain: &[u8]) -> (bool, Result<(), LimitKind>) {
         // 1
         if matches!(self.sample.stage, Stage::Header | Stage::Cookie) {
             let Findings {
                 keywords, patterns, ..
             } = &mut self.found;
             keywords.retain(|word| !contains(USUAL_IN_HEADERS, word));
+            let before = patterns.len();
             patterns.retain(|name, _| !self.ignored.patterns.contains(name));
+            if patterns.len() != before {
+                self.forget_patterns();
+            }
         }
         // 2 and 3
         let found = self.keywords().saturating_add(self.regexes());
@@ -809,7 +1034,12 @@ impl Run<'_> {
             return (false, Ok(()));
         }
         // 5
-        let last = self.search(List::Pattern, plain, gate, self.long);
+        let mut known = self.searched.iter();
+        let last = if known.any(|known| known.is(plain, self.long) && known.with_patterns) {
+            Ok(())
+        } else {
+            self.search_first(&[List::Pattern], plain)
+        };
         // 6
         let Findings {
             keywords, regexes, ..
@@ -862,4 +1092,237 @@ fn is_in(list: &[String], text: &[u8]) -> bool {
 /// `part` is a short text and not empty.
 fn contains(text: &[u8], part: &[u8]) -> bool {
     text.windows(part.len().max(1)).any(|window| window == part)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::path::Path;
+
+    use flate2::read::GzDecoder;
+    use oas_decode::Limits;
+
+    use super::*;
+
+    const EVERYTHING: Usage = Usage {
+        work: u64::MAX,
+        texts: u64::MAX,
+    };
+
+    fn signatures() -> Signatures {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/waap.data.gz");
+        let model = GzDecoder::new(File::open(path).unwrap());
+        Signatures::from_json(&serde_json::from_reader(model).unwrap()).unwrap()
+    }
+
+    fn sample(value: &[u8], stage: Stage) -> Sample<'_> {
+        Sample {
+            value,
+            stage,
+            binary: false,
+            split: None,
+        }
+    }
+
+    /// What was found with these limits, and what the scan used.
+    fn scanned(sample: &Sample<'_>, sigs: &Signatures, most: Option<Usage>) -> (Scan, Usage) {
+        let mut budget = Budget::new(Limits::default());
+        scan_within(sample, sigs, most, &mut Scratch::default(), &mut budget)
+    }
+
+    #[test]
+    fn texts_that_are_discarded_do_not_count() {
+        let sigs = signatures();
+        let texts = |value| {
+            let sample = sample(value, Stage::Other);
+            scanned(&sample, &sigs, Some(EVERYTHING)).1.texts
+        };
+        // Step 20 finds `select` in the first value and discards it. In the last one it counts, as
+        // a keyword and as the text of its pattern.
+        let without = texts(b"-- sele^ct");
+        assert_eq!(without, texts(b"-- selebct"));
+        assert_eq!(without, 2 * 2);
+        assert!(texts(b"= sele^ct") >= 2 + 2 * 6);
+    }
+
+    /// How many texts each list of the findings has.
+    fn counts(scan: &Scan) -> Option<(usize, usize, BTreeMap<&str, usize>)> {
+        let found = scan.findings.as_ref()?;
+        let patterns = found.patterns.iter();
+        let patterns = patterns.map(|(name, texts)| (name.as_str(), texts.len()));
+        let (words, regexes) = (found.keywords.len(), found.regexes.len());
+        Some((words, regexes, patterns.collect()))
+    }
+
+    #[test]
+    fn matches_count_the_same_if_no_text_fits() {
+        let sigs = signatures();
+        let nothing = Usage {
+            texts: 0,
+            ..EVERYTHING
+        };
+        let start = [b"<a ", &b"x".repeat(70)[..]].concat();
+        // Texts with the same start, with much white space, and short ones.
+        let pieces: [&[u8]; 20] = [
+            &start,
+            &b" ".repeat(70),
+            &b"/**/".repeat(20),
+            &b"%c0%ae".repeat(12),
+            &b"\t \n".repeat(25),
+            b"1 union select a ",
+            b"from b where c=d -- ",
+            b"{{",
+            b"}}",
+            b"${",
+            b"$(",
+            b")",
+            b"' or '1'='1",
+            b"\"\"",
+            b"[aa]",
+            b"0x41/",
+            b"../",
+            b"<script>",
+            b"sele^ct",
+            b";",
+        ];
+        let mut state = 31_u32;
+        let mut below = |count: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            usize::try_from(state >> 16).unwrap() % count
+        };
+        let mut shortened = 0;
+        for _ in 0..20_000 {
+            let mut value = Vec::new();
+            for _ in 0..=below(10) {
+                value.extend(pieces[below(pieces.len())]);
+            }
+            let stage = [Stage::Url, Stage::Header, Stage::Other][below(3)];
+            let sample = sample(&value, stage);
+            let all = scanned(&sample, &sigs, None).0;
+            let ours = scanned(&sample, &sigs, Some(nothing)).0;
+            assert_eq!(
+                counts(&ours),
+                counts(&all),
+                "{stage:?} {}",
+                value.escape_ascii()
+            );
+            shortened += usize::from(ours.findings != all.findings);
+        }
+        assert!(shortened > 1000, "{shortened}");
+    }
+
+    /// Calls `test` with a run that has searched nothing.
+    fn with_run(value: &[u8], stage: Stage, test: impl FnOnce(&mut Run<'_>)) {
+        let sigs = signatures();
+        let mut scratch = Scratch::default();
+        let mut kept = Kept::new(EVERYTHING.texts);
+        test(&mut Run {
+            sample: &sample(value, stage),
+            sigs: &sigs,
+            ignored: match stage {
+                Stage::Header => &sigs.singles.ignored_in_headers,
+                _ => &sigs.singles.ignored,
+            },
+            budget: &mut Budget::new(Limits::default()),
+            steps: &mut scratch.steps,
+            first: &mut scratch.first,
+            gate: &mut scratch.later,
+            searched: &mut scratch.searched,
+            kept: Some(&mut kept),
+            found: Findings::default(),
+            dropped: Vec::new(),
+            words: 0,
+            binary: false,
+            long: false,
+            no_spaces: false,
+            decoded: false,
+            repetition: false,
+            probing: false,
+        });
+    }
+
+    /// Whether a pass searches the text, and does not leave it out.
+    fn searches(run: &mut Run<'_>, text: &[u8]) -> bool {
+        let before = run.budget.work_used();
+        run.pass(text, false).unwrap();
+        run.budget.work_used() != before
+    }
+
+    #[test]
+    fn a_text_is_searched_again_after_a_filter_for_long_values() {
+        with_run(b"", Stage::Other, |run| {
+            assert!(searches(run, b"a -- b"));
+            assert!(!searches(run, b"a -- b"));
+            let found = run.found.keywords.clone();
+            assert!(found.contains(&b"--".to_vec()));
+            run.no_spaces = true;
+            run.filter_long();
+            assert!(run.found.keywords.is_empty());
+            assert!(searches(run, b"a -- b"));
+            assert_eq!(run.found.keywords, found);
+            // Nothing is removed here.
+            assert!(searches(run, b"select"));
+            run.found.keywords.retain(|word| word != b"--");
+            run.filter_long();
+            assert!(!searches(run, b"select"));
+        });
+    }
+
+    #[test]
+    fn a_text_is_searched_again_after_step_20_has_discarded_it() {
+        with_run(b"-- sele^ct", Stage::Other, |run| {
+            assert!(searches(run, b"--"));
+            run.caret(&mut Texts::default()).unwrap();
+            assert_eq!(run.found.keywords, [b"--"]);
+            // What was searched before the step is still known.
+            assert!(!searches(run, b"--"));
+            assert!(searches(run, b"-- select"));
+            assert!(run.found.keywords.contains(&b"select".to_vec()));
+        });
+    }
+
+    #[test]
+    fn a_text_is_searched_again_after_patterns_are_removed() {
+        with_run(b"", Stage::Other, |run| {
+            assert!(searches(run, b"a -- b"));
+            let name = run.found.patterns.keys().next().unwrap().clone();
+            run.dropped.push(Cow::Owned(name.into_bytes()));
+            run.remove_dropped();
+            assert!(searches(run, b"a -- b"));
+        });
+        with_run(b"", Stage::Header, |run| {
+            assert!(searches(run, b"a -- b"));
+            let name = run.ignored.patterns.first().unwrap().clone();
+            run.found.patterns.insert(name, Vec::new());
+            // The value without its escapes is another text.
+            let _ = run.decide(b"");
+            assert!(searches(run, b"a -- b"));
+        });
+    }
+
+    #[test]
+    fn a_long_text_is_added_again_after_its_pattern_is_removed() {
+        with_run(b"", Stage::Other, |run| {
+            run.kept.as_mut().unwrap().is_full = true;
+            let text = [
+                b"\"{\"a ",
+                &b" ".repeat(70)[..],
+                b"{{x",
+                &b"y".repeat(80),
+                b"}}",
+            ]
+            .concat();
+            assert!(searches(run, &text));
+            let found = run.found.patterns.clone();
+            let is_short_form = |text: &Vec<u8>| text.len() == SHORT_BYTES + 1;
+            let mut names = found.iter();
+            let name = names.find(|(_, texts)| texts.iter().any(is_short_form));
+            run.dropped
+                .push(Cow::Owned(name.unwrap().0.clone().into_bytes()));
+            run.remove_dropped();
+            assert_ne!(run.found.patterns, found);
+            assert!(searches(run, &text));
+            assert_eq!(run.found.patterns, found);
+        });
+    }
 }

@@ -18,14 +18,21 @@ fuzz_target!(|data: &[u8]| {
             split: None,
         };
         let sigs = &model.signatures;
-        let result = scan(
-            &sample,
-            sigs,
-            ValueWork::Unbounded,
-            &mut scratch,
-            &mut budget,
-        );
-        assert!(!matches!(result.outcome, Outcome::Malformed { .. }));
+        let mut scan_with = |work| {
+            let before = budget.work_used();
+            let result = scan(&sample, sigs, work, &mut scratch, &mut budget);
+            assert!(!matches!(result.outcome, Outcome::Malformed { .. }));
+            (result, budget.work_used().saturating_sub(before))
+        };
+        let (all, _) = scan_with(ValueWork::Unbounded);
+        let (bounded, used) = scan_with(ValueWork::Bounded);
+        if let Some(limits) = ValueWork::Bounded.limits() {
+            assert!(used <= limits.scan_work(data.len()));
+        }
+        // Without a limit both find the same.
+        if all.outcome == Outcome::Complete && bounded.outcome == Outcome::Complete {
+            assert_eq!(all, bounded);
+        }
     }
     let _ = scan_response(data, &model.signatures, &mut budget);
 });

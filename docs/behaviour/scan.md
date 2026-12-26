@@ -221,6 +221,23 @@ Each pass counts the length of its text as work once, whatever the number of its
 - After a limit, step 5 of the decision adds no regexes, because `find` returns at once. The decision uses what was found before.
 - An early exit counts no work and is `Complete`.
 
+### `ValueWork::Bounded`
+
+The rules above are those of `Unbounded`. With `Bounded`, a scan has limits of its own, see `limits.md`, and does not search a text twice.
+
+**Repeated texts.** A pass is left out if the same text was searched before for this value with the same `long`. It would find nothing new, so the result is the same. It counts no work, and the step goes on as if the pass had found nothing new. If the text is `U`, only `pattern_regex_list` is searched, because the first pass left it out; this uses the words of the first pass and counts nothing. If `filter_long`, step 20, step 23 or the decision removes something that a search has found, the text can be searched again.
+
+**Work.** What does not fit the limit is not begun. The other steps are left out, as after any limit, and the result is `Incomplete(Work)`. A request can leave a scan less than the share of its length, also nothing.
+
+**Texts.** Every text that a match adds to `keywords`, `regexes` or `patterns` counts with its length, if it is not there yet. What step 20 discards does not count. If a text does not fit:
+
+- This text and all later ones of the scan stay only in a short form: the first 64 bytes that are no white space, and spaces up to a length of 65 bytes. A text of up to 64 bytes stays as it is, so it is never equal to a short form.
+- Whether a match is new is decided by its whole text. Of each longer text a hash is kept for that. Two texts with the same short form are two entries, as they are without the limit. The score takes equal keywords once, so it takes these two as one.
+- The keyword, the regex and the name of the pattern still count for the steps, the decision and the score. The score leaves out white space too, and the longest word of the model has 30 bytes.
+- The result is `Incomplete(Output)`, also if a limit for work is hit later in the same scan.
+
+The short forms are not counted.
+
 ## Responses
 
 `scan_response` for a header value or the first 2048 bytes of the body of a response:
