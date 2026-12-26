@@ -143,7 +143,7 @@ CREATE TABLE appsec_2026_12_26 PARTITION OF appsec FOR VALUES FROM ('2026-12-25'
 - The bounds have leading zeros, four digits for the year and two for month and day.
 - `eventTime` is a text, and the partition is chosen by comparing texts.
 - The time is taken from `log.eventTime` only, not from `agentLog`. Without `log` no partition is created, and the answer is 500 if it is missing.
-- The time is only read when the partition is missing. It has the form `2006-01-02T15:04:05.000`: four digits, two for month and day, one or two for the hour, two for minute and second, `.` or `,`, exactly three digits, and nothing after them. The date must exist. Otherwise the answer is 500.
+- The time is only read when the partition is missing. It has the form `2006-01-02T15:04:05.000`: four digits, two for month and day, one or two for the hour, two for minute and second, `.` or `,`, exactly three digits, and nothing after them. A sign can take the place of the first of these three, if the number is not below 0: `.+12` and `.-00`. The date must exist. Otherwise the answer is 500.
 - If the partition is there, every text that lies between its bounds is stored, for example `2026-12-25T10:00:00`.
 
 ## 4 Queries
