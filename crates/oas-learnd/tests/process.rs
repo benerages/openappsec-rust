@@ -623,7 +623,7 @@ fn the_log_is_one_json_object_per_line() {
                     "issuingFile": "", "issuingLine": "", "codeLabel": "", "eventSpanId": "",
                     "eventId": "", "fogId": "", "fogType": "", "callingService": "",
                 },
-                "eventData": { "eventMessage": message, "messageData": "", "stateKey": "" },
+                "eventData": { "eventMessage": message, "messageData": {}, "stateKey": "" },
             })
         );
     }

@@ -74,9 +74,13 @@ struct Source<'a> {
 #[serde(rename_all = "camelCase")]
 struct Data<'a> {
     event_message: &'a str,
-    message_data: &'a str,
+    message_data: MessageData,
     state_key: &'a str,
 }
+
+/// An object, as in Go. It has no fields, because a line has no other data than its message.
+#[derive(Serialize)]
+struct MessageData {}
 
 /// One line of the log, without the line feed at its end.
 #[must_use]
@@ -102,11 +106,11 @@ pub fn line(level: Level, now: SystemTime, message: &str) -> String {
         event_source: Source::default(),
         event_data: Data {
             event_message: message,
-            message_data: "",
+            message_data: MessageData {},
             state_key: "",
         },
     };
-    // Texts and lists of texts always have a form in JSON.
+    // Texts, lists of texts and empty objects always have a form in JSON.
     serde_json::to_string(&line).unwrap_or_default()
 }
 
