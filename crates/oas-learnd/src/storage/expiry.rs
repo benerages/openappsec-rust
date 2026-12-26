@@ -24,8 +24,8 @@ use super::StorePath;
 use super::path::{UNFINISHED, is_temporary};
 use crate::log::{self, Level};
 
-/// Data that waits for more sources is used for up to 24 hours.
-const CARRY_ON: &[u8] = b"/msrv/carry-on.data";
+/// Data that waits for more sources is used for up to 24 hours. These are the last names of its path.
+const CARRY_ON: &[u8] = b"msrv/carry-on.data";
 const CARRY_ON_LIFE: Duration = Duration::from_secs(28 * 60 * 60);
 /// No wait is longer, so that the sum of a time and a wait exists.
 const LONGEST_WAIT: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
@@ -282,7 +282,8 @@ impl Expiry {
     }
 
     fn life_of(&self, path: &[u8]) -> Duration {
-        if path.ends_with(CARRY_ON) {
+        let before = path.strip_suffix(CARRY_ON);
+        if before.is_some_and(|before| before.is_empty() || before.ends_with(b"/")) {
             self.life.max(CARRY_ON_LIFE)
         } else {
             self.life

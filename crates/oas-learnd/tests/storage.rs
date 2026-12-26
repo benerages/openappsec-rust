@@ -610,6 +610,8 @@ fn waiting_data_lives_28_hours() {
     for (life, name, end) in [
         (LIFE, carry_on, 28),
         (30 * HOUR, carry_on, 30),
+        // a path is compared as `/` and its names
+        (LIFE, "msrv/carry-on.data", 28),
         (LIFE, "T/A/window_1_2/carry-on.data", 4),
         (LIFE, "T/A/window_1_2/xmsrv/carry-on.data", 4),
         (LIFE, "T/A/window_1_2/msrv/carry-on.data2", 4),

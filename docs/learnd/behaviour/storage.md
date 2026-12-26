@@ -121,7 +121,7 @@ The age of a file is the time now minus its modification time.
 | File | Life |
 |---|---|
 | permanent | no end |
-| the path ends in `/msrv/carry-on.data` | the larger of `ttl` and 28 hours |
+| `/` and the cleaned path end in `/msrv/carry-on.data` | the larger of `ttl` and 28 hours |
 | any other | `ttl` |
 
 A temporary file is removed as soon as its age is at least its life. The rules in detail:
