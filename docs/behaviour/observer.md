@@ -36,6 +36,7 @@ There is no clock in `Sessions`. `now` is `CLOCK_MONOTONIC` and comes with each 
 - `RequestHead` has the method and the URI of `Start` (not the parsed one) and all headers in their order. `Client` has the client address as `source` and the value of the last header `user-agent`, in any case, as `user_agent`; empty without one.
 - The state changes in the order in which the messages come, also if several sessions are open. A session that is given up or cut short leaves the changes of its head if the mode is `CommitMode::Twice`.
 - If Rust blocks after the head, the body has no effect and there is no last verdict.
+- `raw_score`, `location`, `attack_types` and `gaps` belong to the last verdict: first those of `Ongoing::best` and `Ongoing::gaps` right after `Ongoing::begin`, then those of the report of `finish`. `finish` is only called for `End`, because it changes the state.
 - At most `Limits::body_bytes` + 1 bytes of the body go to `Ongoing`. With the one byte more, the engine names the limit itself. All bytes count for `body_bytes` of `Seen` and for the digest.
 
 By default the engine runs with `Settings::CPP`, so that the comparison is about the same behaviour. `--settings accepted` shows what the accepted improvements change.
@@ -73,7 +74,7 @@ With a final answer, the class comes from the table in all cases. Without `Done`
 
 `close` is called when the connection is gone and the ring was read to its end.
 
-A message for a number without an open session is counted and ignored. The exception is `Done` with the flag `lost`: it gives a `Seen` without an address, with `NotJudged(Lost)`. So this always holds:
+A message for a number without an open session is counted (`Sessions::ignored`) and ignored. The exception is `Done` with the flag `lost`: it gives a `Seen` without an address, with `NotJudged(Lost)`. So this always holds:
 
 `number of Seen = number of Start + number of Done with "lost" that had no open session - sessions that are still open`
 
@@ -104,7 +105,7 @@ A count that is equal to its limit is still allowed.
 
 - `SharedBytes` is one account for the whole process. A session takes from it **before** it asks for memory: 4096 bytes at `Start`, then `Ongoing::HELD_PER_BYTE` for each byte of the URI, of the headers and of the part of the body that goes to `Ongoing`. If not all of it is left, it gets nothing. When a session is over or given up, it gives back everything that it took.
 - If `open` sessions are open, a new `Start` is not kept. Its `Seen` comes at once, with `NotJudged(Sessions)`, and its other messages have no session. The same is true if the 4096 bytes are not left, with `NotJudged(Bytes)`.
-- For every other reason, the session is **given up**: its headers and its `Ongoing` are dropped and the bytes given back, but it stays open until its end. So answers, status and digest are still in `Seen`, but no digest for the reason `Order`. `head` and `last` are `None`. The first reason counts.
+- For every other reason, the session is **given up**: its headers and its `Ongoing` are dropped and the bytes given back, but it stays open until its end. So answers, status and digest are still in `Seen`, but no digest for the reason `Order`. `head`, `last` and `location` are `None`, `raw_score` is 0, and `gaps` and `attack_types` are empty. The first reason counts.
 - The maps of the state do not take from `SharedBytes`; `state_entries` bounds them. If a map is full, the entry that was made first goes. The C++ agent has no such limit, so runs that compare the states need enough entries.
 
 # Classes
@@ -170,6 +171,8 @@ An internal redirect gives two sessions for one request. Each is compared with i
 
 Lengths and the number are `u32`, little endian. How the headers and the body were divided makes no difference. The number of headers is written by `begin_body`, or by the first `body`, or by `finish`, and only once.
 
+`digest` of `Seen` is `None` if digests are not asked for, if `End` did not come, or if the reason is `Order`.
+
 `GET /` without headers and body: these 16 bytes are hashed.
 
 ```text
@@ -230,7 +233,7 @@ SIGTERM and SIGINT end the process within 2 s. Open sessions end with `close`.
 
 Nothing that the process prints has content of requests: no URI, no header, no body, no address. Names of fields are such content too.
 
-Every 60 s, one line to stdout with the same content as `health` and `"kind":"stats"`. For every `OnlyCppBlocks` and `OnlyRustBlocks`, at most 100 in a minute, the others are counted:
+Every 60 s, one line to stdout with the same content as `health` and `"kind":"stats"`. For every `OnlyCppBlocks` and `OnlyRustBlocks`, at most 100 in a minute, the others are counted. `score` is `final_score` of the verdict of Rust, and `location` is `null` without a finding:
 
 ```json
 {"kind":"difference","class":"only_rust_blocks","uuid":"","location":"url_param","score":9.1,"attack_types":["SQL Injection"]}
@@ -242,6 +245,7 @@ Every 60 s, one line to stdout with the same content as `health` and `"kind":"st
 |---|---|
 | `state` | `starting`, `ready`, `degraded` (a part of the sandbox is missing) or `failed` |
 | `connections`, `open_sessions` | now |
+| `ignored` | messages without an open session |
 | `counters` | sum of the last `Counters` of all workers |
 | `classes` | number of sessions for each class |
 | `ring_us` | `p50` and `p99` |
@@ -258,7 +262,7 @@ Only for the lab: `--record FILE` appends lines to a file. They have addresses a
 {"connection":1,"worker":1,"session":3,"addr":"192.0.2.7","port":17,"digest":"637a305aa9753114fe3f976195d66634","body_bytes":0,"end":"complete","cpp":2,"wait_us":812,"uuid":"00000000-0000-4000-8000-000000000001","status":403,"internal":false,"blocked_response":false,"ring_us":35,"head":{"block":true,"score":9.1},"last":null,"raw_score":8.2,"gaps":[],"class":"same_block","cpu_us":140}
 ```
 
-- A line without `kind` is a `Seen`. Its fields have the same names. `addr` and `port` are the client; `score` is `final_score`.
+- A line without `kind` is a `Seen`. Its fields have the same names; `location` and `attack_types` are only in the lines about differences. `addr` and `port` are the client; `score` is `final_score`.
 - `at_us` is `CLOCK_REALTIME`, so it can be compared with other programs.
 - `done_read` counts the messages `Done` of this connection that were read. It is written with each `Counters`.
 - `cpu_us` is the CPU time of the thread for all messages of the session. The process measures it; it is not in `Seen`.

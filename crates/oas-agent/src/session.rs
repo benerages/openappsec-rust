@@ -4,10 +4,12 @@
 //! always comes from the caller. It is the value of `CLOCK_MONOTONIC`, because `Message::Answer` has
 //! one too.
 
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use oas_decode::Location;
 use oas_engine::{Engine, Gap, Rules, Verdict};
 use oas_learn::CommitMode;
 
@@ -109,7 +111,12 @@ pub struct Seen {
     /// The verdict at the end. `None` also if Rust blocks after the headers or the end did not come.
     pub last: Option<Verdict>,
     /// The score of the best finding, before the state of the asset has an influence. 0 without one.
+    /// It is the finding of the last verdict, as are the next three.
     pub raw_score: f64,
+    /// Where the best finding is.
+    pub location: Option<Location>,
+    /// Names from the model.
+    pub attack_types: BTreeSet<String>,
     pub gaps: Vec<Gap>,
     pub class: Class,
 }
@@ -153,6 +160,12 @@ impl<'a> Sessions<'a> {
     // Stub: task 10
     pub fn counters(&self) -> Option<Counters> {
         None
+    }
+
+    /// How many messages named a session that was not open, without a `Seen` for them.
+    // Stub: task 10
+    pub fn ignored(&self) -> u64 {
+        0
     }
 
     /// How many sessions are open.

@@ -14,6 +14,10 @@ oas-engine = { path = "../oas-engine" }
 
 [dev-dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# The artificial requests.
+oas-eval = { path = "../oas-eval" }
+# Counts the memory that a request holds.
+stats_alloc = "0.1"
 
 [lints]
 workspace = true

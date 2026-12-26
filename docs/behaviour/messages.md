@@ -38,7 +38,7 @@ From offset 6 on, in this order:
 | protocol | length `u16`, text | such as `HTTP/1.1` |
 | method | length `u16`, text | |
 | host | length `u16`, text | value of the header `Host`, empty without one |
-| listening address | length `u16`, text | address that the client connected to, as text |
+| listening address | length `u16`, text | address of the socket as nginx has it, as text. It can be the one of `listen`, such as `0.0.0.0` |
 | listening port | `u16` | |
 | URI | length `u16`, text | as the client sent it, with the query |
 | client address | length `u16`, text | address of the client as nginx sees it, as text |

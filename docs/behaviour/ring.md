@@ -73,7 +73,7 @@ The writer gets fragments and writes them as one message. `w` is its own positio
 6. If segments are left out, store `0xFFFD` for each from `w` to N - 1.
 7. The new `w` is `at + n`, and 0 instead of N. Store it as `write_pos`, with release.
 
-Steps 4 to 6 can use relaxed stores, because the release in step 7 comes after all of them. Up to step 3 nothing is stored, so a refused message changes nothing. A writer that stops between 4 and 7 has written nothing that the reader looks at, and the next message takes the same place.
+Steps 4 to 6 can use relaxed stores, because the release in step 7 comes after all of them. Up to step 3 nothing is stored, so a refused message changes nothing. A writer that stops between 4 and 7 has written nothing that the reader looks at, and the next message is written from the same `w`.
 
 The third row needs `r > 0`: the new `write_pos` is 0, and with `r = 0` a full ring would look empty.
 

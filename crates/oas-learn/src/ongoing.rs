@@ -4,8 +4,8 @@ use std::marker::PhantomData;
 
 use oas_decode::{LimitKind, Location};
 use oas_engine::{
-    Cause, Engine, Gap, Phase, Reason, Report, RequestExceptions, RequestHead, Rules, Standing,
-    Threat, Trace, Verdict,
+    Cause, Engine, Finding, Gap, Phase, Reason, Report, RequestExceptions, RequestHead, Rules,
+    Standing, Threat, Trace, Verdict,
 };
 
 use crate::{AssetState, Client, CommitMode, Processed};
@@ -44,6 +44,18 @@ impl<'a, T: Trace> Ongoing<'a, T> {
 
     pub fn after_head(&self) -> &Verdict {
         &self.after_head
+    }
+
+    /// The best finding so far. `finish` is not needed for it, because it changes the state.
+    // Stub: task 08
+    pub fn best(&self) -> Option<&Finding> {
+        None
+    }
+
+    /// What was not examined so far.
+    // Stub: task 08
+    pub fn gaps(&self) -> &[Gap] {
+        &[]
     }
 
     /// Examines the next piece of the body. Has no effect if the head was blocked.

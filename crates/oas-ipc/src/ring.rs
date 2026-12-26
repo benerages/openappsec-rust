@@ -124,7 +124,6 @@ impl Error for WriteError {}
 /// The writing side. It never waits. It keeps its own position and never reads it back.
 #[derive(Debug)]
 pub struct Writer<M: Memory = Region> {
-    #[expect(dead_code)] // Stub: task 03
     memory: M,
     #[expect(dead_code)] // Stub: task 03
     geometry: Geometry,
@@ -140,6 +139,12 @@ impl<M: Memory> Writer<M> {
             geometry,
             write: 0,
         }
+    }
+
+    /// For tests that break the format on purpose.
+    #[doc(hidden)]
+    pub fn memory(&self) -> &M {
+        &self.memory
     }
 
     /// Writes the joined fragments as one message.
