@@ -11,8 +11,10 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+oas-agent = { path = "../oas-agent" }
 oas-decode = { path = "../oas-decode" }
 oas-engine = { path = "../oas-engine" }
+oas-ipc = { path = "../oas-ipc" }
 oas-learn = { path = "../oas-learn" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

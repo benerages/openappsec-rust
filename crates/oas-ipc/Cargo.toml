@@ -1,0 +1,33 @@
+[package]
+name = "oas-ipc"
+description = "Hands messages from one process to another through a ring in shared memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# All shared memory, descriptors and sockets. It calls the kernel itself, without a C library.
+rustix = { version = "1.1", default-features = false, features = ["fs", "mm", "net", "param", "std"] }
+
+# Only for the tests with `--cfg loom`.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+# The rules of the workspace, but `region.rs` may use `unsafe`. A crate cannot take the rules of the
+# workspace and change one, so they are repeated here.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

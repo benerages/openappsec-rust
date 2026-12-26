@@ -565,6 +565,21 @@ fn run_judge(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+// Stub: task 13a
+fn run_drive(_arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    Err("drive is not there yet".into())
+}
+
+// Stub: task 13b
+fn run_feed(_arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    Err("feed is not there yet".into())
+}
+
+// Stub: task 14
+fn run_compare_live(_arguments: impl Iterator<Item = OsString>) -> Result<ExitCode> {
+    Err("compare-live is not there yet".into())
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments.next().unwrap_or_default();
@@ -577,6 +592,9 @@ fn main() -> ExitCode {
         Some("compare-requests") => run_compare_requests(arguments),
         Some("apply-cases") => run_apply_cases(arguments),
         Some("judge") => run_judge(arguments),
+        Some("drive") => run_drive(arguments),
+        Some("feed") => run_feed(arguments),
+        Some("compare-live") => run_compare_live(arguments),
         _ => Err(USAGE.into()),
     };
     result.unwrap_or_else(|error| {

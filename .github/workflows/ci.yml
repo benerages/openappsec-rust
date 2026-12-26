@@ -35,7 +35,9 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustup target add "$TARGET"
+      # Parts that a later task writes are marked. The main branch gets none of them.
       - name: No stub is left
+        if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
         run: |
           if grep -rn 'Stub: task' crates; then
             exit 1
@@ -47,8 +49,11 @@ jobs:
       - run: cargo test --locked --release
       - name: Static build
         run: cargo build --locked --release --target "$TARGET"
-      - name: The program is static and for this architecture
-        run: .github/scripts/check-static.sh "target/$TARGET/release/oas-eval" "$ARCH"
+      - name: The programs are static and for this architecture
+        run: |
+          for program in oas-agent oas-eval; do
+            .github/scripts/check-static.sh "target/$TARGET/release/$program" "$ARCH"
+          done
 
   # Once is enough: deny.toml names both targets.
   deny:
