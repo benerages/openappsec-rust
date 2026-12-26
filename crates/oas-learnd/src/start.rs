@@ -135,20 +135,26 @@ pub fn serve(
 
     let (stop, stopped) = watch::channel(false);
     let list = Arc::clone(&roles.list);
-    let server = async move {
-        http::serve(listeners, list, limits, stopped).await?;
-        // Jobs go on after their request was answered.
-        let all = u32::try_from(JOBS).unwrap_or(u32::MAX);
-        // An error means that nobody can start a job any more.
-        let _ = jobs.acquire_many(all).await;
-        Ok(())
-    };
+    let server = and_jobs(http::serve(listeners, list, limits, stopped), jobs);
     let work = until_signal(server, signals, || {
         // An error means that the server has ended already.
         let _ = stop.send(true);
         roles.stop();
     });
     Ok(finish(runtime, work))
+}
+
+/// Runs `server` until it ends, and then waits for the running jobs. They go on after their request
+/// was answered, and each has its place in `jobs` until it is done.
+async fn and_jobs(
+    server: impl Future<Output = io::Result<()>>,
+    jobs: Arc<Semaphore>,
+) -> io::Result<()> {
+    server.await?;
+    let all = u32::try_from(JOBS).unwrap_or(u32::MAX);
+    // An error means that nobody can start a job any more.
+    let _ = jobs.acquire_many(all).await;
+    Ok(())
 }
 
 /// The roles in the order in which they are asked, and those that have to be stopped.
@@ -409,6 +415,41 @@ mod tests {
         let (end, time) = end_of(None, &[100, 102]);
         assert!(matches!(end, End::Left));
         assert!(about(time, seconds(102)), "{time:?}");
+    }
+
+    #[test]
+    fn a_job_can_end_after_the_server() {
+        let end_with = |job: Duration| {
+            let time = Cell::new(Duration::ZERO);
+            let end = finish(paused(), async {
+                let begin = Instant::now();
+                let jobs = Arc::new(Semaphore::new(JOBS));
+                let place = Arc::clone(&jobs).acquire_owned().await.unwrap();
+                tokio::spawn(async move {
+                    sleep(job).await;
+                    drop(place);
+                });
+                let (stop, mut stopped) = watch::channel(false);
+                let server = async move {
+                    stopped.wait_for(|stopped| *stopped).await.unwrap();
+                    Ok(())
+                };
+                let end = until_signal(and_jobs(server, jobs), signals_at(&[100]), || {
+                    stop.send(true).unwrap();
+                })
+                .await;
+                time.set(begin.elapsed());
+                end
+            });
+            (end, time.get())
+        };
+        let (end, time) = end_with(seconds(104));
+        assert!(matches!(end, End::Done));
+        assert!(about(time, seconds(104)), "{time:?}");
+
+        let (end, time) = end_with(seconds(200));
+        assert!(matches!(end, End::Left));
+        assert!(about(time, seconds(109)), "{time:?}");
     }
 
     #[test]
