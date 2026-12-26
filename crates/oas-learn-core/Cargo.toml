@@ -1,0 +1,21 @@
+[package]
+name = "oas-learn-core"
+description = "Learns from the files of the agents, without files, network or clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+serde = { version = "1", default-features = false, features = ["std"] }
+# Without "float_roundtrip" the last bit of a number can be wrong.
+serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }
+
+[dev-dependencies]
+base64 = "0.23"
+
+[lints]
+workspace = true
