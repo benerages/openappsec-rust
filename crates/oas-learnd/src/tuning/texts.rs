@@ -242,19 +242,25 @@ pub fn log_query(kind: FindingKind, title: &str, severity: &str, asset: &str) ->
         conditions.push(format!("assetid={}", literal(asset)));
     }
     conditions.push("eventtime::timestamp >= CURRENT_TIMESTAMP - interval '7 days'".to_owned());
-    let column = match kind {
-        FindingKind::Source => "httpsourceid",
-        FindingKind::Url => "httpuripath",
-        FindingKind::ParameterName => "matchedparameter",
-        FindingKind::ParameterValue => "matchedsample",
-    };
-    conditions.push(format!("{column}={}", literal(title)));
+    conditions.push(format!("{}={}", log_column(kind), literal(title)));
     let (columns, conditions) = (columns.join(", "), conditions.join(" and "));
     format!("select {columns} from appsec where {conditions}")
 }
 
-/// The text with a capital first letter in each word.
-fn capital(text: &str) -> String {
+/// The column that has the title of a finding.
+pub(super) fn log_column(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::Source => "httpsourceid",
+        FindingKind::Url => "httpuripath",
+        FindingKind::ParameterName => "matchedparameter",
+        FindingKind::ParameterValue => "matchedsample",
+    }
+}
+
+/// The text with a capital first letter in each word, as the severity is in the table.
+///
+/// A word ends at white space, and at each sign of ASCII but `_`.
+pub(super) fn capital(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut inside = false;
     for character in text.chars() {
@@ -263,7 +269,11 @@ fn capital(text: &str) -> String {
         } else {
             result.extend(character.to_uppercase());
         }
-        inside = character.is_alphanumeric() || character == '_';
+        inside = if character.is_ascii() {
+            character.is_ascii_alphanumeric() || character == '_'
+        } else {
+            !character.is_whitespace()
+        };
     }
     result
 }

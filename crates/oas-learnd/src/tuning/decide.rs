@@ -64,9 +64,12 @@ fn read_text(value: &Value, into: &mut String) -> Option<()> {
 fn read_number(value: &Value, into: &mut i64) -> Option<()> {
     match value {
         Value::Null => {}
-        // `serde_json` reads `-0` as a floating point number.
-        Value::Number(number) if number.as_f64() == Some(0.0) => *into = 0,
-        Value::Number(number) => *into = number.as_i64()?,
+        Value::Number(number) => {
+            // `serde_json` reads `-0` as a floating point number, like `-0.0`.
+            let minus_zero = |zero: &f64| *zero == 0.0 && zero.is_sign_negative();
+            let zero = || number.as_f64().filter(minus_zero).map(|_| 0);
+            *into = number.as_i64().or_else(zero)?;
+        }
         _ => return None,
     }
     Some(())
