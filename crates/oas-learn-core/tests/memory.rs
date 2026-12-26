@@ -17,7 +17,9 @@ use std::io::BufReader;
 use std::path::Path;
 use std::process::Command;
 
-use oas_learn_core::{Budget, CarryOn, FromFile, Limits, Log, ScannerState, StateFile, read};
+use oas_learn_core::{
+    Budget, CarryOn, Central, FromFile, Limits, Log, ScannerState, StateFile, read,
+};
 
 /// What the process may take beyond the budget, for buffers and for the allocator.
 const SLACK: u64 = 8 << 20;
@@ -97,7 +99,7 @@ fn measure_merge(file: &Path) -> (u64, u64) {
     (budget.used(), resident)
 }
 
-const SHAPES: [Shape; 13] = [
+const SHAPES: [Shape; 14] = [
     (
         "many very short texts",
         || {
@@ -220,6 +222,20 @@ const SHAPES: [Shape; 13] = [
             format!(r#"{{"LastMonitors":[{}]}}"#, list(100_000, window))
         },
         measure::<ScannerState>,
+    ),
+    (
+        "centralised data",
+        || {
+            let entry = |out: &mut String, n| {
+                write!(out, r#""{n}":{{"totalSources":["1"],"indicators":{{"x":["1"]}},"types":{{"y":["1"]}}}}"#)
+                    .unwrap();
+            };
+            format!(
+                r#"{{"unifiedIndicators":{{"logger":{{{}}}}}}}"#,
+                list(200_000, entry)
+            )
+        },
+        measure::<Central>,
     ),
     (
         "joining many sources",
