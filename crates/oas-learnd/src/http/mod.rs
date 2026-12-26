@@ -217,6 +217,18 @@ struct Idle {
     closing: usize,
 }
 
+impl Idle {
+    /// Tells the connection that waits longest to close, if one more place is wanted.
+    fn close_longest(&mut self) {
+        if self.wanted > self.closing
+            && let Some((_, longest)) = self.waiting.pop_first()
+        {
+            self.closing = self.closing.saturating_add(1);
+            longest.notify_one();
+        }
+    }
+}
+
 /// A place among the open connections. The thread of a role keeps it until the role is done, so there
 /// are never more threads than places.
 type Place = Arc<Option<OwnedSemaphorePermit>>;
@@ -486,12 +498,7 @@ impl Server {
         {
             let mut idle = self.idle();
             idle.wanted = idle.wanted.saturating_add(1);
-            if idle.wanted > idle.closing
-                && let Some((_, longest)) = idle.waiting.pop_first()
-            {
-                idle.closing = idle.closing.saturating_add(1);
-                longest.notify_one();
-            }
+            idle.close_longest();
         }
         let _wish = Wish(self);
         // The semaphore is never closed.
@@ -593,14 +600,17 @@ impl Server {
         };
         let read = timeout(time, stream.read_buf(buffer.space_for_head()));
         let next = either(read, either(wanted.notified(), stopped(stop))).await;
-        // Whoever has taken the entry out waits for this place, whatever else has happened.
-        if self.idle().waiting.remove(&entry.1).is_none() {
-            return Next::PlaceIsWanted;
+        let begins = matches!(next, Either::First(Ok(Ok(1..))));
+        let mut idle = self.idle();
+        // Whoever has taken the entry out waits for this place.
+        if idle.waiting.remove(&entry.1).is_none() {
+            if !begins {
+                return Next::PlaceIsWanted;
+            }
+            idle.closing = idle.closing.saturating_sub(1);
+            idle.close_longest();
         }
-        match next {
-            Either::First(Ok(Ok(1..))) => Next::Begins,
-            _ => Next::Ends,
-        }
+        if begins { Next::Begins } else { Next::Ends }
     }
 
     /// The next head, or `None` if the connection ends before it does.
@@ -917,7 +927,45 @@ async fn end(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
 
 #[cfg(test)]
 mod tests {
+    use std::task::{Context, Waker};
+
     use super::*;
+
+    fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    #[test]
+    fn a_request_that_has_begun_keeps_its_place() {
+        let limits = HttpLimits {
+            connections: 0,
+            ..HttpLimits::DEFAULT
+        };
+        let (_sender, mut stop) = watch::channel(false);
+        let mut other_stop = stop.clone();
+        let server = Server::new(Arc::new([]), limits, stop.clone());
+        let time = limits.idle_time;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut near, mut far) = tokio::io::duplex(10);
+            let (_other_near, mut other_far) = tokio::io::duplex(10);
+            let (mut buffer, mut other_buffer) = (Buffer::default(), Buffer::default());
+            let mut longest = pin!(server.next_begins(&mut far, &mut buffer, &mut stop, time));
+            let mut other =
+                pin!(server.next_begins(&mut other_far, &mut other_buffer, &mut other_stop, time));
+            let mut place = pin!(server.place());
+            assert!(poll(longest.as_mut()).is_pending());
+            assert!(poll(other.as_mut()).is_pending());
+            // The request comes just before the place is wanted.
+            near.write_all(b"G").await.unwrap();
+            assert!(poll(place.as_mut()).is_pending());
+            assert!(matches!(poll(longest), Poll::Ready(Next::Begins)));
+            assert!(matches!(poll(other), Poll::Ready(Next::PlaceIsWanted)));
+        });
+    }
 
     #[test]
     fn only_a_broken_listener_ends_the_server() {
