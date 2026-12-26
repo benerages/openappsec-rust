@@ -361,10 +361,10 @@ func (c *oracleCase) run(t *testing.T, run int) any {
 			in.Requests > readinessKindergartenRequestsThreshold {
 			level, previous = recoverReadiness(in.Hours, models.GeneralStatsData{TotalRequests: in.Requests, Count: in.Web}, in.policy())
 		} else {
-			level = readinessLevel(in.Level, int64(in.Hours), in.Requests, in.Previous, in.Ratio, oracleSuggestions(in.Suggestions),
+			next := readinessLevel(in.Level, int64(in.Hours), in.Requests, in.Previous, in.Ratio, oracleSuggestions(in.Suggestions),
 				make([]models.TuneEvent, in.Decisions), in.policy())
-			if level > in.Level {
-				previous = in.Requests
+			if next > level {
+				level, previous = next, in.Requests
 			}
 		}
 		return map[string]int64{"level": int64(level), "previous": previous}

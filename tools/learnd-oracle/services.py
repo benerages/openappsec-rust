@@ -18,6 +18,7 @@ STORAGE = "ghcr.io/benerages/openappsec-smartsync-shared-files:1.1.38-4"
 SYNC = "ghcr.io/benerages/openappsec-smartsync:1.1.38-5"
 TUNING = "ghcr.io/benerages/openappsec-smartsync-tuning:1.1.38-3"
 POSTGRES = "postgres:18-alpine"
+DATABASE = "i2datatubeschemasecurityeventlogsv03"
 NETWORK = "learnd-oracle"
 JSON = "application/json; charset=UTF-8"
 TEXT = "text/plain; charset=utf-8"
@@ -151,7 +152,7 @@ def stop(service, name, port):
         begin = time.monotonic()
         docker("kill", "--signal", "TERM", name)
         code = int(docker("wait", name).stdout)
-        fact(f"{service} SIGTERM: exit code, within 2 s", [code, time.monotonic() - begin < 2], [2, True])
+        fact(f"{service} SIGTERM: exit code, within 2 s", [code, time.monotonic() - begin < 2], [143, True])
 
 
 def storage_settings():
@@ -263,7 +264,7 @@ def tuning():
     fact("tuning, CSV: first titles", value[2].split(",")[:2], ["Event Time", "Event Name"])
     fact("tuning, CSV of an unknown id", ask("GET", "/api/v2/assets/A/logs?id=2")[1],
          [404, JSON, {"path": "/api/v2/assets/A/logs", "code": "404", "message": "tuning id not found"}])
-    lock = subprocess.Popen(["docker", "exec", "-i", "learnd-db", "psql", "-U", "postgres"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    lock = subprocess.Popen(["docker", "exec", "-i", "learnd-db", "psql", "-U", "postgres", "-d", DATABASE], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
     lock.stdin.write(b"BEGIN; LOCK TABLE appsec IN ACCESS EXCLUSIVE MODE;\n")
     lock.stdin.flush()
     time.sleep(2)
